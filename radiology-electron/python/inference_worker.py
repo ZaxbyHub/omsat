@@ -11,14 +11,27 @@ import os
 os.environ["TRANSFORMERS_OFFLINE"] = "1"
 os.environ["HF_HUB_OFFLINE"] = "1"
 
+# Set HF_HOME to a user-writable directory to prevent permission errors
+# when installed in C:\Program Files
+appdata = os.getenv('APPDATA')
+if appdata:
+    hf_home = os.path.join(appdata, 'radiology-electron', 'hf_cache')
+else:
+    hf_home = os.path.join(os.path.expanduser('~'), '.config', 'radiology-electron', 'hf_cache')
+
+try:
+    os.makedirs(hf_home, exist_ok=True)
+    os.environ["HF_HOME"] = hf_home
+except Exception:
+    pass
+
 # Configure logging
 log_level = os.getenv("LOG_LEVEL", "INFO").upper()
 logging.basicConfig(
     level=getattr(logging, log_level, logging.INFO),
     format='%(asctime)s [%(levelname)s] %(message)s',
     handlers=[
-        logging.StreamHandler(sys.stderr),
-        logging.FileHandler('worker.log', mode='a')
+        logging.StreamHandler(sys.stderr)
     ]
 )
 logger = logging.getLogger("inference_worker")
@@ -193,12 +206,25 @@ def load_model() -> None:
         logger.info(f"Loading medical OpenVINO model from local directory: {MODEL_DIR}...")
         # local_files_only=True ensures we never download at runtime
         # export=False ensures we use pre-exported OpenVINO files
+        
+        # Set OpenVINO cache dir to user-writable location
+        ov_cache_dir = os.path.join(hf_home, 'ov_cache') if 'hf_home' in globals() else ''
+        try:
+            if ov_cache_dir:
+                os.makedirs(ov_cache_dir, exist_ok=True)
+        except Exception:
+            ov_cache_dir = ''
+            
+        ov_config = {"PERFORMANCE_HINT": "LATENCY", "NUM_STREAMS": "1"}
+        if ov_cache_dir:
+            ov_config["CACHE_DIR"] = ov_cache_dir
+            
         _model = OVModelForSpeechSeq2Seq.from_pretrained(
             str(MODEL_DIR),
             local_files_only=True,
             export=False,
             device="CPU",
-            ov_config={"PERFORMANCE_HINT": "LATENCY", "NUM_STREAMS": "1"}
+            ov_config=ov_config
         )
 
         elapsed = time.time() - start
