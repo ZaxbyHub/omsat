@@ -20,7 +20,6 @@
         "!**/__pycache__/**",
         "!*.pyc",
         "!*.pyo",
-        "!*.pyd",
         "!**/__pycache__",
         "!test_*.py",
         "!pytest_cache/**",
@@ -34,6 +33,22 @@
         "**/*",
         "!**/.DS_Store",
         "!**/Thumbs.db"
+      ]
+    },
+    {
+      "from": "python-runtime",
+      "to": "python-runtime",
+      "filter": [
+        "**/*",
+        "!**/__pycache__/**",
+        "!**/*.pyc",
+        "!**/*.pyo",
+        "!**/*.log",
+        "!**/tests/**",
+        "!**/test/**",
+        "!**/docs/**",
+        "!**/doc/**",
+        "!**/examples/**"
       ]
     }
   ],

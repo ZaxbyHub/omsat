@@ -41,6 +41,7 @@ const MIN_FILE_SIZES = {
   model_xml: 1024,             // 1 KB minimum for model XML files
   json: 10,                    // 10 bytes minimum for JSON files
   python: 100,                 // 100 bytes minimum for Python scripts
+  python_exe: 100 * 1024,       // 100 KB minimum for Python venv launcher executable
   text: 5,                     // 5 bytes minimum for text files
   requirements: 50             // 50 bytes minimum for requirements.txt
 };
@@ -52,6 +53,13 @@ const ASSET_CATEGORIES = {
     files: [
       { path: 'python/inference_worker.py', type: 'python' },
       { path: 'python/requirements.txt', type: 'requirements' }
+    ],
+    critical: true
+  },
+  python_runtime: {
+    name: 'Bundled Python Runtime',
+    files: [
+      { path: 'python-runtime/Scripts/python.exe', type: 'python_exe' }
     ],
     critical: true
   },

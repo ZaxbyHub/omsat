@@ -1,0 +1,326 @@
+#!/usr/bin/env node
+
+// Node.js script to create a self-contained Python virtual environment with all ML dependencies
+// This script is run before electron-builder to bundle a Python venv with the app
+
+const fs = require('fs');
+const path = require('path');
+const { execSync } = require('child_process');
+const os = require('os');
+
+// Color constants for console output
+const colors = {
+  reset: '\x1b[0m',
+  red: '\x1b[31m',
+  green: '\x1b[32m',
+  yellow: '\x1b[33m',
+  blue: '\x1b[34m'
+};
+
+function logHeader(message) {
+  console.log(`${colors.blue}=== ${message} ===${colors.reset}`);
+}
+
+function logSuccess(message) {
+  console.log(`${colors.green}[SUCCESS] ${message}${colors.reset}`);
+}
+
+function logWarning(message) {
+  console.log(`${colors.yellow}[WARNING] ${message}${colors.reset}`);
+}
+
+function logError(message) {
+  console.log(`${colors.red}[ERROR] ${message}${colors.reset}`);
+}
+
+function getDirectorySize(dir) {
+  let size = 0;
+  try {
+    const files = fs.readdirSync(dir);
+    files.forEach(file => {
+      const filePath = path.join(dir, file);
+      const stats = fs.statSync(filePath);
+      if (stats.isDirectory()) {
+        size += getDirectorySize(filePath);
+      } else {
+        size += stats.size;
+      }
+    });
+  } catch (err) {
+    // Silently ignore errors in directory traversal
+  }
+  return size;
+}
+
+function cleanDirectory(dir, patterns) {
+  try {
+    const items = fs.readdirSync(dir);
+    for (const item of items) {
+      const itemPath = path.join(dir, item);
+      const stats = fs.statSync(itemPath);
+      
+      if (stats.isDirectory()) {
+        // Check if this directory should be deleted
+        if (patterns.directories.includes(item)) {
+          fs.rmSync(itemPath, { recursive: true, force: true });
+          continue;
+        }
+        
+        // Recursively clean subdirectories
+        cleanDirectory(itemPath, patterns);
+      } else {
+        // Check if this file matches extension patterns (e.g., '.pyc', '.pyo')
+        const ext = path.extname(item).toLowerCase();
+        if (patterns.extensions.includes(ext)) {
+          fs.unlinkSync(itemPath);
+        }
+      }
+    }
+  } catch (err) {
+    // Silently ignore errors in directory cleaning
+  }
+}
+
+// Find system Python executable
+function getPythonExecutable() {
+  const isWindows = os.platform() === 'win32';
+  const pythonCommand = isWindows ? 'python' : 'python3';
+  
+  try {
+    const versionOutput = execSync(`${pythonCommand} --version`, { encoding: 'utf8' });
+    const versionMatch = versionOutput.match(/Python (\d+)\.(\d+)\.(\d+)/);
+    
+    if (!versionMatch) {
+      throw new Error(`Could not parse Python version from: ${versionOutput}`);
+    }
+    
+    const major = parseInt(versionMatch[1]);
+    const minor = parseInt(versionMatch[2]);
+    const patch = parseInt(versionMatch[3]);
+    
+    if (major < 3 || (major === 3 && minor < 10) || (major === 3 && minor > 13)) {
+      throw new Error(`Python version ${major}.${minor}.${patch} is not in the supported range (3.10 - 3.13)`);
+    }
+    
+    return pythonCommand;
+  } catch (err) {
+    throw new Error(`Failed to find valid Python executable (${pythonCommand}): ${err.message}`);
+  }
+}
+
+// Main script execution
+try {
+  logHeader('Starting Python Virtual Environment Bundle Creation');
+  
+  const projectRoot = path.resolve(__dirname, '..');
+  const venvDir = path.join(projectRoot, 'python-runtime');
+  const pythonExecutable = getPythonExecutable();
+  
+  // Clean up existing venv if present
+  if (fs.existsSync(venvDir)) {
+    logWarning(`Removing existing Python venv at ${venvDir}`);
+    fs.rmSync(venvDir, { recursive: true, force: true });
+  }
+  
+  // Create new virtual environment
+  logHeader('Creating Python virtual environment');
+  execSync(`${pythonExecutable} -m venv "${venvDir}"`, { stdio: 'inherit' });
+  
+  // Determine venv Python path
+  const isWindows = os.platform() === 'win32';
+  const venvPython = isWindows 
+    ? path.join(venvDir, 'Scripts', 'python.exe')
+    : path.join(venvDir, 'bin', 'python3');
+  
+  // Validate venv Python exists
+  if (!fs.existsSync(venvPython)) {
+    throw new Error(`Created venv Python executable not found at: ${venvPython}`);
+  }
+  
+  logSuccess(`Created venv at ${venvDir}`);
+
+  // Make venv portable: copy Python runtime files from system Python
+  logHeader('Making venv portable (copying Python runtime)');
+  const systemPythonHome = execSync(`${pythonExecutable} -c "import sys; import os; print(os.path.dirname(sys.executable))"`, { encoding: 'utf8' }).trim();
+  logSuccess(`System Python home: ${systemPythonHome}`);
+
+  // Detect Python version for DLL name
+  const pythonVersion = execSync(`${pythonExecutable} -c "import sys; print(f'{sys.version_info.major}{sys.version_info.minor}')"`, { encoding: 'utf8' }).trim();
+  const coreDlls = [`python${pythonVersion}.dll`, 'python3.dll', 'vcruntime140.dll', 'vcruntime140_1.dll'];
+  const scriptsDir = isWindows ? path.join(venvDir, 'Scripts') : path.join(venvDir, 'bin');
+
+  // 1. Copy core DLLs to Scripts/ directory
+  for (const dll of coreDlls) {
+    const src = path.join(systemPythonHome, dll);
+    const dst = path.join(scriptsDir, dll);
+    if (fs.existsSync(src)) {
+      fs.copyFileSync(src, dst);
+      logSuccess(`Copied ${dll} to Scripts/`);
+    } else {
+      logWarning(`DLL not found (may not be needed): ${src}`);
+    }
+  }
+
+  // 2. Copy DLLs/ directory (extension modules)
+  const sysDllsDir = path.join(systemPythonHome, 'DLLs');
+  const venvDllsDir = path.join(venvDir, 'DLLs');
+  if (fs.existsSync(sysDllsDir)) {
+    fs.cpSync(sysDllsDir, venvDllsDir, { recursive: true });
+    logSuccess('Copied DLLs/ directory');
+  } else {
+    logWarning('System Python DLLs/ directory not found');
+  }
+
+  // 3. Copy stdlib (Lib/ excluding site-packages)
+  const sysLibDir = path.join(systemPythonHome, 'Lib');
+  const venvLibDir = isWindows ? path.join(venvDir, 'Lib') : path.join(venvDir, 'lib');
+
+  if (fs.existsSync(sysLibDir)) {
+    const libItems = fs.readdirSync(sysLibDir);
+    for (const item of libItems) {
+      if (item === 'site-packages') continue; // Already managed by venv
+      if (item === '__pycache__') continue;
+      const srcPath = path.join(sysLibDir, item);
+      const dstPath = path.join(venvLibDir, item);
+      if (fs.existsSync(dstPath)) continue; // Don't overwrite existing venv files
+      try {
+        fs.cpSync(srcPath, dstPath, { recursive: true });
+      } catch (err) {
+        logWarning(`Failed to copy stdlib item ${item}: ${err.message}`);
+      }
+    }
+    logSuccess('Copied stdlib to Lib/');
+  } else {
+    logWarning('System Python Lib/ directory not found');
+  }
+
+  // Install dependencies
+  logHeader('Installing Python dependencies');
+  const requirementsPath = path.join(projectRoot, 'python', 'requirements.txt');
+  
+  if (!fs.existsSync(requirementsPath)) {
+    throw new Error(`Requirements file not found at: ${requirementsPath}`);
+  }
+  
+  const installCommand = `"${venvPython}" -m pip install -r "${requirementsPath}" --no-cache-dir --no-warn-script-location ${isWindows ? '--extra-index-url https://download.pytorch.org/whl/cpu' : ''}`;
+  
+  try {
+    execSync(installCommand, { 
+      stdio: 'inherit', 
+      timeout: 600000 // 10 minutes timeout for pip install
+    });
+  } catch (err) {
+    throw new Error(`Failed to install Python dependencies: ${err.message}`);
+  }
+  
+  // Strip unnecessary files to reduce size
+  logHeader('Stripping unnecessary files');
+  
+  const sitePackagesPath = isWindows 
+    ? path.join(venvDir, 'Lib', 'site-packages')
+    : (() => {
+        // On Unix, site-packages is under lib/pythonX.Y/site-packages
+        const libDir = path.join(venvDir, 'lib');
+        if (fs.existsSync(libDir)) {
+          const pyDirs = fs.readdirSync(libDir).filter(d => d.startsWith('python'));
+          if (pyDirs.length > 0) {
+            return path.join(libDir, pyDirs[0], 'site-packages');
+          }
+        }
+        return path.join(libDir, 'site-packages');
+      })();
+  
+  if (fs.existsSync(sitePackagesPath)) {
+    // Remove __pycache__ directories and .pyc/.pyo files throughout the venv
+    cleanDirectory(venvDir, { directories: ['__pycache__'], extensions: ['.pyc', '.pyo'] });
+    
+    // Remove test/docs directories ONLY at the top level of each package in site-packages
+    // (NOT recursively, to avoid deleting legitimate submodules like torch.testing)
+    const topLevelItems = fs.readdirSync(sitePackagesPath);
+    for (const item of topLevelItems) {
+      const itemPath = path.join(sitePackagesPath, item);
+      try {
+        const stats = fs.statSync(itemPath);
+        if (!stats.isDirectory()) continue;
+        if (item.endsWith('.dist-info')) continue;
+        
+        // Only remove test/docs directories at the SECOND level (inside each package)
+        const subItems = fs.readdirSync(itemPath);
+        for (const subItem of subItems) {
+          const subItemPath = path.join(itemPath, subItem);
+          try {
+            const subStats = fs.statSync(subItemPath);
+            if (!subStats.isDirectory()) continue;
+            const lowerName = subItem.toLowerCase();
+            if (lowerName === 'tests' || lowerName === 'docs' || lowerName === 'doc' || lowerName === 'examples') {
+              fs.rmSync(subItemPath, { recursive: true, force: true });
+            }
+          } catch (err) {
+            // Silently ignore
+          }
+        }
+      } catch (err) {
+        // Silently ignore
+      }
+    }
+    
+    // Remove dist-info files that are not needed
+    const distInfoDirs = fs.readdirSync(sitePackagesPath).filter(file => 
+      file.endsWith('.dist-info')
+    );
+    
+    for (const dir of distInfoDirs) {
+      const dirPath = path.join(sitePackagesPath, dir);
+      
+      // Remove RECORD and SOURCES.txt files
+      const recordFile = path.join(dirPath, 'RECORD');
+      const sourcesFile = path.join(dirPath, 'SOURCES.txt');
+      
+      if (fs.existsSync(recordFile)) {
+        fs.unlinkSync(recordFile);
+      }
+      
+      if (fs.existsSync(sourcesFile)) {
+        fs.unlinkSync(sourcesFile);
+      }
+      
+      // Remove license_files directory if it exists
+      const licenseFilesDir = path.join(dirPath, 'license_files');
+      if (fs.existsSync(licenseFilesDir)) {
+        fs.rmSync(licenseFilesDir, { recursive: true, force: true });
+      }
+    }
+  }
+  
+  // Validate the venv by importing core modules
+  logHeader('Validating Python environment');
+  const validationCommand = `"${venvPython}" -c "import openvino; import numpy; import scipy; import soundfile; import torch; import transformers; print('ALL_IMPORTS_OK')"`
+  
+  try {
+    const validationOutput = execSync(validationCommand, { 
+      encoding: 'utf8',
+      timeout: 30000 // 30 second timeout for validation
+    });
+    
+    if (!validationOutput.includes('ALL_IMPORTS_OK')) {
+      throw new Error(`Validation failed - expected 'ALL_IMPORTS_OK' in output`);
+    }
+    
+    logSuccess('All imports successful');
+  } catch (err) {
+    throw new Error(`Validation failed: ${err.message}`);
+  }
+  
+  // Report size
+  logHeader('Calculating bundle size');
+  const sizeInBytes = getDirectorySize(venvDir);
+  const sizeInMB = (sizeInBytes / (1024 * 1024)).toFixed(2);
+  
+  logSuccess(`Python virtual environment size: ${sizeInMB} MB`);
+  logHeader('Python bundle creation completed successfully');
+  
+  process.exit(0);
+} catch (error) {
+  logError(`Build script failed: ${error.message}`);
+  process.exit(1);
+}

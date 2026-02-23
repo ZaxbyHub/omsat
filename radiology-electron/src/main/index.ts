@@ -5,7 +5,7 @@ import { app, shell, BrowserWindow, ipcMain, systemPreferences } from 'electron'
 app.commandLine.appendSwitch('enable-features', 'AudioServiceOutOfProcess');
 app.commandLine.appendSwitch('disable-features', 'AudioServiceSandbox');
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
-import { join, resolve, relative } from 'path'
+import { join, resolve, relative, dirname } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
 import { spawn, ChildProcess } from 'child_process'
@@ -135,11 +135,13 @@ async function resolvePythonExecutable(): Promise<string | StartupError> {
   // Step 1: Try bundled Python interpreter (OS-specific paths)
   const bundledPaths = isWindows
     ? [
+        join(resourcesPath, 'python-runtime', 'Scripts', 'python.exe'),
         join(resourcesPath, 'python', 'python.exe'),
         join(resourcesPath, 'python.exe'),
         join(resourcesPath, 'runtime', 'python.exe')
       ]
     : [
+        join(resourcesPath, 'python-runtime', 'bin', 'python3'),
         join(resourcesPath, 'python', 'bin', 'python3'),
         join(resourcesPath, 'bin', 'python3'),
         join(resourcesPath, 'python3')
@@ -154,6 +156,9 @@ async function resolvePythonExecutable(): Promise<string | StartupError> {
       return validation.path
     }
   }
+
+  // Log that no bundled Python was found
+  console.log('[Main] No bundled Python found')
 
   // Step 2: Fallback to system Python via where/which
   console.log('[Main] No bundled Python found, checking system PATH')
@@ -173,6 +178,49 @@ async function resolvePythonExecutable(): Promise<string | StartupError> {
     detail: 'No valid Python interpreter found in bundled resources or system PATH',
     remediation: 'Install Python 3.8+ or ensure bundled resources include a valid Python interpreter',
     source: 'resolvePythonExecutable'
+  }
+}
+
+/**
+ * Patches pyvenv.cfg in the bundled Python runtime to use the correct
+ * absolute path for the `home` field. This makes the venv portable
+ * across machines since the build-time path won't match the install path.
+ * 
+ * Only patches if the file exists and the current `home` doesn't match
+ * the expected scripts directory path.
+ */
+function patchPyvenvCfg(pythonExePath: string): void {
+  try {
+    // pyvenv.cfg lives in the parent directory of Scripts/
+    const scriptsDir = dirname(pythonExePath)
+    const venvRoot = dirname(scriptsDir)
+    const cfgPath = join(venvRoot, 'pyvenv.cfg')
+
+    if (!existsSync(cfgPath)) {
+      return // Not a venv or cfg doesn't exist — nothing to patch
+    }
+
+    const content = readFileSync(cfgPath, 'utf8')
+    const homeMatch = content.match(/^home\s*=\s*(.+)$/m)
+    
+    if (!homeMatch) {
+      return // No home field to patch
+    }
+
+    const currentHome = homeMatch[1].trim()
+    if (currentHome === scriptsDir) {
+      return // Already correct, no patch needed
+    }
+
+    // Replace the home line with the correct absolute path
+    const patched = content.replace(
+      /^home\s*=\s*.+$/m,
+      `home = ${scriptsDir}`
+    )
+    writeFileSync(cfgPath, patched, 'utf8')
+    console.log(`[Main] Patched pyvenv.cfg home: ${currentHome} -> ${scriptsDir}`)
+  } catch (err) {
+    console.warn(`[Main] Failed to patch pyvenv.cfg (non-fatal): ${err}`)
   }
 }
 
@@ -419,6 +467,10 @@ async function spawnPythonWorker(): Promise<void> {
   }
 
   const pythonExe = pythonExeResult
+  // Patch pyvenv.cfg for portable venv (only affects bundled Python)
+  if (pythonExe.includes('python-runtime')) {
+    patchPyvenvCfg(pythonExe)
+  }
   console.log(`[Main] Spawning Python worker: ${pythonExe} ${scriptPath}`)
 
   if (!existsSync(scriptPath)) {

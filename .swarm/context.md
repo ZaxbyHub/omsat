@@ -1,5 +1,5 @@
 # Context: OMSAT-C Code Review
-Swarm: paid
+Swarm: local
 
 ## Summary
 OMSAT-C (Operational Medicine Speech and Transcription - Clinical) is an Electron-based medical speech-to-text application using OpenVINO + Whisper for inference via a Python worker process.
@@ -21,12 +21,6 @@ OMSAT-C (Operational Medicine Speech and Transcription - Clinical) is an Electro
 - Hotfix target: restore backend startup in packaged release before additional feature work.
 - Implementation strategy: harden `getPythonExecutable()` and worker startup diagnostics to avoid silent spawn failures in production.
 - Safety strategy: preserve current dev behavior and add explicit release-path validation with actionable error logs.
-
-## SME Cache
-### windows/electron packaging
-- Production should prefer deterministic interpreter/model resolution from `process.resourcesPath`.
-- Startup must validate interpreter/script/model paths before spawn and log explicit failure reasons.
-- Release checks should verify bundled runtime/assets are present in final `resources/` output.
 
 ## Current Hotfix Signals
 - User-facing regression: "Backend failed to start" in new release splash screen.
@@ -99,10 +93,17 @@ The `src/` directory contains outdated code that is NOT used by the build but co
 
 | Tool | Calls | Success | Failed | Avg Duration |
 |------|-------|---------|--------|--------------|
-| bash | 15 | 15 | 0 | 72ms |
-| read | 11 | 11 | 0 | 6ms |
-| edit | 6 | 6 | 0 | 6058ms |
-| grep | 3 | 3 | 0 | 40ms |
-| task | 2 | 2 | 0 | 78708ms |
-| lint | 2 | 2 | 0 | 2539ms |
-| secretscan | 1 | 1 | 0 | 8ms |
+| read | 115 | 115 | 0 | 8ms |
+| bash | 55 | 55 | 0 | 13018ms |
+| edit | 28 | 28 | 0 | 624ms |
+| grep | 25 | 25 | 0 | 49ms |
+| apply_patch | 20 | 20 | 0 | 248ms |
+| glob | 14 | 14 | 0 | 29ms |
+| retrieve_summary | 13 | 13 | 0 | 26ms |
+| task | 13 | 13 | 0 | 224516ms |
+| write | 8 | 8 | 0 | 1352ms |
+| lint | 3 | 3 | 0 | 2581ms |
+| todowrite | 2 | 2 | 0 | 3ms |
+| diff | 2 | 2 | 0 | 28ms |
+| secretscan | 2 | 2 | 0 | 130ms |
+| google_search | 1 | 1 | 0 | 1ms |

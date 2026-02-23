@@ -6,6 +6,7 @@ import re
 from pathlib import Path
 from typing import Dict, Any, List, Tuple, Optional
 import os
+import platform
 
 # Enforce offline mode - prevent any model downloads at runtime
 os.environ["TRANSFORMERS_OFFLINE"] = "1"
@@ -737,6 +738,29 @@ def warmup() -> None:
     logger.info("PROGRESS: 100|Ready")
     logger.info("Warmup complete")
 
+def _check_dependencies() -> List[Tuple[str, str]]:
+    """Verify all required ML dependencies are importable.
+
+    Attempts to import each critical dependency and records any failures.
+    This runs BEFORE model loading to produce clear diagnostic output
+    instead of silent exit when packages are missing.
+
+    Returns:
+        A list of (module_name, error_message) tuples for failed imports.
+        An empty list means all dependencies are available.
+    """
+    required = [
+        "numpy", "scipy", "soundfile", "torch",
+        "transformers", "optimum", "optimum.intel", "openvino"
+    ]
+    failures: List[Tuple[str, str]] = []
+    for mod_name in required:
+        try:
+            __import__(mod_name)
+        except ImportError as e:
+            failures.append((mod_name, str(e)))
+    return failures
+
 def main() -> None:
     """Main entry point for the inference worker process.
 
@@ -814,6 +838,29 @@ def main() -> None:
     logger.info("=" * 60)
     logger.info("Inference worker process started")
     logger.info(f"Python version: {sys.version}")
+    logger.info(f"Python executable: {sys.executable}")
+    logger.info(f"Python prefix: {sys.prefix}")
+    logger.info(f"Platform: {platform.platform()}")
+    logger.info("Python sys.path:")
+    for p in sys.path:
+        logger.info(f"  {p}")
+    
+    # Pre-flight dependency check — fail fast with actionable diagnostics
+    dep_failures = _check_dependencies()
+    if dep_failures:
+        error_msg = "Missing required dependencies:\n"
+        for name, err in dep_failures:
+            error_msg += f"  - {name}: {err}\n"
+        error_msg += f"\nPython executable: {sys.executable}\n"
+        error_msg += f"Python prefix: {sys.prefix}"
+        logger.critical(error_msg)
+        print(json.dumps({
+            "error": f"Missing {len(dep_failures)} required package(s): {', '.join(n for n, _ in dep_failures)}",
+            "code": "IMPORT_FAILED",
+            "details": {name: err for name, err in dep_failures}
+        }), flush=True)
+        sys.exit(1)
+    logger.info("All required dependencies verified")
     
     # Initial warmup
     try:
@@ -882,4 +929,18 @@ def main() -> None:
             print(json.dumps({"error": str(e), "code": "FATAL_ERROR"}), flush=True)
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as e:
+        import traceback
+        error_detail = traceback.format_exc()
+        sys.stderr.write(f"FATAL: Unhandled exception in inference worker:\n{error_detail}\n")
+        sys.stderr.flush()
+        try:
+            print(json.dumps({
+                "error": f"Worker crashed: {e}",
+                "code": "WORKER_CRASH"
+            }), flush=True)
+        except Exception:
+            pass
+        sys.exit(2)
