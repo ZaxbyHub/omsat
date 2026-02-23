@@ -99,11 +99,21 @@ The `src/` directory contains outdated code that is NOT used by the build but co
 
 | Tool | Calls | Success | Failed | Avg Duration |
 |------|-------|---------|--------|--------------|
-| bash | 86 | 86 | 0 | 2562ms |
-| read | 60 | 60 | 0 | 9ms |
-| glob | 16 | 16 | 0 | 373ms |
-| edit | 13 | 13 | 0 | 242ms |
-| write | 10 | 10 | 0 | 369ms |
-| grep | 8 | 8 | 0 | 471ms |
-| retrieve_summary | 4 | 4 | 0 | 2ms |
-| task | 3 | 3 | 0 | 87440ms |
+| read | 292 | 292 | 0 | 10ms |
+| bash | 101 | 101 | 0 | 6166ms |
+| edit | 81 | 81 | 0 | 1334ms |
+| task | 36 | 36 | 0 | 137702ms |
+| glob | 19 | 19 | 0 | 43ms |
+| retrieve_summary | 18 | 18 | 0 | 3ms |
+| grep | 18 | 18 | 0 | 123ms |
+| lint | 16 | 16 | 0 | 2310ms |
+| write | 11 | 11 | 0 | 802ms |
+| todowrite | 10 | 10 | 0 | 7ms |
+| test_runner | 8 | 8 | 0 | 1ms |
+| imports | 8 | 8 | 0 | 2ms |
+| secretscan | 7 | 7 | 0 | 66ms |
+| todo_extract | 5 | 5 | 0 | 4ms |
+| checkpoint | 4 | 4 | 0 | 23ms |
+| diff | 4 | 4 | 0 | 9ms |
+| invalid | 2 | 2 | 0 | 2ms |
+| complexity_hotspots | 1 | 1 | 0 | 27ms |
