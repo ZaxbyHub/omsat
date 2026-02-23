@@ -1,0 +1,250 @@
+import { useState, useRef, useEffect, useCallback } from 'react';
+
+interface UseAudioRecorderProps {
+  onTranscription?: (text: string) => void;
+}
+
+export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}) {
+  const [isRecording, setIsRecording] = useState(false);
+  const [audioLevel, setAudioLevel] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+  
+  const streamRef = useRef<MediaStream | null>(null);
+  const contextRef = useRef<AudioContext | null>(null);
+  const processorRef = useRef<ScriptProcessorNode | null>(null);
+  const sourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
+  const analyserRef = useRef<AnalyserNode | null>(null);
+  
+  // Buffer for accumulation
+  const audioBufferRef = useRef<Float32Array[]>([]);
+  const bufferLengthRef = useRef(0);
+  const lastChunkTimeRef = useRef(0);
+
+  const startRecording = useCallback(async (deviceId?: string) => {
+    try {
+      setError(null);
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          deviceId: deviceId ? { exact: deviceId } : undefined,
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        }
+      });
+
+      streamRef.current = stream;
+      
+      // Initialize Audio Context
+      const AudioContext = window.AudioContext || (window as any).webkitAudioContext;
+      const context = new AudioContext({ sampleRate: 16000 }); // MedASR expects 16kHz
+      
+      if (context.state === 'suspended') {
+        console.log('AudioContext suspended, resuming...');
+        await context.resume();
+        console.log('AudioContext resumed');
+      }
+      contextRef.current = context;
+
+      const source = context.createMediaStreamSource(stream);
+      sourceRef.current = source;
+
+      // High-pass filter to remove rumble (< 100Hz)
+      const filter = context.createBiquadFilter();
+      filter.type = 'highpass';
+      filter.frequency.value = 100;
+      source.connect(filter);
+
+      // Audio Level Meter
+      const analyser = context.createAnalyser();
+      analyser.fftSize = 256;
+      filter.connect(analyser);
+      analyserRef.current = analyser;
+
+      // Processor for raw PCM access (ScriptProcessor is deprecated but widely supported/simple)
+      // Buffer size 4096 = ~0.25s at 16kHz
+      const processor = context.createScriptProcessor(4096, 1, 1);
+      processorRef.current = processor;
+      filter.connect(processor);
+      processor.connect(context.destination); // Required for script processor to fire
+
+      processor.onaudioprocess = (e) => {
+        const inputData = e.inputBuffer.getChannelData(0);
+        
+        // Clone data to avoid reference issues
+        const dataCopy = new Float32Array(inputData);
+        audioBufferRef.current.push(dataCopy);
+        bufferLengthRef.current += dataCopy.length;
+
+        // Check if we should flush chunk (every 5 seconds)
+        const now = Date.now();
+        if (now - lastChunkTimeRef.current > 5000) {
+          console.log('[onaudioprocess] 5s elapsed, flushing chunk');
+          flushChunk();
+          lastChunkTimeRef.current = now;
+        }
+
+        // Update audio level for UI
+        const dataArray = new Uint8Array(analyser.frequencyBinCount);
+        analyser.getByteFrequencyData(dataArray);
+        const average = dataArray.reduce((a, b) => a + b) / dataArray.length;
+        setAudioLevel(average); // 0-255 roughly
+      };
+
+      source.connect(processor);
+      processor.connect(context.destination);
+
+      setIsRecording(true);
+      lastChunkTimeRef.current = Date.now();
+      audioBufferRef.current = [];
+      bufferLengthRef.current = 0;
+
+      // Notify backend to start worker if needed
+      await window.electronAPI.startRecording();
+
+    } catch (err) {
+      console.error('Failed to start recording:', err);
+      setError('Failed to access microphone');
+      setIsRecording(false);
+    }
+  }, []);
+
+  const stopRecording = useCallback(async () => {
+    if (!isRecording) return;
+
+    // Flush remaining audio
+    flushChunk();
+
+    // Cleanup
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach(track => track.stop());
+      streamRef.current = null;
+    }
+    
+    if (processorRef.current && sourceRef.current) {
+      sourceRef.current.disconnect();
+      processorRef.current.disconnect();
+      processorRef.current = null;
+      sourceRef.current = null;
+    }
+
+    if (contextRef.current) {
+      await contextRef.current.close();
+      contextRef.current = null;
+    }
+
+    setIsRecording(false);
+    setAudioLevel(0);
+    
+    await window.electronAPI.stopRecording();
+  }, [isRecording]);
+
+  const flushChunk = async () => {
+    console.log('[flushChunk] Called, buffer length:', bufferLengthRef.current);
+    if (bufferLengthRef.current === 0) {
+      console.log('[flushChunk] Buffer empty, skipping');
+      return;
+    }
+
+    // Flatten buffer
+    const fullBuffer = new Float32Array(bufferLengthRef.current);
+    let offset = 0;
+    for (const chunk of audioBufferRef.current) {
+      fullBuffer.set(chunk, offset);
+      offset += chunk.length;
+    }
+
+    // Reset buffer immediately to continue recording without gap
+    audioBufferRef.current = [];
+    bufferLengthRef.current = 0;
+
+    // Simple VAD: Check RMS
+    let sum = 0;
+    for (let i = 0; i < fullBuffer.length; i++) {
+      sum += fullBuffer[i] * fullBuffer[i];
+    }
+    const rms = Math.sqrt(sum / fullBuffer.length);
+    // console.log('[flushChunk] RMS level:', rms);
+    
+    // Silence threshold (tune this)
+    if (rms < 0.01) {
+      // console.log('[flushChunk] Skipping silence, RMS too low:', rms);
+      return;
+    }
+
+    // Convert to WAV (16-bit PCM)
+    const wavBuffer = encodeWAV(fullBuffer, 16000);
+    
+    console.log('[flushChunk] Sending audio to backend, size:', wavBuffer.byteLength);
+    try {
+      const result = await window.electronAPI.transcribeAudio(wavBuffer);
+      // console.log('[flushChunk] Transcription result:', result);
+      if (result.text && onTranscription) {
+        // console.log('[flushChunk] Calling onTranscription with:', result.text);
+        onTranscription(result.text);
+      } else if (result.error) {
+        console.error('[flushChunk] Backend error:', result.error);
+      }
+    } catch (err) {
+      console.error('[flushChunk] Transcription error:', err);
+    }
+  };
+
+  // Helper: Encode Float32Array to 16-bit PCM WAV ArrayBuffer
+  const encodeWAV = (samples: Float32Array, sampleRate: number) => {
+    const buffer = new ArrayBuffer(44 + samples.length * 2);
+    const view = new DataView(buffer);
+
+    // RIFF identifier
+    writeString(view, 0, 'RIFF');
+    // RIFF chunk length
+    view.setUint32(4, 36 + samples.length * 2, true);
+    // WAVE identifier
+    writeString(view, 8, 'WAVE');
+    // fmt chunk identifier
+    writeString(view, 12, 'fmt ');
+    // fmt chunk length
+    view.setUint32(16, 16, true);
+    // Sample format (1 is PCM)
+    view.setUint16(20, 1, true);
+    // Channel count
+    view.setUint16(22, 1, true);
+    // Sample rate
+    view.setUint32(24, sampleRate, true);
+    // Byte rate (sampleRate * blockAlign)
+    view.setUint32(28, sampleRate * 2, true);
+    // Block align (channelCount * bytesPerSample)
+    view.setUint16(32, 2, true);
+    // Bits per sample
+    view.setUint16(34, 16, true);
+    // data chunk identifier
+    writeString(view, 36, 'data');
+    // data chunk length
+    view.setUint32(40, samples.length * 2, true);
+
+    // Write PCM samples
+    floatTo16BitPCM(view, 44, samples);
+
+    return new Uint8Array(buffer); // Convert to Uint8Array for IPC
+  };
+
+  const floatTo16BitPCM = (output: DataView, offset: number, input: Float32Array) => {
+    for (let i = 0; i < input.length; i++, offset += 2) {
+      const s = Math.max(-1, Math.min(1, input[i]));
+      output.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7FFF, true);
+    }
+  };
+
+  const writeString = (view: DataView, offset: number, string: string) => {
+    for (let i = 0; i < string.length; i++) {
+      view.setUint8(offset + i, string.charCodeAt(i));
+    }
+  };
+
+  return {
+    startRecording,
+    stopRecording,
+    isRecording,
+    audioLevel,
+    error
+  };
+}

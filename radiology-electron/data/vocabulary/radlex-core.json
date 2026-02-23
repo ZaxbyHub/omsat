@@ -1,0 +1,31 @@
+{
+  "version": "1.0",
+  "anatomy": [
+    "aorta", "ascending aorta", "descending aorta", "aortic arch",
+    "pulmonary artery", "pulmonary vein", "vena cava",
+    "liver", "spleen", "pancreas", "gallbladder", "kidney",
+    "lung", "trachea", "bronchus", "pleura", "mediastinum",
+    "cervical spine", "thoracic spine", "lumbar spine",
+    "C1", "C2", "C3", "C4", "C5", "C6", "C7",
+    "T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "T9", "T10", "T11", "T12",
+    "L1", "L2", "L3", "L4", "L5", "S1"
+  ],
+  "pathology": [
+    "nodule", "mass", "lesion", "tumor", "cyst", "abscess",
+    "effusion", "consolidation", "atelectasis", "pneumothorax",
+    "edema", "emphysema", "fibrosis", "calcification",
+    "stenosis", "occlusion", "thrombosis", "aneurysm",
+    "fracture", "dislocation", "degenerative"
+  ],
+  "descriptors": [
+    "normal", "unremarkable", "stable", "unchanged",
+    "new", "resolved", "improved", "worsened",
+    "mild", "moderate", "severe",
+    "focal", "diffuse", "bilateral", "unilateral"
+  ],
+  "contrast_agents": [
+    "Omnipaque", "Isovue", "Visipaque",
+    "gadolinium", "Magnevist", "MultiHance",
+    "barium", "Gastrografin"
+  ]
+}

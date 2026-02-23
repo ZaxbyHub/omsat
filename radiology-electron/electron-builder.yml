@@ -1,0 +1,70 @@
+{
+  "$schema": "https://raw.githubusercontent.com/electron-userland/electron-builder/master/packages/app-builder-lib/scheme.json",
+  "appId": "com.omsat.clinical",
+  "asar": true,
+  "productName": "OMSAT-C",
+  "directories": {
+    "output": "release/${version}"
+  },
+  "files": [
+    "out",
+    "resources"
+  ],
+  "extraResources": [
+    {
+      "from": "python",
+      "to": "python",
+      "filter": [
+        "**/*",
+        "!__pycache__/**",
+        "!**/__pycache__/**",
+        "!*.pyc",
+        "!*.pyo",
+        "!*.pyd",
+        "!**/__pycache__",
+        "!test_*.py",
+        "!pytest_cache/**",
+        "!*.log"
+      ]
+    },
+    {
+      "from": "data",
+      "to": "data",
+      "filter": [
+        "**/*",
+        "!**/.DS_Store",
+        "!**/Thumbs.db"
+      ]
+    }
+  ],
+  "mac": {
+    "target": [
+      "dmg"
+    ],
+    "artifactName": "${productName}-Mac-${version}-Installer.${ext}"
+  },
+  "win": {
+    "target": [
+      {
+        "target": "nsis",
+        "arch": [
+          "x64"
+        ]
+      }
+    ],
+    "artifactName": "${productName}-Windows-${version}-Setup.${ext}"
+  },
+  "linux": {
+    "target": [
+      "AppImage"
+    ],
+    "category": "Office",
+    "artifactName": "${productName}-Linux-${version}.${ext}"
+  },
+  "nsis": {
+    "oneClick": false,
+    "perMachine": false,
+    "allowToChangeInstallationDirectory": true,
+    "deleteAppDataOnUninstall": false
+  }
+}

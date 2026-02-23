@@ -1,0 +1,454 @@
+#!/usr/bin/env node
+
+/**
+ * Verify Backend Assets for Packaged Release
+ *
+ * This script ensures all required backend assets are present and valid before building.
+ * It validates:
+ * - Python worker script and dependencies
+ * - Model artifacts (OpenVINO .bin/.xml files)
+ * - Vocabulary files
+ * - File size constraints (rejects empty/truncated files)
+ * - JSON structure validity
+ * - XML structure validity
+ *
+ * Usage:
+ *   node scripts/verify-backend-assets.js
+ *   or via npm: npm run verify-assets
+ *
+ * Exit codes:
+ *   0 - All assets verified successfully
+ *   1 - Critical assets missing or invalid (build should fail)
+ *   2 - Optional assets missing (warning only)
+ */
+
+const fs = require('fs');
+const path = require('path');
+
+// ANSI color codes for terminal output
+const colors = {
+  reset: '\x1b[0m',
+  red: '\x1b[31m',
+  green: '\x1b[32m',
+  yellow: '\x1b[33m',
+  blue: '\x1b[34m',
+  bold: '\x1b[1m'
+};
+
+// Minimum file size requirements (in bytes)
+const MIN_FILE_SIZES = {
+  model_bin: 100 * 1024,      // 100 KB minimum for model binaries
+  model_xml: 1024,             // 1 KB minimum for model XML files
+  json: 10,                    // 10 bytes minimum for JSON files
+  python: 100,                 // 100 bytes minimum for Python scripts
+  text: 5,                     // 5 bytes minimum for text files
+  requirements: 50             // 50 bytes minimum for requirements.txt
+};
+
+// Asset categories to verify
+const ASSET_CATEGORIES = {
+  python_critical: {
+    name: 'Python Worker',
+    files: [
+      { path: 'python/inference_worker.py', type: 'python' },
+      { path: 'python/requirements.txt', type: 'requirements' }
+    ],
+    critical: true
+  },
+  python_optional: {
+    name: 'Python Tests',
+    files: [
+      { path: 'python/test_inference.py', type: 'python' }
+    ],
+    critical: false
+  },
+  models_critical: {
+    name: 'OpenVINO Model Artifacts',
+    patterns: [
+      { path: 'data/models/medasr-openvino/openvino_model.bin', type: 'model_bin' },
+      { path: 'data/models/medasr-openvino/openvino_model.xml', type: 'model_xml' },
+      { path: 'data/models/whisper-small-medical3-ov/openvino_decoder_model.bin', type: 'model_bin' },
+      { path: 'data/models/whisper-small-medical3-ov/openvino_decoder_model.xml', type: 'model_xml' },
+      { path: 'data/models/whisper-small-medical3-ov/openvino_encoder_model.bin', type: 'model_bin' },
+      { path: 'data/models/whisper-small-medical3-ov/openvino_encoder_model.xml', type: 'model_xml' }
+    ],
+    critical: true
+  },
+  vocabulary_critical: {
+    name: 'Vocabulary Files',
+    files: [
+      { path: 'data/vocabulary/abbreviations.json', type: 'json' },
+      { path: 'data/vocabulary/radlex-core.json', type: 'json' }
+    ],
+    critical: true
+  }
+};
+
+// Logging utilities
+function log(message, color = colors.reset) {
+  console.log(`${color}${message}${colors.reset}`);
+}
+
+function logSuccess(message) {
+  log(`✓ ${message}`, colors.green);
+}
+
+function logError(message) {
+  log(`✗ ${message}`, colors.red);
+}
+
+function logWarning(message) {
+  log(`⚠ ${message}`, colors.yellow);
+}
+
+function logHeader(message) {
+  console.log();
+  log(colors.bold + colors.blue + message + colors.reset);
+  console.log('='.repeat(message.length));
+}
+
+function logSection(message) {
+  console.log();
+  log(colors.bold + message + colors.reset);
+}
+
+/**
+ * Check if a file exists and is a regular file (not a symlink or directory)
+ * This is a strict check to prevent directory masquerading and symlink attacks
+ */
+function isRegularFile(filePath) {
+  try {
+    // Use lstat to detect symlinks (doesn't follow them)
+    const lstats = fs.lstatSync(filePath);
+
+    // Reject symlinks
+    if (lstats.isSymbolicLink()) {
+      return { valid: false, error: 'Is a symlink (not a regular file)' };
+    }
+
+    // Reject directories
+    if (lstats.isDirectory()) {
+      return { valid: false, error: 'Is a directory (not a regular file)' };
+    }
+
+    // Must be a regular file
+    if (!lstats.isFile()) {
+      return { valid: false, error: 'Not a regular file' };
+    }
+
+    return { valid: true, stats: lstats };
+  } catch (err) {
+    return { valid: false, error: `Stat error: ${err.message}` };
+  }
+}
+
+/**
+ * Check if a directory exists
+ */
+function directoryExists(dirPath) {
+  try {
+    const stats = fs.statSync(dirPath);
+    return stats.isDirectory();
+  } catch (err) {
+    return false;
+  }
+}
+
+/**
+ * Get file size in human-readable format
+ */
+function getFileSize(filePath) {
+  try {
+    const stats = fs.statSync(filePath);
+    const bytes = stats.size;
+
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(2)} KB`;
+    if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+    return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  } catch (err) {
+    return 'Unknown size';
+  }
+}
+
+/**
+ * Validate minimum file size based on file type
+ */
+function validateFileSize(filePath, type, actualSize) {
+  const minSize = MIN_FILE_SIZES[type] || 0;
+
+  if (actualSize < minSize) {
+    const minSizeHuman = minSize < 1024 ? `${minSize} B` :
+                        minSize < 1024 * 1024 ? `${(minSize / 1024).toFixed(2)} KB` :
+                        `${(minSize / (1024 * 1024)).toFixed(2)} MB`;
+    return {
+      valid: false,
+      error: `File too small: ${actualSize} B (minimum: ${minSizeHuman})`
+    };
+  }
+
+  return { valid: true };
+}
+
+/**
+ * Validate JSON file by attempting to parse it
+ */
+function validateJsonFile(filePath) {
+  try {
+    const content = fs.readFileSync(filePath, 'utf-8');
+
+    // Check for whitespace-only content
+    const trimmedContent = content.trim();
+    if (trimmedContent.length === 0) {
+      return { valid: false, error: 'File contains only whitespace' };
+    }
+
+    // Try to parse JSON
+    JSON.parse(content);
+    return { valid: true };
+  } catch (err) {
+    return { valid: false, error: `Invalid JSON: ${err.message}` };
+  }
+}
+
+/**
+ * Validate XML file with basic structural sanity checks
+ * Note: We use basic regex checks to avoid heavy XML parser dependencies
+ */
+function validateXmlFile(filePath) {
+  try {
+    const content = fs.readFileSync(filePath, 'utf-8');
+
+    // Check for whitespace-only content
+    const trimmedContent = content.trim();
+    if (trimmedContent.length === 0) {
+      return { valid: false, error: 'File contains only whitespace' };
+    }
+
+    // Basic XML structure checks
+    // Must have opening and closing tags
+    if (!trimmedContent.match(/<[^>]+>/)) {
+      return { valid: false, error: 'No XML tags found' };
+    }
+
+    // Check for typical OpenVINO XML root elements
+    const rootElements = ['<net', '<model', '<root', '<opencv_storage'];
+    const hasValidRoot = rootElements.some(root => trimmedContent.includes(root));
+
+    if (!hasValidRoot) {
+      return { valid: false, error: 'Missing valid XML root element (expected <net>, <model>, <root>, or <opencv_storage>)' };
+    }
+
+    // Check for balanced tags (simple heuristic)
+    const openTags = (trimmedContent.match(/<[^\/][^>]*>/g) || []).length;
+    const closeTags = (trimmedContent.match(/<\/[^>]+>/g) || []).length;
+
+    // Allow some margin for self-closing tags
+    if (openTags > 0 && closeTags > 0 && Math.abs(openTags - closeTags) > openTags * 0.5) {
+      return { valid: false, error: 'Unbalanced XML tags detected' };
+    }
+
+    return { valid: true };
+  } catch (err) {
+    return { valid: false, error: `XML validation error: ${err.message}` };
+  }
+}
+
+/**
+ * Validate text file for non-whitespace content
+ */
+function validateTextFile(filePath) {
+  try {
+    const content = fs.readFileSync(filePath, 'utf-8');
+    const trimmedContent = content.trim();
+
+    if (trimmedContent.length === 0) {
+      return { valid: false, error: 'File contains only whitespace' };
+    }
+
+    return { valid: true };
+  } catch (err) {
+    return { valid: false, error: `Text validation error: ${err.message}` };
+  }
+}
+
+/**
+ * Verify a single file with comprehensive validation
+ */
+function verifyFile(fileSpec, category) {
+  const filePath = fileSpec.path;
+  const fileType = fileSpec.type;
+
+  // Step 1: Check if it's a regular file (not symlink, not directory)
+  const fileCheck = isRegularFile(filePath);
+  if (!fileCheck.valid) {
+    return {
+      success: false,
+      path: filePath,
+      category: category.name,
+      critical: category.critical,
+      error: fileCheck.error
+    };
+  }
+
+  const stats = fileCheck.stats;
+  const size = stats.size;
+
+  // Step 2: Validate minimum file size
+  const sizeCheck = validateFileSize(filePath, fileType, size);
+  if (!sizeCheck.valid) {
+    return {
+      success: false,
+      path: filePath,
+      category: category.name,
+      critical: category.critical,
+      error: sizeCheck.error
+    };
+  }
+
+  // Step 3: Type-specific validation
+  let typeCheck = { valid: true };
+
+  switch (fileType) {
+    case 'json':
+      typeCheck = validateJsonFile(filePath);
+      break;
+    case 'model_xml':
+      typeCheck = validateXmlFile(filePath);
+      break;
+    case 'python':
+    case 'requirements':
+    case 'text':
+      typeCheck = validateTextFile(filePath);
+      break;
+    case 'model_bin':
+      // For binary files, size check is sufficient
+      break;
+    default:
+      // Unknown type, just check size
+      break;
+  }
+
+  if (!typeCheck.valid) {
+    return {
+      success: false,
+      path: filePath,
+      category: category.name,
+      critical: category.critical,
+      error: typeCheck.error
+    };
+  }
+
+  // All checks passed
+  const sizeHuman = size < 1024 ? `${size} B` :
+                    size < 1024 * 1024 ? `${(size / 1024).toFixed(2)} KB` :
+                    `${(size / (1024 * 1024)).toFixed(2)} MB`;
+
+  return {
+    success: true,
+    path: filePath,
+    category: category.name,
+    size: sizeHuman
+  };
+}
+
+/**
+ * Verify all assets in a category
+ */
+function verifyCategory(category) {
+  const results = [];
+  const files = category.files || category.patterns || [];
+
+  for (const fileSpec of files) {
+    const result = verifyFile(fileSpec, category);
+    results.push(result);
+
+    if (result.success) {
+      logSuccess(`${result.path} (${result.size})`);
+    } else if (result.critical) {
+      logError(`${result.path}: ${result.error}`);
+    } else {
+      logWarning(`${result.path}: ${result.error} (optional)`);
+    }
+  }
+
+  return results;
+}
+
+/**
+ * Main verification function
+ */
+function verifyAssets() {
+  logHeader('Backend Asset Verification');
+  log('Checking all required backend assets for packaged release...\n');
+
+  const allResults = [];
+  let criticalErrors = 0;
+  let optionalWarnings = 0;
+
+  for (const [categoryKey, category] of Object.entries(ASSET_CATEGORIES)) {
+    logSection(`Verifying: ${category.name}`);
+    const results = verifyCategory(category);
+    allResults.push(...results);
+  }
+
+  // Summary
+  logSection('Verification Summary');
+
+  const successful = allResults.filter(r => r.success).length;
+  const criticalFailed = allResults.filter(r => !r.success && r.critical).length;
+  const optionalFailed = allResults.filter(r => !r.success && !r.critical).length;
+
+  log(`Total files checked: ${allResults.length}`);
+  logSuccess(`Files verified: ${successful}`);
+
+  if (criticalFailed > 0) {
+    criticalErrors = criticalFailed;
+    logError(`Critical files failed validation: ${criticalFailed}`);
+  }
+
+  if (optionalFailed > 0) {
+    optionalWarnings = optionalFailed;
+    logWarning(`Optional files failed validation: ${optionalWarnings}`);
+  }
+
+  console.log();
+
+  // Detailed listing of failed files
+  if (criticalFailed > 0 || optionalFailed > 0) {
+    logSection('Failed Validation Details');
+    allResults
+      .filter(r => !r.success)
+      .forEach(r => {
+        const prefix = r.critical ? '[CRITICAL]' : '[OPTIONAL]';
+        log(`${prefix} ${r.path}: ${r.error}`, r.critical ? colors.red : colors.yellow);
+      });
+    console.log();
+  }
+
+  // Exit with appropriate code
+  if (criticalErrors > 0) {
+    logHeader('VERIFICATION FAILED');
+    logError('Build aborted: Critical backend assets failed validation.');
+    log('Please fix the validation errors above before building the package.');
+    console.log();
+    process.exit(1);
+  } else if (optionalWarnings > 0) {
+    logHeader('VERIFICATION SUCCESSFUL (with warnings)');
+    logWarning('Some optional assets failed validation, but build can proceed.');
+    console.log();
+    process.exit(2);
+  } else {
+    logHeader('VERIFICATION SUCCESSFUL');
+    logSuccess('All required backend assets passed validation. Ready to build.');
+    console.log();
+    process.exit(0);
+  }
+}
+
+// Run verification if executed directly
+if (require.main === module) {
+  verifyAssets();
+}
+
+module.exports = { verifyAssets };

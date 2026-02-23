@@ -1,0 +1,13 @@
+# Python dependencies for Radiology Transcriber inference worker
+# Core dependencies
+numpy>=1.24.0
+scipy>=1.10.0
+soundfile>=0.12.0
+
+# OpenVINO for inference
+openvino>=2024.0.0
+openvino-tokenizers>=2024.0.0
+
+# Whisper and transformers
+# Note: These are CPU-optimized versions
+# For GPU, use torch with CUDA support

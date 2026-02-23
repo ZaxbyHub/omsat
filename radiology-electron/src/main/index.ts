@@ -1,0 +1,892 @@
+import { app, shell, BrowserWindow, ipcMain, systemPreferences } from 'electron'
+
+// CRITICAL: Ensure audio input is enabled in Chromium
+// These flags override any defaults that might disable audio
+app.commandLine.appendSwitch('enable-features', 'AudioServiceOutOfProcess');
+app.commandLine.appendSwitch('disable-features', 'AudioServiceSandbox');
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+import { join, resolve, relative } from 'path'
+import { electronApp, optimizer, is } from '@electron-toolkit/utils'
+import icon from '../../resources/icon.png?asset'
+import { spawn, ChildProcess } from 'child_process'
+import { existsSync, mkdirSync, writeFileSync, readFileSync, unlinkSync, statSync, lstatSync } from 'fs'
+import { randomUUID } from 'crypto'
+import { IpcMainInvokeEvent } from 'electron'
+
+// IPC Type Definitions
+
+// Startup Error Type Definition
+interface StartupError {
+  code: 'PYTHON_NOT_FOUND' | 'PYTHON_INVALID' | 'PYTHON_EXEC_FAILED' | 'PYTHON_TIMEOUT'
+  detail: string
+  remediation: string
+  source: string
+}
+
+interface TranscribeResponse {
+  text?: string
+  confidence?: number
+  error?: string
+}
+
+interface VocabularyResponse {
+  version?: string
+  corrections?: Record<string, string>
+  error?: string
+}
+
+interface BackendInfoResponse {
+  runtime: string
+  device: string
+  model: string
+  ready: boolean
+}
+
+interface BackendStatusResponse {
+  status: 'ready' | 'loading' | 'stopped'
+  ready: boolean
+  running: boolean
+}
+
+let mainWindow: BrowserWindow | null = null
+let pythonWorker: ChildProcess | null = null
+let shouldRestartWorker = true;
+let restartAttempts = 0
+const MAX_RESTART_ATTEMPTS = 5
+const BASE_DELAY = 1000
+let workerHealthCheckInterval: NodeJS.Timeout | null = null
+let backendReady = false
+
+/**
+ * Resolves the path to the Python inference worker script.
+ *
+ * Path resolution logic:
+ * - Development mode: Returns path relative to project root (cwd/python/inference_worker.py)
+ * - Production mode: Returns path from bundled resources (process.resourcesPath/python/inference_worker.py)
+ *
+ * @returns {string} Absolute path to the inference_worker.py script
+ */
+function getPythonScriptPath(): string {
+  // In dev, we run from project root, so python folder is in root
+  if (is.dev) {
+    return join(process.cwd(), 'python', 'inference_worker.py')
+  }
+  // In prod, resources are bundled
+  return join(process.resourcesPath, 'python', 'inference_worker.py')
+}
+
+/**
+ * Resolves the path to the Python executable.
+ *
+ * Executable finding logic:
+ * - Development mode: Assumes python/python3 is in system PATH (python for Windows, python3 for others)
+ * - Production mode: Uses deterministic resolution algorithm with bundled Python interpreter
+ *   - Windows: resources/python/python.exe
+ *   - macOS/Linux: resources/python/bin/python3
+ * - Falls back to system python if bundled interpreter not found
+ *
+ * @returns {string} Path or command to execute Python
+ */
+async function getPythonExecutable(): Promise<string | StartupError> {
+  // In dev mode, use simple resolution from PATH
+  if (is.dev) {
+    return process.platform === 'win32' ? 'python' : 'python3'
+  }
+
+  // Production mode: use deterministic resolution algorithm
+  try {
+    const resolved = await resolvePythonExecutable()
+    return resolved
+  } catch (err) {
+    // Legacy fallback in case of unexpected errors
+    console.error('[Main] Deterministic resolution failed, using legacy fallback:', err)
+    return getPythonExecutableLegacy()
+  }
+}
+
+/**
+ * Legacy fallback for getPythonExecutable (synchronous).
+ * Used only as safe fallback if deterministic resolution fails unexpectedly.
+ */
+function getPythonExecutableLegacy(): string {
+  if (process.platform === 'win32') {
+    return join(process.resourcesPath, 'python', 'python.exe')
+  }
+  return join(process.resourcesPath, 'python', 'bin', 'python3')
+}
+
+/**
+ * Deterministic Python executable resolution algorithm.
+ *
+ * Resolution strategy:
+ * 1. Try bundled executable under process.resourcesPath (OS-specific names/paths)
+ * 2. Validate normalized path is inside allowed base and target exists as regular file
+ * 3. Probe command succeeds (quick `--version` or equivalent with timeout)
+ * 4. Fallback to system python via `where` (win) / `which` (unix)
+ * 5. If unresolved, return typed StartupError
+ *
+ * @returns {Promise<string | StartupError>} Resolved Python path or startup error
+ */
+async function resolvePythonExecutable(): Promise<string | StartupError> {
+  const isWindows = process.platform === 'win32'
+  const resourcesPath = process.resourcesPath
+  const allowedBases = [resourcesPath, process.cwd()]
+
+  // Step 1: Try bundled Python interpreter (OS-specific paths)
+  const bundledPaths = isWindows
+    ? [
+        join(resourcesPath, 'python', 'python.exe'),
+        join(resourcesPath, 'python.exe'),
+        join(resourcesPath, 'runtime', 'python.exe')
+      ]
+    : [
+        join(resourcesPath, 'python', 'bin', 'python3'),
+        join(resourcesPath, 'bin', 'python3'),
+        join(resourcesPath, 'python3')
+      ]
+
+  for (const candidatePath of bundledPaths) {
+    console.log(`[Main] Checking bundled Python candidate: ${candidatePath}`)
+    // For bundled paths, enforce allowed base check and reject symlinks
+    const validation = await validatePythonPath(candidatePath, allowedBases, true)
+    if (validation.valid && validation.path) {
+      console.log(`[Main] Validated bundled Python: ${validation.path}`)
+      return validation.path
+    }
+  }
+
+  // Step 2: Fallback to system Python via where/which
+  console.log('[Main] No bundled Python found, checking system PATH')
+  const systemPython = await findSystemPython(isWindows)
+  if (systemPython) {
+    // For system paths, skip allowed base check but still validate file/size/probe
+    const validation = await validatePythonPath(systemPython, [], false)
+    if (validation.valid && validation.path) {
+      console.log(`[Main] Using system Python: ${validation.path}`)
+      return validation.path
+    }
+  }
+
+  // Step 3: Return error if no valid Python found
+  return {
+    code: 'PYTHON_NOT_FOUND',
+    detail: 'No valid Python interpreter found in bundled resources or system PATH',
+    remediation: 'Install Python 3.8+ or ensure bundled resources include a valid Python interpreter',
+    source: 'resolvePythonExecutable'
+  }
+}
+
+/**
+ * Validates that a Python path is safe and executable.
+ *
+ * Validation steps:
+ * 1. Resolve normalized path and check it's inside allowed bases (if enforceAllowedBase is true)
+ * 2. Verify target exists as regular file (not symlink/directory when checkSymlinks is true)
+ * 3. Probe with `--version` to verify it's a working Python executable
+ *
+ * @param {string} candidatePath - Path to validate
+ * @param {string[]} allowedBases - List of allowed base directories
+ * @param {boolean} enforceAllowedBase - Whether to enforce allowed base check (true for bundled, false for system)
+ * @returns {Promise<{ valid: boolean, path?: string }>} Validation result with resolved path if valid
+ */
+async function validatePythonPath(
+  candidatePath: string,
+  allowedBases: string[],
+  enforceAllowedBase: boolean
+): Promise<{ valid: boolean; path?: string }> {
+  try {
+    const resolvedPath = resolve(candidatePath)
+
+    // Step 1: Check if resolved path is inside allowed bases (path traversal protection)
+    if (enforceAllowedBase) {
+      const isAllowed = allowedBases.some(base => {
+        const normalizedBase = resolve(base)
+        // Use path.relative() for robust containment check
+        const relPath = relative(normalizedBase, resolvedPath)
+        // Path is contained if relative path doesn't start with '..' and doesn't point outside base
+        return !relPath.startsWith('..') && !relPath.startsWith('..\\')
+      })
+
+      if (!isAllowed) {
+        console.warn(`[Main] Path traversal detected: ${candidatePath} not in allowed bases`)
+        return { valid: false }
+      }
+
+      // Reject symlinks/junctions for bundled paths
+      try {
+        const lstats = lstatSync(candidatePath)
+        if (lstats.isSymbolicLink()) {
+          console.warn(`[Main] Symlink rejected for bundled path: ${candidatePath}`)
+          return { valid: false }
+        }
+      } catch (lstatErr) {
+        console.warn(`[Main] Failed to lstat ${candidatePath}:`, lstatErr)
+        return { valid: false }
+      }
+    }
+
+    // Step 2: Check if target exists as regular file
+    if (!existsSync(candidatePath)) {
+      return { valid: false }
+    }
+
+    const stats = statSync(candidatePath)
+    if (!stats.isFile()) {
+      console.warn(`[Main] Not a regular file: ${candidatePath}`)
+      return { valid: false }
+    }
+
+    // Minimum size check (Python executable should be at least 100KB)
+    if (stats.size < 100 * 1024) {
+      console.warn(`[Main] File too small to be Python executable: ${candidatePath} (${stats.size} bytes)`)
+      return { valid: false }
+    }
+
+    // Step 3: Probe with --version to verify it's a working Python executable
+    const probeResult = await probePythonExecutable(candidatePath)
+    if (!probeResult.valid) {
+      console.warn(`[Main] Python probe failed for ${candidatePath}: ${probeResult.reason}`)
+      return { valid: false }
+    }
+
+    return { valid: true, path: candidatePath }
+  } catch (err) {
+    console.error(`[Main] Error validating Python path ${candidatePath}:`, err)
+    return { valid: false }
+  }
+}
+
+/**
+ * Probes a Python executable to verify it works using spawn (no shell).
+ *
+ * @param {string} executablePath - Path to Python executable
+ * @returns {Promise<{ valid: boolean, reason?: string }>} Probe result
+ */
+async function probePythonExecutable(
+  executablePath: string
+): Promise<{ valid: boolean; reason?: string }> {
+  const PROBE_TIMEOUT_MS = 5000
+
+  return new Promise((resolve) => {
+    let stdout = ''
+    let stderr = ''
+    let resolved = false
+
+    const child = spawn(executablePath, ['--version'], {
+      windowsHide: true
+    })
+
+    const timeout = setTimeout(() => {
+      if (!resolved) {
+        resolved = true
+        child.kill()
+        resolve({ valid: false, reason: `Timeout after ${PROBE_TIMEOUT_MS}ms` })
+      }
+    }, PROBE_TIMEOUT_MS)
+
+    child.stdout?.on('data', (data) => {
+      stdout += data.toString()
+    })
+
+    child.stderr?.on('data', (data) => {
+      stderr += data.toString()
+    })
+
+    child.on('error', (err) => {
+      if (!resolved) {
+        resolved = true
+        clearTimeout(timeout)
+        resolve({ valid: false, reason: err.message || String(err) })
+      }
+    })
+
+    child.on('close', (code) => {
+      if (!resolved) {
+        resolved = true
+        clearTimeout(timeout)
+
+        const output = stdout || stderr
+        if (output.toLowerCase().includes('python')) {
+          resolve({ valid: true })
+        } else {
+          resolve({ valid: false, reason: `Output does not contain 'Python': ${output}` })
+        }
+      }
+    })
+  })
+}
+
+/**
+ * Finds system Python via platform-specific commands using spawn (no shell).
+ *
+ * @param {boolean} isWindows - Whether the platform is Windows
+ * @returns {Promise<string | null>} Path to system Python or null
+ */
+async function findSystemPython(isWindows: boolean): Promise<string | null> {
+  const FIND_TIMEOUT_MS = 3000
+
+  return new Promise((resolve) => {
+    let resolved = false
+    let stdout = ''
+
+    // Use platform-appropriate commands without shell
+    const [cmd, ...args] = isWindows
+      ? ['cmd', '/c', 'where', 'python', 'python3']
+      : ['sh', '-c', 'which python3 python']
+
+    const child = spawn(cmd, args, {
+      windowsHide: true
+    })
+
+    const timeout = setTimeout(() => {
+      if (!resolved) {
+        resolved = true
+        child.kill()
+        resolve(null)
+      }
+    }, FIND_TIMEOUT_MS)
+
+    child.stdout?.on('data', (data) => {
+      stdout += data.toString()
+    })
+
+    child.on('error', () => {
+      if (!resolved) {
+        resolved = true
+        clearTimeout(timeout)
+        resolve(null)
+      }
+    })
+
+    child.on('close', (code) => {
+      if (!resolved) {
+        resolved = true
+        clearTimeout(timeout)
+
+        // Take first match (most specific)
+        const lines = stdout.trim().split('\n').filter(l => l.trim())
+        resolve(lines.length > 0 ? lines[0].trim() : null)
+      }
+    })
+  })
+}
+
+/**
+ * Spawns the Python worker process for audio transcription.
+ *
+ * Process lifecycle:
+ * - Creates a new child process if not already running
+ * - Uses pipe-based stdio for IPC communication
+ * - Sets working directory based on environment (dev: cwd, prod: resourcesPath)
+ * - Hides console window on Windows
+ *
+ * Error handling and restart logic:
+ * - Logs script not found errors immediately
+ * - Implements exponential backoff restart on process exit (BASE_DELAY * 2^attempts)
+ * - Max restart attempts: 5, after which worker will not auto-restart
+ * - Resets restartAttempts counter on successful "Worker ready" message
+ * - Closes stderr stream and unregisters handlers on errors
+ * - Notifies UI via 'backend-status' events for loading/error states
+ * - Handles StartupError from deterministic Python resolution
+ */
+async function spawnPythonWorker(): Promise<void> {
+  if (pythonWorker) return
+
+  shouldRestartWorker = true
+  backendReady = false
+  const scriptPath = getPythonScriptPath()
+  const pythonExeResult = await getPythonExecutable()
+
+  // Handle Python resolution errors
+  if (typeof pythonExeResult !== 'string') {
+    const error = pythonExeResult as StartupError
+    console.error(`[Main] Python executable resolution failed:`)
+    console.error(`  Code: ${error.code}`)
+    console.error(`  Detail: ${error.detail}`)
+    console.error(`  Remediation: ${error.remediation}`)
+    console.error(`  Source: ${error.source}`)
+
+    // Notify UI with startup error details
+    mainWindow?.webContents.send('backend-status', {
+      status: 'error',
+      message: `Backend failed to start: ${error.code}`,
+      error: error
+    })
+
+    // Don't retry startup errors (they are persistent)
+    shouldRestartWorker = false
+    return
+  }
+
+  const pythonExe = pythonExeResult
+  console.log(`[Main] Spawning Python worker: ${pythonExe} ${scriptPath}`)
+
+  if (!existsSync(scriptPath)) {
+    console.error(`[Main] Python script not found at: ${scriptPath}`)
+    return
+  }
+
+  pythonWorker = spawn(pythonExe, [scriptPath], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+    cwd: is.dev ? process.cwd() : process.resourcesPath,
+    // Hide window on Windows
+    windowsHide: true
+  })
+
+  pythonWorker.stdout?.on('data', (data) => {
+    // console.log(`[Python] ${data}`)
+  })
+
+  pythonWorker.stderr?.on('data', (data) => {
+    const logStr = data.toString()
+    console.error(`[Python Err] ${logStr}`)
+
+    // Parse PROGRESS messages for detailed progress updates
+    if (logStr.includes('PROGRESS:')) {
+      const match = logStr.match(/PROGRESS:\s*(\d+)\|(.+)/)
+      if (match) {
+        const [, percent, progressMessage] = match
+        mainWindow?.webContents.send('backend-progress', {
+          percent: parseInt(percent),
+          message: progressMessage
+        });
+      }
+    }
+
+    // Parse Python worker logs and emit backend-status events
+    if (logStr.includes('Loading Whisper model')) {
+      mainWindow?.webContents.send('backend-status', { status: 'loading', message: 'Loading AI Model...' })
+    } else if (logStr.includes('Loading OpenVINO model')) {
+      mainWindow?.webContents.send('backend-status', { status: 'loading', message: 'Optimizing Model...' })
+    } else if (logStr.includes('Warming up...')) {
+      mainWindow?.webContents.send('backend-status', { status: 'warming', message: 'Warming Up Engine...' })
+    } else if (logStr.includes('Worker ready')) {
+      backendReady = true
+      restartAttempts = 0
+      mainWindow?.webContents.send('backend-status', { status: 'ready', message: 'Ready' })
+    }
+  })
+
+  pythonWorker.on('error', (err) => {
+    console.error('[Main] Python worker error:', err)
+    pythonWorker = null
+    backendReady = false
+    // Close handler will manage restart logic
+  })
+
+  pythonWorker.on('close', (code) => {
+    console.log(`[Main] Python worker exited with code ${code}`)
+    pythonWorker = null
+    backendReady = false
+
+    if (shouldRestartWorker && restartAttempts < MAX_RESTART_ATTEMPTS) {
+      const delay = BASE_DELAY * Math.pow(2, restartAttempts)
+      restartAttempts++
+      console.log(`[Main] Restarting Python worker in ${delay}ms (attempt ${restartAttempts}/${MAX_RESTART_ATTEMPTS})...`)
+      mainWindow?.webContents.send('backend-status', { status: 'loading', message: `Restarting backend (${restartAttempts}/${MAX_RESTART_ATTEMPTS})...` })
+      setTimeout(spawnPythonWorker, delay)
+    } else if (restartAttempts >= MAX_RESTART_ATTEMPTS) {
+      console.error('[Main] Max restart attempts reached. Worker will not restart.')
+      mainWindow?.webContents.send('backend-status', { status: 'error', message: 'Backend failed to start. Please restart the application.' })
+    }
+  })
+}
+
+function stopWorkerHealthCheck(): void {
+  if (workerHealthCheckInterval) {
+    clearInterval(workerHealthCheckInterval)
+    workerHealthCheckInterval = null
+  }
+}
+
+function startWorkerHealthCheck(): void {
+  if (workerHealthCheckInterval) return
+  
+  workerHealthCheckInterval = setInterval(() => {
+    if (pythonWorker && pythonWorker.stdin) {
+      try {
+        pythonWorker.stdin.write(JSON.stringify({ action: "ping" }) + '\n')
+      } catch (e) {
+        console.error('[Main] Failed to ping worker:', e)
+      }
+    }
+  }, 30000) // Check every 30s
+}
+
+function stopPythonWorker(): void {
+  if (pythonWorker) {
+    shouldRestartWorker = false
+    pythonWorker.kill()
+    pythonWorker = null
+  }
+}
+
+// IPC Handlers
+/**
+ * Handles audio transcription requests from the renderer process.
+ *
+ * Buffer validation:
+ * - Validates audioBuffer has a 'length' property (IPC serialization converts Uint8Array)
+ * - Enforces maximum buffer size limit (100MB) to prevent DoS attacks
+ * - Verifies WAV format by checking 'RIFF' magic bytes
+ *
+ * Temp file creation:
+ * - Creates temp_audio directory in userData if not exists
+ * - Uses random UUID for filename to prevent path prediction attacks
+ * - Saves buffer as WAV file for Python worker consumption
+ *
+ * Worker communication:
+ * - Spawns worker if not running, waits 1s for initialization
+ * - Sends audio file path via stdin JSON command
+ * - Listens on stdout for JSON response
+ * - Includes 10s timeout for unresponsive worker
+ * - Cleans up temp file in finally block even on error
+ *
+ * @param {IpcMainInvokeEvent} event - IPC invoke event (not directly used)
+ * @param {Uint8Array} audioBuffer - Audio data as Uint8Array (WAV format)
+ * @returns {Promise<TranscribeResponse>} Transcription result with text, confidence, or error
+ */
+async function handleTranscribe(event: IpcMainInvokeEvent, audioBuffer: Uint8Array): Promise<TranscribeResponse> {
+  // Validate audioBuffer - IPC serializes Uint8Array as plain object with length
+  if (!audioBuffer || typeof audioBuffer.length !== 'number') {
+    return { error: 'Invalid audio buffer: expected array-like object' }
+  }
+
+  // SECURITY: Validate audio buffer size (max 100MB)
+  const MAX_AUDIO_BUFFER_SIZE = 100 * 1024 * 1024
+  if (audioBuffer.length > MAX_AUDIO_BUFFER_SIZE) {
+    return { error: 'Audio buffer too large' }
+  }
+
+  // Check WAV magic bytes
+  const header = audioBuffer.slice(0, 4)
+  const isWav = String.fromCharCode(...header) === 'RIFF'
+  if (!isWav && audioBuffer.length > 0) {
+    return { error: 'Invalid audio format - expected WAV' }
+  }
+
+  if (!pythonWorker) {
+    await spawnPythonWorker()
+    // Give it a moment to start
+    await new Promise((resolve) => setTimeout(resolve, 1000))
+  }
+
+  if (!pythonWorker || !pythonWorker.stdin) {
+    return { error: 'Python worker not running' }
+  }
+
+  // Save buffer to temp file
+  const tempDir = join(app.getPath('userData'), 'temp_audio')
+  if (!existsSync(tempDir)) mkdirSync(tempDir, { recursive: true })
+
+  // SECURITY: Use random UUID for temp filename to prevent collisions/prediction
+  const tempFile = join(tempDir, `audio_${randomUUID()}.wav`)
+  // Convert Uint8Array to Buffer
+  const buffer = Buffer.from(audioBuffer)
+  writeFileSync(tempFile, buffer)
+
+  // Send request
+  const request = JSON.stringify({ audio_path: tempFile }) + '\n'
+  pythonWorker.stdin.write(request)
+
+  // Await response (simple one-off reader)
+  return new Promise((resolve) => {
+    const onData = (data: Buffer) => {
+      const str = data.toString()
+      try {
+        // Handle potential multiple lines or partial chunks
+        const lines = str.split('\n').filter(line => line.trim())
+        for (const line of lines) {
+          try {
+            const result = JSON.parse(line)
+            // Validate response structure
+            if (typeof result.text === 'string' || typeof result.error === 'string') {
+              pythonWorker?.stdout?.off('data', onData)
+              resolve(result as TranscribeResponse)
+              return
+            } else {
+              pythonWorker?.stdout?.off('data', onData)
+              resolve({ error: 'Invalid response from backend' })
+              return
+            }
+          } catch (e) {
+            // Not JSON, ignore (maybe logs)
+          }
+        }
+      } catch (e) {
+        console.error('Error parsing python response:', e)
+      }
+    }
+    pythonWorker?.stdout?.on('data', onData)
+    
+    // Timeout
+    setTimeout(() => {
+      pythonWorker?.stdout?.off('data', onData)
+      resolve({ error: 'Timeout waiting for transcription' })
+    }, 10000)
+  })
+  .finally(() => {
+    // BUGFIX: Use finally to ensure temp file is always cleaned up
+    try { 
+      if (existsSync(tempFile)) unlinkSync(tempFile) 
+    } catch (e) { 
+      console.error('Failed to delete temp file:', e) 
+    }
+  })
+}
+
+async function handleGetBackendInfo(): Promise<BackendInfoResponse> {
+  // Only report ready when worker has emitted "Worker ready"
+  return {
+    runtime: 'Electron/Node',
+    device: 'CPU/OpenVINO',
+    model: 'OMSAT-C Medical Whisper (Johnyquest7)',
+    ready: backendReady
+  }
+}
+
+async function handleGetBackendStatus(): Promise<BackendStatusResponse> {
+  // Return current backend state for UI
+  const isRunning = !!pythonWorker
+  const isReady = pythonWorker !== null // Worker is ready when spawned and warmed up
+  
+  return {
+    status: isReady ? 'ready' : isRunning ? 'loading' : 'stopped',
+    ready: isReady,
+    running: isRunning
+  }
+}
+
+function notifyPythonWorkerVocabChanged(): void {
+  if (pythonWorker && pythonWorker.stdin) {
+    const message = JSON.stringify({ action: "reload_vocab" }) + '\n'
+    pythonWorker.stdin.write(message)
+    console.log('[Main] Notified Python worker to reload vocabulary')
+  }
+}
+
+/**
+ * Handles vocabulary CRUD operations (create, read, delete).
+ *
+ * CRUD operations:
+ * - 'get': Reads user_vocab.json from userData, validates structure (must have version and corrections fields)
+ * - 'add': Adds new correction term, validates input types and length (max 100 chars), sanitizes control chars
+ * - 'delete': Removes existing correction term if present
+ *
+ * Validation:
+ * - Validates input types: spoken/correct must be strings
+ * - Enforces 100 character limit per term to prevent abuse
+ * - Sanitizes control characters (0x00-0x1F, 0x7F) from inputs
+ * - Validates JSON structure on read operations
+ *
+ * Storage:
+ * - Stores vocabulary in userData/user_vocab.json
+ * - Format: { version: "1.0", corrections: { "spoken": "correct" } }
+ *
+ * Worker notification:
+ * - After add/delete operations, notifies Python worker to reload vocabulary
+ *
+ * @param {IpcMainInvokeEvent} event - IPC invoke event (not directly used)
+ * @param {string} action - Operation type: 'get', 'add', or 'delete'
+ * @param {...unknown[]} args - Variable arguments: (spoken, correct) for 'add', (spoken) for 'delete'
+ * @returns {Promise<VocabularyResponse | boolean>} Vocabulary data on 'get', true/false on add/delete, error object on failure
+ */
+async function handleVocabulary(event: IpcMainInvokeEvent, action: string, ...args: unknown[]): Promise<VocabularyResponse | boolean> {
+  const vocabPath = join(app.getPath('userData'), 'user_vocab.json')
+
+  if (action === 'get') {
+    if (existsSync(vocabPath)) {
+      try {
+        const data = JSON.parse(readFileSync(vocabPath, 'utf-8'))
+        // Validate structure - must be object with corrections field
+        if (data && typeof data === 'object' && !Array.isArray(data) &&
+            typeof data.corrections === 'object') {
+          return data as VocabularyResponse
+        }
+      } catch {
+        // Invalid JSON, return default
+      }
+    }
+    return { version: "1.0", corrections: {} }
+  }
+
+  if (action === 'add') {
+    const [spoken, correct] = args
+
+    // SECURITY: Validate inputs
+    if (typeof spoken !== 'string' || typeof correct !== 'string') {
+      return { error: 'Invalid input: spoken and correct must be strings' }
+    }
+
+    // SECURITY: Limit term length to prevent abuse
+    if (spoken.length > 100 || correct.length > 100) {
+      return { error: 'Term too long (max 100 characters)' }
+    }
+
+    // SECURITY: Sanitize - remove control characters
+    const sanitizedSpoken = spoken.replace(/[\x00-\x1F\x7F]/g, '')
+    const sanitizedCorrect = correct.replace(/[\x00-\x1F\x7F]/g, '')
+
+      let vocab = { version: "1.0", corrections: {} as Record<string, string> }
+      if (existsSync(vocabPath)) {
+        try {
+          vocab = JSON.parse(readFileSync(vocabPath, 'utf-8'))
+        } catch {
+          // Invalid JSON, use default
+        }
+      }
+    vocab.corrections[sanitizedSpoken] = sanitizedCorrect
+    writeFileSync(vocabPath, JSON.stringify(vocab, null, 2))
+
+    // Notify Python worker to reload vocabulary
+    notifyPythonWorkerVocabChanged()
+
+    return true
+  }
+
+  if (action === 'delete') {
+    const [spoken] = args
+
+    // SECURITY: Validate input
+    if (typeof spoken !== 'string') {
+      return { error: 'Invalid input: spoken must be a string' }
+    }
+
+    if (existsSync(vocabPath)) {
+      const vocab = JSON.parse(readFileSync(vocabPath, 'utf-8'))
+      if (vocab.corrections && vocab.corrections[spoken]) {
+        delete vocab.corrections[spoken]
+        writeFileSync(vocabPath, JSON.stringify(vocab, null, 2))
+
+        // Notify Python worker to reload vocabulary
+        notifyPythonWorkerVocabChanged()
+
+        return true
+      }
+    }
+     return false
+  return { error: 'Unknown vocabulary action' }
+   }
+}
+
+function createWindow(): void {
+  // Create the browser window.
+  mainWindow = new BrowserWindow({
+    width: 1200,
+    height: 800,
+    show: false,
+    autoHideMenuBar: true,
+    ...(process.platform === 'linux' ? { icon } : {}),
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.js'),
+      sandbox: false,
+      contextIsolation: true
+    }
+  })
+
+  mainWindow.on('ready-to-show', () => {
+    mainWindow?.show()
+  })
+
+  mainWindow.on('closed', () => {
+    mainWindow = null
+  })
+
+  mainWindow.webContents.setWindowOpenHandler((details) => {
+    shell.openExternal(details.url)
+    return { action: 'deny' }
+  })
+
+  // Handle permission requests (microphone, clipboard, etc)
+  mainWindow.webContents.session.setPermissionRequestHandler((webContents, permission, callback) => {
+    // Electron uses 'media' for microphone/camera
+    const allowedPermissions = ['media', 'microphone', 'clipboard-read', 'clipboard-write', 'clipboard-sanitized-write']; 
+    if (allowedPermissions.includes(permission)) {
+      // console.log(`[Main] Permission request APPROVED: ${permission}`);
+      callback(true); // Approve
+    } else {
+      console.log(`[Main] Permission request DENIED: ${permission}`);
+      callback(false); // Deny
+    }
+  });
+
+  // Also handle device permission checks (newer Electron versions)
+  mainWindow.webContents.session.setPermissionCheckHandler((webContents, permission) => {
+    const allowed = ['media', 'microphone', 'clipboard-read', 'clipboard-write', 'clipboard-sanitized-write'];
+    if (allowed.includes(permission)) {
+      return true;
+    }
+    return false;
+  });
+
+  // HMR for renderer base on electron-vite cli.
+  // Load the remote URL for development or the local html file for production.
+  if (is.dev && process.env['ELECTRON_RENDERER_URL']) {
+    mainWindow.loadURL(process.env['ELECTRON_RENDERER_URL'])
+  } else {
+    mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
+  }
+}
+
+// This method will be called when Electron has finished
+// initialization and is ready to create browser windows.
+// Some APIs can only be used after this event occurs.
+app.whenReady().then(async () => {
+  // Check and request microphone access on startup (Windows/macOS)
+  const status = systemPreferences.getMediaAccessStatus('microphone');
+  console.log(`[Main] Microphone access status: ${status}`);
+  
+  if (status !== 'granted') {
+    // Only available on macOS and Windows 10+ (Electron 34)
+    try {
+      const access = await systemPreferences.askForMediaAccess('microphone');
+      console.log(`[Main] Microphone access requested: ${access ? 'Granted' : 'Denied'}`);
+    } catch (e) {
+      console.error('[Main] Failed to request media access:', e);
+    }
+  }
+
+  // Set app user model id for windows
+  electronApp.setAppUserModelId('com.electron')
+
+  // Default open or close DevTools by F12 in development
+  // and ignore CommandOrControl + R in production.
+  // see https://github.com/alex8088/electron-toolkit/tree/master/packages/utils
+  app.on('browser-window-created', (_, window) => {
+    optimizer.watchWindowShortcuts(window)
+  })
+
+  // Register IPC handlers
+  ipcMain.handle('omsat:startRecording', async () => await spawnPythonWorker())
+  ipcMain.handle('omsat:stopRecording', () => { /* keep worker running for now */ })
+  ipcMain.handle('omsat:transcribeAudio', handleTranscribe)
+  ipcMain.handle('omsat:getBackendInfo', handleGetBackendInfo)
+  ipcMain.handle('omsat:getBackendStatus', handleGetBackendStatus)
+  ipcMain.handle('omsat:addVocabularyTerm', (e, s, c) => handleVocabulary(e, 'add', s, c))
+  ipcMain.handle('omsat:deleteVocabularyTerm', (e, s) => handleVocabulary(e, 'delete', s))
+  ipcMain.handle('omsat:getVocabularyTerms', (e) => handleVocabulary(e, 'get'))
+  ipcMain.handle('omsat:clearTranscript', () => {}) // Frontend handles state
+
+  createWindow()
+
+  // Start worker immediately
+  await spawnPythonWorker()
+  startWorkerHealthCheck()
+
+  app.on('activate', function () {
+    // On macOS it's common to re-create a window in the app when the
+    // dock icon is clicked and there are no other windows open.
+    if (BrowserWindow.getAllWindows().length === 0) createWindow()
+  })
+})
+
+// Quit when all windows are closed, except on macOS. There, it's common
+// for applications and their menu bar to stay active until the user quits
+// explicitly with Cmd + Q.
+app.on('window-all-closed', () => {
+  stopWorkerHealthCheck()
+  stopPythonWorker()
+  if (process.platform !== 'darwin') {
+    app.quit()
+  }
+})

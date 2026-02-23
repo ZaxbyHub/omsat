@@ -1,0 +1,43 @@
+{
+  "name": "omsat-c",
+  "version": "1.0.0",
+  "description": "OMSAT-C - Operational Medicine Speech and Transcription (Clinical)",
+  "author": "example.com",
+  "main": "./out/main/index.js",
+  "scripts": {
+    "start": "electron-vite preview",
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "postinstall": "electron-builder install-app-deps",
+    "verify-assets": "node scripts/verify-backend-assets.js",
+    "prebuild": "npm run verify-assets",
+    "build:win": "npm run verify-assets && npm run build && electron-builder --win",
+    "build:mac": "npm run verify-assets && npm run build && electron-builder --mac",
+    "build:linux": "npm run verify-assets && npm run build && electron-builder --linux"
+  },
+  "dependencies": {
+    "@electron-toolkit/preload": "^3.0.1",
+    "@electron-toolkit/utils": "^3.0.0",
+    "electron-updater": "^6.3.9",
+    "python-shell": "^5.0.0",
+    "winston": "^3.17.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "zustand": "^5.0.3"
+  },
+  "devDependencies": {
+    "@electron-toolkit/tsconfig": "^1.0.1",
+    "@types/node": "^22.13.4",
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "@vitejs/plugin-react": "^4.3.4",
+    "autoprefixer": "^10.4.20",
+    "electron": "^34.2.0",
+    "electron-builder": "^25.1.8",
+    "electron-vite": "^3.0.0",
+    "postcss": "^8.5.3",
+    "tailwindcss": "^3.4.17",
+    "typescript": "^5.7.3",
+    "vite": "^6.0.11"
+  }
+}
