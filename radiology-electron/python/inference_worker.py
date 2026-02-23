@@ -798,7 +798,6 @@ def main() -> None:
 
             # Handle status action (health check endpoint)
             if action == "status":
-                global _worker_start_time
                 uptime = int(time.time() - _worker_start_time) if _worker_start_time else 0
                 vocab = load_user_vocab()
                 print(json.dumps({
