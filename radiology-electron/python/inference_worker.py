@@ -11,28 +11,43 @@ import os
 os.environ["TRANSFORMERS_OFFLINE"] = "1"
 os.environ["HF_HUB_OFFLINE"] = "1"
 
-# Set HF_HOME to a user-writable directory to prevent permission errors
-# when installed in C:\Program Files
+# Determine user-writable application data directory
 appdata = os.getenv('APPDATA')
 if appdata:
-    hf_home = os.path.join(appdata, 'radiology-electron', 'hf_cache')
+    app_data_dir = os.path.join(appdata, 'radiology-electron')
 else:
-    hf_home = os.path.join(os.path.expanduser('~'), '.config', 'radiology-electron', 'hf_cache')
+    app_data_dir = os.path.join(os.path.expanduser('~'), '.config', 'radiology-electron')
 
+# Set up HF_HOME to prevent permission errors when installed in C:\Program Files
+hf_home = os.path.join(app_data_dir, 'hf_cache')
 try:
     os.makedirs(hf_home, exist_ok=True)
     os.environ["HF_HOME"] = hf_home
-except Exception:
-    pass
+except Exception as e:
+    # Fallback to temp directory if we can't write to app data
+    import tempfile
+    hf_home = os.path.join(tempfile.gettempdir(), 'radiology-electron', 'hf_cache')
+    try:
+        os.makedirs(hf_home, exist_ok=True)
+        os.environ["HF_HOME"] = hf_home
+    except Exception:
+        hf_home = "" # Disable cache if all else fails
 
 # Configure logging
 log_level = os.getenv("LOG_LEVEL", "INFO").upper()
+log_handlers = [logging.StreamHandler(sys.stderr)]
+
+try:
+    log_file = os.path.join(app_data_dir, 'worker.log')
+    os.makedirs(app_data_dir, exist_ok=True)
+    log_handlers.append(logging.FileHandler(log_file, mode='a'))
+except Exception:
+    pass # Fallback to stderr only if file logging fails
+
 logging.basicConfig(
     level=getattr(logging, log_level, logging.INFO),
     format='%(asctime)s [%(levelname)s] %(message)s',
-    handlers=[
-        logging.StreamHandler(sys.stderr)
-    ]
+    handlers=log_handlers
 )
 logger = logging.getLogger("inference_worker")
 
@@ -208,16 +223,15 @@ def load_model() -> None:
         # export=False ensures we use pre-exported OpenVINO files
         
         # Set OpenVINO cache dir to user-writable location
-        ov_cache_dir = os.path.join(hf_home, 'ov_cache') if 'hf_home' in globals() else ''
-        try:
-            if ov_cache_dir:
-                os.makedirs(ov_cache_dir, exist_ok=True)
-        except Exception:
-            ov_cache_dir = ''
-            
         ov_config = {"PERFORMANCE_HINT": "LATENCY", "NUM_STREAMS": "1"}
-        if ov_cache_dir:
-            ov_config["CACHE_DIR"] = ov_cache_dir
+        
+        if 'hf_home' in globals() and hf_home:
+            ov_cache_dir = os.path.join(hf_home, 'ov_cache')
+            try:
+                os.makedirs(ov_cache_dir, exist_ok=True)
+                ov_config["CACHE_DIR"] = ov_cache_dir
+            except Exception as e:
+                logger.warning(f"Could not create OpenVINO cache directory: {e}")
             
         _model = OVModelForSpeechSeq2Seq.from_pretrained(
             str(MODEL_DIR),

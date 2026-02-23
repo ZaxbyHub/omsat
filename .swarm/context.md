@@ -99,21 +99,7 @@ The `src/` directory contains outdated code that is NOT used by the build but co
 
 | Tool | Calls | Success | Failed | Avg Duration |
 |------|-------|---------|--------|--------------|
-| read | 292 | 292 | 0 | 10ms |
-| bash | 101 | 101 | 0 | 6166ms |
-| edit | 81 | 81 | 0 | 1334ms |
-| task | 36 | 36 | 0 | 137702ms |
-| glob | 19 | 19 | 0 | 43ms |
-| retrieve_summary | 18 | 18 | 0 | 3ms |
-| grep | 18 | 18 | 0 | 123ms |
-| lint | 16 | 16 | 0 | 2310ms |
-| write | 11 | 11 | 0 | 802ms |
-| todowrite | 10 | 10 | 0 | 7ms |
-| test_runner | 8 | 8 | 0 | 1ms |
-| imports | 8 | 8 | 0 | 2ms |
-| secretscan | 7 | 7 | 0 | 66ms |
-| todo_extract | 5 | 5 | 0 | 4ms |
-| checkpoint | 4 | 4 | 0 | 23ms |
-| diff | 4 | 4 | 0 | 9ms |
-| invalid | 2 | 2 | 0 | 2ms |
-| complexity_hotspots | 1 | 1 | 0 | 27ms |
+| glob | 9 | 9 | 0 | 64ms |
+| read | 9 | 9 | 0 | 17ms |
+| test_runner | 1 | 1 | 0 | 1ms |
+| task | 1 | 1 | 0 | 18711ms |
