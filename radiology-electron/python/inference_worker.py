@@ -16,6 +16,9 @@ os.environ["HF_HUB_OFFLINE"] = "1"
 os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
 os.environ["OMP_NUM_THREADS"] = "1"
 os.environ["MKL_NUM_THREADS"] = "1"
+os.environ["OPENBLAS_NUM_THREADS"] = "1"
+
+# Memory logging will happen after logger is initialized (see load_model function)
 
 # Determine user-writable application data directory
 appdata = os.getenv('APPDATA')
@@ -231,6 +234,12 @@ def load_model() -> None:
         # local_files_only=True ensures we never download at runtime
         # export=False ensures we use pre-exported OpenVINO files
         
+        # Log system info at start of model loading
+        import platform
+        logger.info(f"System: {platform.platform()}, Python: {sys.version.split()[0]}")
+        logger.info(f"CPU count: {os.cpu_count()}")
+        
+        # Log exact ov_config being used
         # Set OpenVINO cache dir to user-writable location
         # Configure thread limits to prevent CPU saturation on 4-6 core systems
         ov_config = {
@@ -240,6 +249,11 @@ def load_model() -> None:
             "CPU_THREADS_NUM": "2",          # Synonym for INFERENCE_NUM_THREADS (older OpenVINO)
             "COMPILATION_NUM_THREADS": "2"   # Limit first-run JIT compilation threads (critical for older hardware)
         }
+        logger.info(f"OpenVINO config being used: {ov_config}")
+        
+        # Log environment variables that affect OpenVINO
+        logger.info(f"ENV: OMP_NUM_THREADS={os.environ.get('OMP_NUM_THREADS', 'not set')}")
+        logger.info(f"ENV: MKL_NUM_THREADS={os.environ.get('MKL_NUM_THREADS', 'not set')}")
         
         if 'hf_home' in globals() and isinstance(hf_home, str) and hf_home.strip():
             ov_cache_dir = os.path.join(hf_home, 'ov_cache')

@@ -9,10 +9,42 @@ import { join, resolve, relative, dirname } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
 import { spawn, ChildProcess } from 'child_process'
-import { existsSync, mkdirSync, writeFileSync, readFileSync, unlinkSync, statSync, lstatSync, renameSync, mkdtempSync } from 'fs'
+import { existsSync, mkdirSync, writeFileSync, readFileSync, unlinkSync, statSync, lstatSync, renameSync, mkdtempSync, appendFileSync } from 'fs'
 import { randomUUID } from 'crypto'
 import { IpcMainInvokeEvent } from 'electron'
 import { tmpdir } from 'os'
+
+// Setup persistent file logging to userData for crash diagnostics
+const userDataPath = app.getPath('userData')
+const logDir = join(userDataPath, 'logs')
+if (!existsSync(logDir)) {
+  mkdirSync(logDir, { recursive: true })
+}
+const mainLogFile = join(logDir, 'main.log')
+
+// Override console methods to also write to file
+const originalConsoleError = console.error
+const originalConsoleWarn = console.warn
+const originalConsoleLog = console.log
+
+function writeToLog(level: string, ...args: unknown[]) {
+  const timestamp = new Date().toISOString()
+  const message = args.map(a => typeof a === 'object' ? JSON.stringify(a) : String(a)).join(' ')
+  const logLine = `[${timestamp}] [${level}] ${message}\n`
+  try {
+    appendFileSync(mainLogFile, logLine)
+  } catch {}
+  // Also log to console
+  if (level === 'ERROR') originalConsoleError.apply(console, args)
+  else if (level === 'WARN') originalConsoleWarn.apply(console, args)
+  else originalConsoleLog.apply(console, args)
+}
+
+console.log = (...args: unknown[]) => writeToLog('INFO', ...args)
+console.warn = (...args: unknown[]) => writeToLog('WARN', ...args)
+console.error = (...args: unknown[]) => writeToLog('ERROR', ...args)
+
+console.log(`[Main] Logging to ${mainLogFile}`)
 
 // IPC Type Definitions
 
