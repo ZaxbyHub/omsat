@@ -93,17 +93,21 @@ The `src/` directory contains outdated code that is NOT used by the build but co
 
 | Tool | Calls | Success | Failed | Avg Duration |
 |------|-------|---------|--------|--------------|
-| read | 115 | 115 | 0 | 8ms |
-| bash | 55 | 55 | 0 | 13018ms |
-| edit | 28 | 28 | 0 | 624ms |
-| grep | 25 | 25 | 0 | 49ms |
-| apply_patch | 20 | 20 | 0 | 248ms |
-| glob | 14 | 14 | 0 | 29ms |
-| retrieve_summary | 13 | 13 | 0 | 26ms |
-| task | 13 | 13 | 0 | 224516ms |
-| write | 8 | 8 | 0 | 1352ms |
-| lint | 3 | 3 | 0 | 2581ms |
-| todowrite | 2 | 2 | 0 | 3ms |
-| diff | 2 | 2 | 0 | 28ms |
-| secretscan | 2 | 2 | 0 | 130ms |
-| google_search | 1 | 1 | 0 | 1ms |
+| read | 197 | 197 | 0 | 7ms |
+| bash | 112 | 112 | 0 | 20644ms |
+| edit | 73 | 73 | 0 | 668ms |
+| task | 39 | 39 | 0 | 134085ms |
+| grep | 38 | 38 | 0 | 46ms |
+| apply_patch | 27 | 27 | 0 | 281ms |
+| glob | 21 | 21 | 0 | 29ms |
+| retrieve_summary | 17 | 17 | 0 | 21ms |
+| lint | 16 | 16 | 0 | 6095ms |
+| write | 15 | 15 | 0 | 736ms |
+| secretscan | 13 | 13 | 0 | 635ms |
+| diff | 11 | 11 | 0 | 13ms |
+| todowrite | 10 | 10 | 0 | 2ms |
+| imports | 7 | 7 | 0 | 2ms |
+| google_search | 2 | 2 | 0 | 1ms |
+| todo_extract | 1 | 1 | 0 | 2ms |
+| webfetch | 1 | 1 | 0 | 4409ms |
+| checkpoint | 1 | 1 | 0 | 5ms |
