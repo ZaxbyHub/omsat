@@ -9,9 +9,10 @@ import { join, resolve, relative, dirname } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
 import { spawn, ChildProcess } from 'child_process'
-import { existsSync, mkdirSync, writeFileSync, readFileSync, unlinkSync, statSync, lstatSync } from 'fs'
+import { existsSync, mkdirSync, writeFileSync, readFileSync, unlinkSync, statSync, lstatSync, renameSync, mkdtempSync } from 'fs'
 import { randomUUID } from 'crypto'
 import { IpcMainInvokeEvent } from 'electron'
+import { tmpdir } from 'os'
 
 // IPC Type Definitions
 
@@ -54,8 +55,10 @@ let shouldRestartWorker = true;
 let restartAttempts = 0
 const MAX_RESTART_ATTEMPTS = 5
 const BASE_DELAY = 1000
+const WORKER_STARTUP_TIMEOUT_MS = 1200000 // 20 minutes — covers first-run OpenVINO JIT compilation (5-10 min on older hardware)
 let workerHealthCheckInterval: NodeJS.Timeout | null = null
 let backendReady = false
+let workerStartupTimeout: NodeJS.Timeout | null = null
 
 /**
  * Resolves the path to the Python inference worker script.
@@ -147,6 +150,9 @@ async function resolvePythonExecutable(): Promise<string | StartupError> {
         join(resourcesPath, 'python3')
       ]
 
+  // Track last validation reason for error reporting
+  let lastValidationReason: string | undefined
+
   for (const candidatePath of bundledPaths) {
     console.log(`[Main] Checking bundled Python candidate: ${candidatePath}`)
     // For bundled paths, enforce allowed base check and reject symlinks
@@ -154,6 +160,9 @@ async function resolvePythonExecutable(): Promise<string | StartupError> {
     if (validation.valid && validation.path) {
       console.log(`[Main] Validated bundled Python: ${validation.path}`)
       return validation.path
+    }
+    if (validation.reason) {
+      lastValidationReason = validation.reason
     }
   }
 
@@ -170,13 +179,20 @@ async function resolvePythonExecutable(): Promise<string | StartupError> {
       console.log(`[Main] Using system Python: ${validation.path}`)
       return validation.path
     }
+    if (validation.reason) {
+      lastValidationReason = validation.reason
+    }
   }
 
   // Step 3: Return error if no valid Python found
+  const detail = lastValidationReason 
+    ? `No valid Python interpreter found. Last validation issue: ${lastValidationReason}`
+    : 'No valid Python interpreter found in bundled resources or system PATH'
+  
   return {
     code: 'PYTHON_NOT_FOUND',
-    detail: 'No valid Python interpreter found in bundled resources or system PATH',
-    remediation: 'Install Python 3.8+ or ensure bundled resources include a valid Python interpreter',
+    detail: detail,
+    remediation: 'Install Python 3.8+ or ensure bundled resources include a valid Python interpreter. Check file permissions and verify the executable is not corrupted.',
     source: 'resolvePythonExecutable'
   }
 }
@@ -188,6 +204,8 @@ async function resolvePythonExecutable(): Promise<string | StartupError> {
  * 
  * Only patches if the file exists and the current `home` doesn't match
  * the expected scripts directory path.
+ * 
+ * Uses atomic write (write to temp file + rename) to prevent corruption on kill.
  */
 function patchPyvenvCfg(pythonExePath: string): void {
   try {
@@ -217,8 +235,26 @@ function patchPyvenvCfg(pythonExePath: string): void {
       /^home\s*=\s*.+$/m,
       `home = ${scriptsDir}`
     )
-    writeFileSync(cfgPath, patched, 'utf8')
-    console.log(`[Main] Patched pyvenv.cfg home: ${currentHome} -> ${scriptsDir}`)
+    
+    // ATOMIC WRITE: Write to temp file first, then rename
+    // This prevents corruption if the process is killed mid-write
+    const tempDir = mkdtempSync(join(tmpdir(), 'omsat-'))
+    const tempPath = join(tempDir, 'pyvenv.cfg.tmp')
+    
+    try {
+      writeFileSync(tempPath, patched, 'utf8')
+      renameSync(tempPath, cfgPath)
+      console.log(`[Main] Patched pyvenv.cfg home: ${currentHome} -> ${scriptsDir}`)
+    } finally {
+      // Cleanup temp directory
+      try {
+        unlinkSync(tempPath)
+      } catch {}
+      try {
+        // @ts-ignore - rmdir with recursive is available in Node.js
+        import('fs').then(fs => fs.rmdirSync(tempDir, { recursive: true })).catch(() => {})
+      } catch {}
+    }
   } catch (err) {
     console.warn(`[Main] Failed to patch pyvenv.cfg (non-fatal): ${err}`)
   }
@@ -235,13 +271,13 @@ function patchPyvenvCfg(pythonExePath: string): void {
  * @param {string} candidatePath - Path to validate
  * @param {string[]} allowedBases - List of allowed base directories
  * @param {boolean} enforceAllowedBase - Whether to enforce allowed base check (true for bundled, false for system)
- * @returns {Promise<{ valid: boolean, path?: string }>} Validation result with resolved path if valid
+ * @returns {Promise<{ valid: boolean, path?: string, reason?: string }>} Validation result with resolved path if valid, detailed reason if invalid
  */
 async function validatePythonPath(
   candidatePath: string,
   allowedBases: string[],
   enforceAllowedBase: boolean
-): Promise<{ valid: boolean; path?: string }> {
+): Promise<{ valid: boolean; path?: string; reason?: string }> {
   try {
     const resolvedPath = resolve(candidatePath)
 
@@ -256,56 +292,66 @@ async function validatePythonPath(
       })
 
       if (!isAllowed) {
-        console.warn(`[Main] Path traversal detected: ${candidatePath} not in allowed bases`)
-        return { valid: false }
+        const reason = `Path traversal detected: ${candidatePath} not in allowed bases`
+        console.warn(`[Main] ${reason}`)
+        return { valid: false, reason }
       }
 
       // Reject symlinks/junctions for bundled paths
       try {
         const lstats = lstatSync(candidatePath)
         if (lstats.isSymbolicLink()) {
-          console.warn(`[Main] Symlink rejected for bundled path: ${candidatePath}`)
-          return { valid: false }
+          const reason = `Symlink rejected for bundled path: ${candidatePath}`
+          console.warn(`[Main] ${reason}`)
+          return { valid: false, reason }
         }
       } catch (lstatErr) {
-        console.warn(`[Main] Failed to lstat ${candidatePath}:`, lstatErr)
-        return { valid: false }
+        const reason = `Failed to lstat ${candidatePath}: ${lstatErr}`
+        console.warn(`[Main] ${reason}`)
+        return { valid: false, reason }
       }
     }
 
     // Step 2: Check if target exists as regular file
     if (!existsSync(candidatePath)) {
-      return { valid: false }
+      const reason = `File not found: ${candidatePath}`
+      console.warn(`[Main] ${reason}`)
+      return { valid: false, reason }
     }
 
     const stats = statSync(candidatePath)
     if (!stats.isFile()) {
-      console.warn(`[Main] Not a regular file: ${candidatePath}`)
-      return { valid: false }
+      const reason = `Not a regular file: ${candidatePath}`
+      console.warn(`[Main] ${reason}`)
+      return { valid: false, reason }
     }
 
     // Minimum size check (Python executable should be at least 100KB)
     if (stats.size < 100 * 1024) {
-      console.warn(`[Main] File too small to be Python executable: ${candidatePath} (${stats.size} bytes)`)
-      return { valid: false }
+      const reason = `File too small to be Python executable: ${candidatePath} (${stats.size} bytes) - file may be corrupted`
+      console.warn(`[Main] ${reason}`)
+      return { valid: false, reason }
     }
 
     // Step 3: Probe with --version to verify it's a working Python executable
     const probeResult = await probePythonExecutable(candidatePath)
     if (!probeResult.valid) {
-      console.warn(`[Main] Python probe failed for ${candidatePath}: ${probeResult.reason}`)
-      return { valid: false }
+      const reason = probeResult.reason || `Python probe failed for ${candidatePath}`
+      console.warn(`[Main] ${reason}`)
+      return { valid: false, reason }
     }
 
     return { valid: true, path: candidatePath }
   } catch (err) {
-    console.error(`[Main] Error validating Python path ${candidatePath}:`, err)
-    return { valid: false }
+    const reason = `Error validating Python path ${candidatePath}: ${err}`
+    console.error(`[Main] ${reason}`)
+    return { valid: false, reason }
   }
 }
 
 /**
  * Probes a Python executable to verify it works using spawn (no shell).
+ * Provides detailed error diagnostics to differentiate failure modes.
  *
  * @param {string} executablePath - Path to Python executable
  * @returns {Promise<{ valid: boolean, reason?: string }>} Probe result
@@ -327,8 +373,8 @@ async function probePythonExecutable(
     const timeout = setTimeout(() => {
       if (!resolved) {
         resolved = true
-        child.kill()
-        resolve({ valid: false, reason: `Timeout after ${PROBE_TIMEOUT_MS}ms` })
+        try { child.kill() } catch {}
+        resolve({ valid: false, reason: `Timeout after ${PROBE_TIMEOUT_MS}ms - process hung or unresponsive` })
       }
     }, PROBE_TIMEOUT_MS)
 
@@ -340,11 +386,26 @@ async function probePythonExecutable(
       stderr += data.toString()
     })
 
-    child.on('error', (err) => {
+    child.on('error', (err: any) => {
       if (!resolved) {
         resolved = true
         clearTimeout(timeout)
-        resolve({ valid: false, reason: err.message || String(err) })
+        
+        // Provide specific error messages based on error code/type
+        let reason: string
+        if (err.code === 'ENOENT') {
+          reason = `File not found: ${executablePath}`
+        } else if (err.code === 'EACCES' || err.code === 'EPERM') {
+          reason = `Permission denied: Cannot execute ${executablePath}. Check file permissions.`
+        } else if (err.code === 'UNKNOWN' || err.code === 'EINVAL') {
+          reason = `Invalid executable: ${executablePath}. File may be corrupted or not a valid executable.`
+        } else if (err.message?.includes('Command failed') || err.message?.includes('not found')) {
+          reason = `Execution failed: ${executablePath}. File may be corrupted or incompatible.`
+        } else {
+          reason = `Spawn error: ${err.message || String(err)}`
+        }
+        
+        resolve({ valid: false, reason })
       }
     })
 
@@ -357,7 +418,12 @@ async function probePythonExecutable(
         if (output.toLowerCase().includes('python')) {
           resolve({ valid: true })
         } else {
-          resolve({ valid: false, reason: `Output does not contain 'Python': ${output}` })
+          // Differentiate between corrupted file and other execution issues
+          if (code !== 0) {
+            resolve({ valid: false, reason: `Execution failed with exit code ${code}. File may be corrupted or incompatible.` })
+          } else {
+            resolve({ valid: false, reason: `Output does not contain 'Python': ${output}` })
+          }
         }
       }
     })
@@ -485,6 +551,22 @@ async function spawnPythonWorker(): Promise<void> {
     windowsHide: true
   })
 
+  // Start worker startup timeout
+  console.log(`[Main] Starting worker startup timeout: ${WORKER_STARTUP_TIMEOUT_MS}ms`)
+  workerStartupTimeout = setTimeout(() => {
+    if (!backendReady && pythonWorker) {
+      console.error(`[Main] Worker startup timeout after ${WORKER_STARTUP_TIMEOUT_MS}ms — first-run AI engine setup exceeded limit`)
+      // Disable restart: timing out means JIT is still running; restarting would compound CPU pressure
+      shouldRestartWorker = false
+      mainWindow?.webContents.send('backend-status', {
+        status: 'error',
+        message: 'AI engine setup is taking too long on this hardware. Close the app and reopen it — on first run, setup can take 10-20 minutes. Subsequent launches will be much faster.'
+      })
+      // Kill the worker after disabling restart
+      pythonWorker.kill()
+    }
+  }, WORKER_STARTUP_TIMEOUT_MS)
+
   pythonWorker.stdout?.on('data', (data) => {
     // console.log(`[Python] ${data}`)
   })
@@ -515,6 +597,11 @@ async function spawnPythonWorker(): Promise<void> {
     } else if (logStr.includes('Worker ready')) {
       backendReady = true
       restartAttempts = 0
+      // Clear the startup timeout
+      if (workerStartupTimeout) {
+        clearTimeout(workerStartupTimeout)
+        workerStartupTimeout = null
+      }
       mainWindow?.webContents.send('backend-status', { status: 'ready', message: 'Ready' })
     }
   })
@@ -530,6 +617,12 @@ async function spawnPythonWorker(): Promise<void> {
     console.log(`[Main] Python worker exited with code ${code}`)
     pythonWorker = null
     backendReady = false
+
+    // Clear startup timeout if worker closes before being ready
+    if (workerStartupTimeout) {
+      clearTimeout(workerStartupTimeout)
+      workerStartupTimeout = null
+    }
 
     if (shouldRestartWorker && restartAttempts < MAX_RESTART_ATTEMPTS) {
       const delay = BASE_DELAY * Math.pow(2, restartAttempts)

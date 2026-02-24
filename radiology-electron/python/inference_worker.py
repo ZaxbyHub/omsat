@@ -225,23 +225,33 @@ def load_model() -> None:
             str(MODEL_DIR),
             local_files_only=True
         )
-        logger.info("PROGRESS: 50|Loading neural network...")
+        logger.info("PROGRESS: 50|Loading neural network (first run: AI engine compiling, may take 5-15 min on older hardware)...")
 
         logger.info(f"Loading medical OpenVINO model from local directory: {MODEL_DIR}...")
         # local_files_only=True ensures we never download at runtime
         # export=False ensures we use pre-exported OpenVINO files
         
         # Set OpenVINO cache dir to user-writable location
-        ov_config = {"PERFORMANCE_HINT": "LATENCY"}
+        # Configure thread limits to prevent CPU saturation on 4-6 core systems
+        ov_config = {
+            "PERFORMANCE_HINT": "LATENCY",
+            "NUM_STREAMS": "1",              # Single stream for real-time single-request use
+            "INFERENCE_NUM_THREADS": "2",    # Limit inference threads (prevents system freeze)
+            "CPU_THREADS_NUM": "2",          # Synonym for INFERENCE_NUM_THREADS (older OpenVINO)
+            "COMPILATION_NUM_THREADS": "2"   # Limit first-run JIT compilation threads (critical for older hardware)
+        }
         
         if 'hf_home' in globals() and isinstance(hf_home, str) and hf_home.strip():
             ov_cache_dir = os.path.join(hf_home, 'ov_cache')
             try:
                 os.makedirs(ov_cache_dir, mode=0o700, exist_ok=True)
+                # Validate and clean up cache before using it
+                validate_and_cleanup_ov_cache(ov_cache_dir)
                 # Validate that the directory is writable before setting CACHE_DIR
                 import tempfile
                 with tempfile.TemporaryFile(dir=ov_cache_dir): pass
                 ov_config["CACHE_DIR"] = ov_cache_dir
+                logger.info(f"OpenVINO cache configured at: {ov_cache_dir}")
             except Exception as e:
                 logger.warning(f"OpenVINO will run without a cache: {e}")
             
@@ -260,6 +270,63 @@ def load_model() -> None:
     except Exception as e:
         logger.exception(f"Failed to load model: {e}")
         raise RuntimeError(f"Model loading failed: {e}") from e
+
+def validate_and_cleanup_ov_cache(cache_dir: str) -> bool:
+    """
+    Validate OpenVINO cache directory and clean up corrupted files.
+    Returns True if cache is valid/usable, False if cleanup was needed.
+    """
+    import shutil
+    
+    if not os.path.exists(cache_dir):
+        return True  # No cache yet, that's fine
+    
+    try:
+        # Check if directory is readable and writable
+        if not os.access(cache_dir, os.R_OK) or not os.access(cache_dir, os.W_OK):
+            logger.warning(f"OpenVINO cache directory is not accessible, cleaning up: {cache_dir}")
+            shutil.rmtree(cache_dir, ignore_errors=True)
+            os.makedirs(cache_dir, mode=0o700, exist_ok=True)
+            return False
+        
+        # Check for corrupted cache files (common with killed processes)
+        # Look for incomplete or zero-byte files
+        corrupted_found = False
+        for root, dirs, files in os.walk(cache_dir):
+            for file in files:
+                filepath = os.path.join(root, file)
+                try:
+                    # Check for zero-byte files (incomplete writes)
+                    if os.path.getsize(filepath) == 0:
+                        logger.warning(f"Removing zero-byte cache file: {filepath}")
+                        os.unlink(filepath)
+                        corrupted_found = True
+                    # Check for files that can't be read
+                    with open(filepath, 'rb') as f:
+                        f.read(1)
+                except (OSError, IOError) as e:
+                    logger.warning(f"Removing corrupted cache file {filepath}: {e}")
+                    try:
+                        os.unlink(filepath)
+                        corrupted_found = True
+                    except:
+                        pass
+        
+        if corrupted_found:
+            logger.info("OpenVINO cache cleanup completed")
+            return False
+        
+        logger.info(f"OpenVINO cache validated successfully: {cache_dir}")
+        return True
+        
+    except Exception as e:
+        logger.warning(f"Error during OpenVINO cache validation: {e}")
+        try:
+            shutil.rmtree(cache_dir, ignore_errors=True)
+            os.makedirs(cache_dir, mode=0o700, exist_ok=True)
+        except:
+            pass
+        return False
 
 def load_abbreviations() -> Dict[str, str]:
     if not ABBREV_PATH.exists():

@@ -1,6 +1,6 @@
 {
   "name": "omsat-c",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "description": "OMSAT-C - Operational Medicine Speech and Transcription (Clinical)",
   "author": "example.com",
   "main": "./out/main/index.js",
