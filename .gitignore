@@ -104,3 +104,9 @@ Desktop.ini
 
 # Local configuration
 local.settings.json
+
+# Swarm metadata (internal agent state)
+.swarm/
+
+# Newsroom (internal)
+.newsroom/
