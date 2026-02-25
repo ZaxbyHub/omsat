@@ -19,6 +19,7 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
   const audioBufferRef = useRef<Float32Array[]>([]);
   const bufferLengthRef = useRef(0);
   const lastChunkTimeRef = useRef(0);
+  const audioLevelUpdateTimeRef = useRef<number>(0);
 
   const startRecording = useCallback(async (deviceId?: string) => {
     try {
@@ -83,11 +84,14 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
           lastChunkTimeRef.current = now;
         }
 
-        // Update audio level for UI
-        const dataArray = new Uint8Array(analyser.frequencyBinCount);
-        analyser.getByteFrequencyData(dataArray);
-        const average = dataArray.reduce((a, b) => a + b) / dataArray.length;
-        setAudioLevel(average); // 0-255 roughly
+        // Update audio level for UI (throttled to 100ms to prevent excessive re-renders)
+        if (!audioLevelUpdateTimeRef.current || now - audioLevelUpdateTimeRef.current > 100) {
+          const dataArray = new Uint8Array(analyser.frequencyBinCount);
+          analyser.getByteFrequencyData(dataArray);
+          const average = dataArray.reduce((a, b) => a + b) / dataArray.length;
+          setAudioLevel(average); // 0-255 roughly
+          audioLevelUpdateTimeRef.current = now;
+        }
       };
 
       source.connect(processor);

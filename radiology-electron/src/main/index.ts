@@ -9,7 +9,7 @@ import { join, resolve, relative, dirname } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
 import { spawn, ChildProcess } from 'child_process'
-import { existsSync, mkdirSync, writeFileSync, readFileSync, unlinkSync, statSync, lstatSync, renameSync, mkdtempSync, appendFileSync } from 'fs'
+import { existsSync, mkdirSync, writeFile, writeFileSync, readFileSync, unlinkSync, statSync, lstatSync, renameSync, mkdtempSync, appendFileSync } from 'fs'
 import { randomUUID } from 'crypto'
 import { IpcMainInvokeEvent } from 'electron'
 import { tmpdir } from 'os'
@@ -760,7 +760,13 @@ async function handleTranscribe(event: IpcMainInvokeEvent, audioBuffer: Uint8Arr
   const tempFile = join(tempDir, `audio_${randomUUID()}.wav`)
   // Convert Uint8Array to Buffer
   const buffer = Buffer.from(audioBuffer)
-  writeFileSync(tempFile, buffer)
+  // Use async writeFile to avoid blocking the main thread during recording
+  await new Promise<void>((resolve, reject) => {
+    writeFile(tempFile, buffer, (err) => {
+      if (err) reject(err)
+      else resolve()
+    })
+  })
 
   // Send request
   const request = JSON.stringify({ audio_path: tempFile }) + '\n'

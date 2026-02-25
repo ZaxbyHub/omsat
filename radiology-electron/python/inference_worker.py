@@ -797,10 +797,21 @@ def transcribe(audio_path: str, decoding_config: Dict[str, Any] = None) -> Dict[
         return {"text": text, "confidence": 0.0, "latency_ms": 0}
 
 def warmup() -> None:
-    """Run a dummy inference to load model into memory."""
+    """Warm up the model with a silent audio buffer.
+    
+    Skips warmup if already completed successfully in a previous run
+    (indicated by existence of the warmup_completed flag file).
+    """
     import numpy as np
     import tempfile
     import soundfile as sf
+    
+    # Check if warmup was already completed successfully in a previous run
+    warmup_flag_path = os.path.join(app_data_dir, 'warmup_completed')
+    if os.path.exists(warmup_flag_path):
+        logger.info("Warmup already completed in previous run, skipping")
+        logger.info("PROGRESS: 100|Ready")
+        return
     
     logger.info("PROGRESS: 80|Warming up engine...")
     logger.debug("Warming up...")
@@ -816,6 +827,14 @@ def warmup() -> None:
                 os.unlink(f.name)
             except:
                 pass
+    # Mark warmup as completed for future runs
+    try:
+        with open(warmup_flag_path, 'w') as f:
+            f.write(f"completed at {time.strftime('%Y-%m-%d %H:%M:%S')}")
+        logger.info(f"Warmup completion flag saved to {warmup_flag_path}")
+    except Exception as e:
+        logger.warning(f"Could not save warmup flag file: {e}")
+    
     logger.info("PROGRESS: 100|Ready")
     logger.info("Warmup complete")
 
