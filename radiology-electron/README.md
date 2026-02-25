@@ -222,6 +222,22 @@ The Python worker implements robust path validation:
 - Structured error responses with codes
 - Worker health monitoring with automatic restart
 
+## Performance Improvements
+
+### v1.0.9 Optimization Highlights
+
+The application has been optimized for faster startup times, lower CPU usage, and smoother user experience.
+
+- **Warmup Skip on Subsequent Runs**: The app creates a flag file after successful warmup. Subsequent launches automatically skip the warmup step, saving 5-30 seconds. The flag file is stored in the user's app data folder (`OMSAT-C/warmup-complete`).
+
+- **Audio Level Updates Throttled**: The audio level visualizer now updates at 10Hz (every 100ms) instead of approximately 4Hz, significantly reducing CPU usage during recording while maintaining smooth visual feedback.
+
+- **Non-Blocking File I/O**: Temporary audio files are now written asynchronously, preventing UI freezes during recording on slower systems and improving overall responsiveness.
+
+- **Thread Limits**: Added `OPENBLAS_NUM_THREADS=1` environment variable to match existing `OMP_NUM_THREADS` and `MKL_NUM_THREADS` limits, ensuring optimal CPU resource allocation and preventing thread contention.
+
+These optimizations work together to provide a snappier, more efficient experience for clinicians in busy environments.
+
 ## Usage
 
 ### Basic Transcription
