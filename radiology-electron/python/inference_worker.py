@@ -1,3 +1,4 @@
+import os
 import sys
 import json
 import time
@@ -5,18 +6,21 @@ import logging
 import re
 from pathlib import Path
 from typing import Dict, Any, List, Tuple, Optional
-import os
 import platform
 
-# Enforce offline mode - prevent any model downloads at runtime
-os.environ["TRANSFORMERS_OFFLINE"] = "1"
-os.environ["HF_HUB_OFFLINE"] = "1"
-
-# Stabilize OpenMP and MKL on hybrid architectures (e.g., Intel 12th/13th gen)
-os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
-os.environ["OMP_NUM_THREADS"] = "1"
-os.environ["MKL_NUM_THREADS"] = "1"
-os.environ["OPENBLAS_NUM_THREADS"] = "1"
+# ── Thread pool limits ────────────────────────────────────────────────────────
+# MUST be set before importing numpy, torch, openvino, or transformers.
+# Libraries read these at import time to size their thread pools.
+os.environ.setdefault('OMP_NUM_THREADS', '2')
+os.environ.setdefault('MKL_NUM_THREADS', '2')
+os.environ.setdefault('TBB_NUM_THREADS', '2')
+os.environ.setdefault('OPENBLAS_NUM_THREADS', '2')
+os.environ.setdefault('INTRA_OP_NUM_THREADS', '2')
+os.environ.setdefault('INTER_OP_NUM_THREADS', '1')
+os.environ.setdefault('KMP_DUPLICATE_LIB_OK', 'TRUE')
+os.environ.setdefault('TRANSFORMERS_OFFLINE', '1')
+os.environ.setdefault('HF_HUB_OFFLINE', '1')
+# ─────────────────────────────────────────────────────────────────────────────
 
 # Memory logging will happen after logger is initialized (see load_model function)
 
@@ -73,6 +77,7 @@ _last_audio_tail = None
 _user_vocab_cache = None
 _user_vocab_mtime = 0
 _user_vocab_path = None
+_vocab_regex_cache: dict = {}  # Pre-compiled patterns keyed by lowercased wrong term
 
 # Worker startup time for uptime tracking
 _worker_start_time = None
@@ -203,7 +208,9 @@ def load_model() -> None:
         from optimum.intel import OVModelForSpeechSeq2Seq
         from transformers import AutoProcessor
         logger.info("Libraries imported successfully")
+        logger.info('PROGRESS: 20|AI libraries imported successfully')
         logger.info("PROGRESS: 30|Loading speech recognition model...")
+        logger.info('PROGRESS: 40|Processor loaded — compiling neural network...')
 
         # Check if model files exist locally before attempting to load
         if not MODEL_DIR.exists():
@@ -236,8 +243,19 @@ def load_model() -> None:
         
         # Log system info at start of model loading
         import platform
-        logger.info(f"System: {platform.platform()}, Python: {sys.version.split()[0]}")
-        logger.info(f"CPU count: {os.cpu_count()}")
+        try:
+            import openvino as ov
+            ov_version = ov.__version__
+        except Exception:
+            ov_version = 'unknown'
+        logger.info(
+            f'System — OS: {platform.platform()} | '
+            f'Python: {sys.version.split()[0]} | '
+            f'CPUs: {os.cpu_count()} | '
+            f'OpenVINO: {ov_version} | '
+            f'OMP_NUM_THREADS: {os.environ.get("OMP_NUM_THREADS")} | '
+            f'TBB_NUM_THREADS: {os.environ.get("TBB_NUM_THREADS")}'
+        )
         
         # Log exact ov_config being used
         # Set OpenVINO cache dir to user-writable location
@@ -245,9 +263,10 @@ def load_model() -> None:
         ov_config = {
             "PERFORMANCE_HINT": "LATENCY",
             "NUM_STREAMS": "1",              # Single stream for real-time single-request use
-            "INFERENCE_NUM_THREADS": "2",    # Limit inference threads (prevents system freeze)
-            "CPU_THREADS_NUM": "2",          # Synonym for INFERENCE_NUM_THREADS (older OpenVINO)
-            "COMPILATION_NUM_THREADS": "2"   # Limit first-run JIT compilation threads (critical for older hardware)
+            "INFERENCE_NUM_THREADS": "2",    # Threads for inference
+            "CPU_THREADS_NUM": "2",          # Synonym for older OpenVINO versions
+            "COMPILATION_NUM_THREADS": "2",  # Caps first-run JIT worker count
+            "AFFINITY": "NONE"               # Safe on all Intel CPU generations
         }
         logger.info(f"OpenVINO config being used: {ov_config}")
         
@@ -265,9 +284,12 @@ def load_model() -> None:
                 import tempfile
                 with tempfile.TemporaryFile(dir=ov_cache_dir): pass
                 ov_config["CACHE_DIR"] = ov_cache_dir
-                logger.info(f"OpenVINO cache configured at: {ov_cache_dir}")
+                logger.info(f'PROGRESS: 45|OpenVINO kernel cache active: {ov_cache_dir} (subsequent launches will be fast)')
             except Exception as e:
-                logger.warning(f"OpenVINO will run without a cache: {e}")
+                logger.warning(
+                    f'OpenVINO cache DISABLED — every launch will recompile kernels (~5-15 min). '
+                    f'Check write permissions on: {ov_cache_dir}. Error: {e}'
+                )
             
         _model = OVModelForSpeechSeq2Seq.from_pretrained(
             str(MODEL_DIR),
@@ -388,10 +410,11 @@ def load_user_vocab(force_reload: bool = False) -> Dict[str, str]:
 
 def invalidate_vocab_cache() -> None:
     """Invalidate the vocabulary cache to force reload on next access."""
-    global _user_vocab_cache, _user_vocab_mtime
+    global _user_vocab_cache, _user_vocab_mtime, _vocab_regex_cache
     _user_vocab_cache = None
     _user_vocab_mtime = 0
-    logger.info("Vocabulary cache invalidated")
+    _vocab_regex_cache = {}  # Clear compiled patterns when vocab changes
+    logger.info('Vocabulary cache and regex cache invalidated')
 
 def expand_abbreviations(text: str, abbrevs: Dict[str, str]) -> str:
     """Expand abbreviations in a case‑sensitive manner.
@@ -481,20 +504,23 @@ def apply_user_vocab(text: str, user_vocab: Dict[str, str]) -> str:
     sorted_corrections = sorted(valid_corrections, key=lambda x: len(x[0]), reverse=True)
 
     for wrong, right in sorted_corrections:
-        # Use regex with word boundaries to avoid replacing substrings
+        if not wrong or not right:
+            continue
+        cache_key = wrong.lower()
+        if cache_key not in _vocab_regex_cache:
+            try:
+                escaped_wrong = re.escape(wrong)
+                _vocab_regex_cache[cache_key] = re.compile(
+                    r'\b' + escaped_wrong + r'\b',
+                    re.IGNORECASE
+                )
+            except re.error as e:
+                logger.warning(f'Regex compile failed for "{wrong}": {e}')
+                continue
         try:
-            escaped_wrong = re.escape(wrong)
-            pattern = re.compile(r'\b' + escaped_wrong + r'\b', re.IGNORECASE)
-
-            def replace_match(match):
-                # Always replace with the provided term (right side)
-                return right
-
-            text = pattern.sub(replace_match, text)
-        except re.error as e:
-            logger.warning(f"Regex error for '{wrong}': {e}")
-            # Fallback to simple replacement if regex fails
-            text = text.replace(wrong, right)
+            text = _vocab_regex_cache[cache_key].sub(right, text)
+        except Exception as e:
+            logger.warning(f'Regex sub failed for "{wrong}": {e}')
 
     return text
 
@@ -808,13 +834,22 @@ def warmup() -> None:
     
     # Check if warmup was already completed successfully in a previous run
     warmup_flag_path = os.path.join(app_data_dir, 'warmup_completed')
-    if os.path.exists(warmup_flag_path):
-        logger.info("Warmup already completed in previous run, skipping")
-        logger.info("PROGRESS: 100|Ready")
-        return
+    model_xml = next(MODEL_DIR.glob('*.xml'), None)
+    if os.path.exists(warmup_flag_path) and model_xml:
+        flag_mtime = os.path.getmtime(warmup_flag_path)
+        model_mtime = os.path.getmtime(str(model_xml))
+        if flag_mtime > model_mtime:
+            logger.info("Warmup already completed in previous run, skipping (model unchanged)")
+            logger.info("PROGRESS: 100|Ready")
+            return
+        else:
+            logger.info("Model files updated since last warmup — re-running warmup")
+            try: os.unlink(warmup_flag_path)
+            except: pass
     
     logger.info("PROGRESS: 80|Warming up engine...")
     logger.debug("Warming up...")
+    logger.info('PROGRESS: 90|Warming up inference engine...')
     with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
         # Create 1 second of silence
         sf.write(f.name, np.zeros(16000, dtype=np.float32), 16000)
@@ -827,6 +862,7 @@ def warmup() -> None:
                 os.unlink(f.name)
             except:
                 pass
+    logger.info('PROGRESS: 95|Warmup complete')
     # Mark warmup as completed for future runs
     try:
         with open(warmup_flag_path, 'w') as f:
@@ -1029,6 +1065,9 @@ def main() -> None:
             print(json.dumps({"error": str(e), "code": "FATAL_ERROR"}), flush=True)
 
 if __name__ == "__main__":
+    import multiprocessing
+    multiprocessing.freeze_support()               # Required for bundled Windows exe
+    multiprocessing.set_start_method('spawn', force=True)  # Explicit, no fork
     try:
         main()
     except Exception as e:

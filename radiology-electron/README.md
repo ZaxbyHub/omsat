@@ -30,12 +30,26 @@ An offline-capable, secure medical transcription application built with Electron
 - **Whisper Model**: OpenAI's speech recognition model (OpenVINO-optimized)
 - **SoundFile**: Audio I/O handling
 - **SciPy**: Signal processing and resampling
+- **Unbuffered I/O**: `-u` flag for real-time progress streaming
 
 ### IPC Communication
 - **Secure contextBridge**: Namespaced channel isolation (`omsat:` prefix)
 - **Type-Safe Handlers**: Runtime validation on all IPC messages
 - **Error Propagation**: Structured error responses with codes
 - **Worker Health Monitoring**: Automatic restart with exponential backoff
+- **restartBackend API**: Manual worker recovery via IPC
+
+### Reliability Features
+- **Process Tree Management**: Comprehensive cleanup of worker and JIT processes
+- **Cross-Session Orphan Cleanup**: Automatic PID-based cleanup between sessions
+- **First-Run Detection**: Dynamic startup timeouts (35 min first run, 3 min subsequent)
+- **Model Change Detection**: Warmup recreation when model files are updated
+- **OpenVINO Cache Management**: Automatic cache validation and cleanup
+- **Thread Pool Throttling**: CPU saturation prevention via environment variables
+- **Real-Time Progress**: Structured PROGRESS messages at key milestones
+- **Retry Mechanism**: User-initiated backend restart via UI button
+- **Vocabulary Regex Caching**: Pre-compiled patterns for performance
+- **8-Second Audio Chunks**: Captures full clinical dictation sentences
 
 ## Project Structure
 
@@ -132,6 +146,36 @@ This launches:
 2. Vite dev server for React frontend
 3. Python worker process for inference
 
+### Development Debugging
+
+**Check Worker Logs:**
+```bash
+# Main process logs
+cat userData/logs/main.log
+
+# Python worker logs
+cat userData/worker.log
+```
+
+**View Real-Time Progress:**
+The worker sends structured PROGRESS messages at 10, 20, 30, 40, 45, 50, 80, 90, 95, and 100 percent. Watch stdout/stderr for these messages.
+
+**Testing Worker Health:**
+Use the ping action in the worker:
+```python
+# In python/inference_worker.py, the worker supports:
+# - "ping" action: Returns {"status": "pong", "timestamp": ...}
+# - "status" action: Returns detailed health info (uptime, model_loaded, vocab_count)
+```
+
+**Force Model Reload:**
+Delete the warmup completion flag in development:
+```bash
+rm userData/warmup-complete
+```
+
+Then restart the application to trigger complete model warmup.
+
 ### Project Configuration
 
 - **TypeScript**: `tsconfig.json`, `tsconfig.node.json`, `tsconfig.web.json`
@@ -215,28 +259,91 @@ The Python worker implements robust path validation:
 - Separate process prevents renderer process crashes
 - Limited IPC surface with namespaced channels
 - No direct file system access from renderer
+- Process tree management ensures complete cleanup
 
 ### 6. Secure IPC Communication
 - `contextBridge` exposes only necessary APIs
 - `omsat:` namespaced channels prevent confusion
 - Structured error responses with codes
 - Worker health monitoring with automatic restart
+- Manual restart API for controlled recovery
 
-## Performance Improvements
+### 7. Process Isolation & Reliability
+- **Process Tree Management**: Parent worker and all JIT child processes are properly terminated
+- **Cross-Session Cleanup**: PID-based orphan detection and cleanup
+- **Thread Pool Throttling**: Prevents CPU resource exhaustion
+- **First-Run Detection**: Dynamic timeouts prevent premature failures
+- **Cache Management**: Automatic OpenVINO cache validation and cleanup
 
-### v1.0.9 Optimization Highlights
+## Reliability & Process Management
 
-The application has been optimized for faster startup times, lower CPU usage, and smoother user experience.
+### v1.0.10 Reliability Highlights
+
+The application has been enhanced with comprehensive worker process management and reliability features to ensure stable operation in clinical environments.
+
+### Worker Process Management
+
+- **Process Tree Cleanup**: The worker process kills not just the parent Python process but also all child OpenVINO JIT worker processes, ensuring complete cleanup.
+- **Cross-Session Orphan Cleanup**: Automatically detects and terminates any orphaned worker processes from previous sessions using PID tracking in `userData/worker.pid`.
+- **First-Run Detection**: Implements dynamic startup timeouts based on application state:
+  - **First Run**: 35 minutes (allowing JIT compilation and model warmup on first launch)
+  - **Subsequent Runs**: 3 minutes (optimistic timeout after initial setup)
+- **Model Change Detection**: Automatically detects when model files are updated (via modification time comparison) and re-runs warmup to ensure optimal performance.
+
+### Thread Pool Throttling
+
+Prevents CPU saturation on multi-core systems through environment variable control:
+- `OMP_NUM_THREADS=2` - OpenMP thread pool (numpy, scipy)
+- `MKL_NUM_THREADS=2` - Intel MKL thread pool
+- `TBB_NUM_THREADS=2` - Intel TBB (controls OpenVINO JIT worker count)
+- `OPENBLAS_NUM_THREADS=2` - OpenBLAS thread pool
+- `INTRA_OP_NUM_THREADS=2` - ONNX Runtime intra-op threads
+- `INTER_OP_NUM_THREADS=1` - ONNX Runtime inter-op threads
+
+### Progress Monitoring
+
+Structured progress updates at key milestones:
+- 10% - Initializing AI engine
+- 20% - AI libraries imported
+- 30% - Loading speech recognition model
+- 40% - Processor loaded - compiling neural network
+- 45% - OpenVINO kernel cache active
+- 50% - Loading neural network
+- 80% - Warming up engine
+- 90% - Warming up inference engine
+- 95% - Warmup complete
+- 100% - Ready
+
+### OpenVINO Cache Management
+
+- **Automatic Cache Validation**: Detects and removes corrupted cache files (zero-byte files, unreadable files) before each launch
+- **Cache Location**: User-writable directory (`%APPDATA%/radiology-electron/ov_cache` or `~/.config/radiology-electron/ov_cache`)
+- **Cleanup Benefits**: First run takes 5-15 minutes; subsequent runs are 10-30x faster after cache is established
+
+### Audio Processing Improvements
+
+- **8-Second Chunk Intervals**: Audio is captured in 8-second chunks, providing headroom on target hardware (10th-gen i5) and capturing full clinical dictation sentences (typically 6-15 seconds).
+- **Vocabulary Regex Caching**: Pre-compiled regex patterns for vocabulary corrections to improve post-processing performance.
+
+### User Recovery Options
+
+- **Retry Button**: Loading screen includes a Retry button to manually restart the backend worker when errors occur
+- **Manual Restart API**: `window.electronAPI.restartBackend()` IPC call for programmatic worker recovery
+
+### Logging & Diagnostics
+
+- **Structured Logging**: Main process logs to `userData/logs/main.log`, worker process logs to `userData/worker.log`
+- **System Info Logging**: Worker logs detailed system information at startup (OS, Python version, CPU count, OpenVINO version, thread settings)
+- **File-based Logging**: Enhanced error handling with both console and file output for crash diagnostics
+
+### Performance Improvements (v1.0.9)
 
 - **Warmup Skip on Subsequent Runs**: The app creates a flag file after successful warmup. Subsequent launches automatically skip the warmup step, saving 5-30 seconds. The flag file is stored in the user's app data folder (`OMSAT-C/warmup-complete`).
-
 - **Audio Level Updates Throttled**: The audio level visualizer now updates at 10Hz (every 100ms) instead of approximately 4Hz, significantly reducing CPU usage during recording while maintaining smooth visual feedback.
-
 - **Non-Blocking File I/O**: Temporary audio files are now written asynchronously, preventing UI freezes during recording on slower systems and improving overall responsiveness.
+- **Thread Limits**: Added `OPENBLAS_NUM_THREADS=2` environment variable to match existing `OMP_NUM_THREADS` and `MKL_NUM_THREADS` limits, ensuring optimal CPU resource allocation and preventing thread contention.
 
-- **Thread Limits**: Added `OPENBLAS_NUM_THREADS=1` environment variable to match existing `OMP_NUM_THREADS` and `MKL_NUM_THREADS` limits, ensuring optimal CPU resource allocation and preventing thread contention.
-
-These optimizations work together to provide a snappier, more efficient experience for clinicians in busy environments.
+These optimizations and reliability features work together to provide a stable, efficient experience for clinicians in busy environments.
 
 ## Usage
 
@@ -260,30 +367,205 @@ Access the **Settings Panel** to:
 - `Escape` - Stop recording and clear
 - `Ctrl+,` (Win/Linux) / `Cmd+,` (Mac) - Open settings
 
+## API Documentation
+
+### Electron API (Renderer Process)
+
+All Electron APIs are exposed via `window.electronAPI` with namespaced `omsat:` channels.
+
+#### Backend Control
+
+**`restartBackend()`**
+- **Returns:** `Promise<void>`
+- **Description:** Manually restarts the Python worker process
+- **Use Case:** Recovery from worker errors, after model updates
+- **Example:**
+  ```typescript
+  try {
+    await window.electronAPI.restartBackend();
+    console.log('Backend restarted successfully');
+  } catch (error) {
+    console.error('Failed to restart backend:', error);
+  }
+  ```
+
+#### Audio Recording
+
+**`startRecording(deviceId?: string)`**
+- **Returns:** `Promise<void>`
+- **Parameters:** Optional `deviceId` to specify audio input device
+- **Description:** Starts audio capture with high-pass filtering (100Hz cutoff)
+- **Example:**
+  ```typescript
+  await window.electronAPI.startRecording();
+  ```
+
+**`stopRecording()`**
+- **Returns:** `Promise<string>` (transcription result text)
+- **Description:** Stops audio capture and returns the transcription
+- **Example:**
+  ```typescript
+  const transcription = await window.electronAPI.stopRecording();
+  console.log('Transcription:', transcription);
+  ```
+
+#### Backend Status
+
+**`getBackendInfo()`**
+- **Returns:** `Promise<BackendInfo>`
+- **Returns:** Object with `runtime`, `device`, `model`, `ready` fields
+- **Example:**
+  ```typescript
+  const info = await window.electronAPI.getBackendInfo();
+  console.log(`Ready: ${info.ready}, Model: ${info.model}`);
+  ```
+
+**`getBackendStatus()`**
+- **Returns:** `Promise<BackendStatus>`
+- **Returns:** Object with `status` ('ready' | 'loading' | 'stopped'), `ready`, `running` fields
+- **Example:**
+  ```typescript
+  const status = await window.electronAPI.getBackendStatus();
+  if (status.status === 'ready') {
+    // Backend is ready for transcription
+  }
+  ```
+
+#### Transcription
+
+**`transcribeAudio(audioBuffer: Uint8Array): Promise<InferenceResult>`**
+- **Parameters:** `audioBuffer` as WAV-encoded Uint8Array
+- **Returns:** `Promise<InferenceResult>` with optional `text`, `confidence`, `latency_ms`, or `error`
+- **Example:**
+  ```typescript
+  const result = await window.electronAPI.transcribeAudio(audioBuffer);
+  if (result.text) {
+    console.log(`Transcribed: ${result.text} (confidence: ${result.confidence})`);
+  }
+  ```
+
+#### Vocabulary Management
+
+**`addVocabularyTerm(spoken: string, correct: string): Promise<void>`**
+- **Parameters:** `spoken` (wrong term), `correct` (right term)
+- **Description:** Adds custom vocabulary correction
+
+**`deleteVocabularyTerm(spoken: string): Promise<void>`**
+- **Parameters:** `spoken` (wrong term to remove)
+- **Description:** Removes vocabulary correction
+
+**`getVocabularyTerms(): Promise<VocabularyData>`**
+- **Returns:** Object with `version` and `corrections` dictionary
+
+**`clearTranscript(): Promise<void>`**
+- **Description:** Clears current transcription session
+
+### Event Listeners
+
+**`on(event: string, callback: (event, ...args) => void)`**
+
+Valid event channels:
+- `audio-level` - Audio level (0-255)
+- `transcription-chunk` - Partial transcription text
+- `recording-state` - Recording status changes
+- `backend-status` - Backend status updates ('ready' | 'loading' | 'stopped')
+- `backend-progress` - Progress updates with percent and message
+
+**Example:**
+```typescript
+window.electronAPI.on('backend-progress', (event, data) => {
+  console.log(`Progress: ${data.percent}% - ${data.message}`);
+});
+```
+
 ## Troubleshooting
 
 ### Worker Fails to Start
 
-Check the Python worker log in `worker.log`:
+**Check Python Worker Log:**
 ```bash
 cat worker.log
 ```
 
-Ensure Python dependencies are installed:
+**Ensure Python Dependencies Are Installed:**
 ```bash
 cd python
 pip install -r requirements.txt --upgrade
 ```
 
+**Check System Information:**
+- Verify CPU support (x86-64 with SSE4.2 recommended)
+- Check available RAM (minimum 8 GB, 16 GB recommended)
+- Ensure Python 3.10+ is installed
+
+**First-Run Considerations:**
+- First launch may take 10-35 minutes for AI engine compilation (depending on hardware)
+- Subsequent launches are much faster after warmup completes
+- Monitor progress through the Loading Screen
+
+### Application Freezes or Hangs
+
+**Check Logs:**
+```bash
+# Main process logs
+cat userData/logs/main.log
+
+# Worker process logs
+cat userData/worker.log
+```
+
+**Restart the Backend:**
+- Click the **Retry** button on the Loading Screen when errors occur
+- Use the `restartBackend()` API programmatically:
+  ```typescript
+  await window.electronAPI.restartBackend();
+  ```
+
 ### Audio Not Capturing
 
 Verify microphone permissions in your OS settings. The app requires microphone access for audio capture.
+
+**Windows:**
+- Settings → Privacy → Microphone
+- Ensure "Allow apps to access your microphone" is ON
+
+**macOS:**
+- System Settings → Privacy & Security → Microphone
+- Ensure OMSAT-C has microphone permission
+
+**Linux:**
+- System settings → Privacy → Microphone
+- Ensure application has microphone access
 
 ### Model Loading Errors
 
 Ensure the Whisper model files are in the correct location:
 - Expected path: `data/models/whisper-openvino/`
 - Required files: `model.xml`, `model.bin`
+
+**Rebuild the Model Bundle:**
+```bash
+cd python/scripts
+python export_medical_whisper.py
+```
+
+### High CPU Usage During Startup
+
+**Cause:** First-run JIT compilation and OpenVINO kernel compilation
+
+**Solution:** Wait for the initial warmup to complete. Subsequent launches will use cached kernels.
+
+**Forcing Model Reload:**
+- Delete the warmup completion flag: `userData/warmup-complete`
+- Restart the application to force complete model reload
+
+**OpenVINO Cache Issues:**
+- Check if cache is writable: `userData/ov_cache/`
+- Application automatically cleans corrupted cache files
+- Delete cache directory manually if persistent issues:
+  ```bash
+  rm -rf userData/ov_cache/
+  ```
 
 ## Testing
 
@@ -318,6 +600,51 @@ MIT License - See LICENSE file for details.
 For issues, questions, or contributions:
 - GitHub Issues: [https://github.com/your-org/omsat-c/issues](https://github.com/your-org/omsat-c/issues)
 - Documentation: [https://github.com/your-org/omsat-c/wiki](https://github.com/your-org/omsat-c/wiki)
+
+## Recent Changes
+
+### v1.0.10 (Current)
+**Reliability & Process Management**
+- ✨ Added worker process tree killing (kills parent + OpenVINO JIT workers)
+- ✨ Implemented cross-session PID cleanup with worker.pid tracking
+- ✨ Added first-run detection with dynamic timeouts (35 min first, 3 min subsequent)
+- ✨ Implemented model change detection via mtime comparison
+- ✨ Added OpenVINO cache validation and cleanup on startup
+- ✨ Structured system info logging (OS, Python, CPU, OpenVINO, thread settings)
+- ✨ Added PROGRESS messages at 10,20,30,40,45,50,80,90,95,100 percent
+- ✨ Increased audio chunk interval to 8 seconds for better context capture
+- ✨ Implemented vocabulary regex caching for improved performance
+- ✨ Added retry button in LoadingScreen for manual recovery
+- ✨ Added restartBackend API for programmatic worker recovery
+- 🐛 Fixed: OpenVINO cache now validated and cleaned on startup
+
+### v1.0.9
+**Performance Optimizations**
+- ⚡ Warmup skip on subsequent runs (saves 5-30 seconds)
+- ⚡ Audio level updates throttled to 10Hz (reduced CPU usage)
+- ⚡ Non-blocking file I/O for temporary audio files
+- ⚡ Thread limits for CPU saturation prevention
+
+## Environment Variables
+
+### Python Worker Environment Variables
+
+The Python worker respects these environment variables:
+
+- `LOG_LEVEL` - Logging verbosity (default: INFO)
+- `OMP_NUM_THREADS` - OpenMP thread pool size (default: 2)
+- `MKL_NUM_THREADS` - Intel MKL thread pool size (default: 2)
+- `TBB_NUM_THREADS` - Intel TBB thread pool size (default: 2)
+- `OPENBLAS_NUM_THREADS` - OpenBLAS thread pool size (default: 2)
+- `INTRA_OP_NUM_THREADS` - ONNX Runtime intra-op threads (default: 2)
+- `INTER_OP_NUM_THREADS` - ONNX Runtime inter-op threads (default: 1)
+- `KMP_DUPLICATE_LIB_OK` - MKL duplicate library flag (default: TRUE)
+- `TRANSFORMERS_OFFLINE` - Disable online mode (default: 1)
+- `HF_HUB_OFFLINE` - Disable Hugging Face hub (default: 1)
+
+### Electron Main Process Environment Variables
+
+- `LOG_LEVEL` - Same as Python worker (affects both processes)
 
 ---
 

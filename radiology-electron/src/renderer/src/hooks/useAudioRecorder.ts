@@ -76,10 +76,12 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
         audioBufferRef.current.push(dataCopy);
         bufferLengthRef.current += dataCopy.length;
 
-        // Check if we should flush chunk (every 5 seconds)
+        // Check if we should flush chunk (every 8 seconds)
         const now = Date.now();
-        if (now - lastChunkTimeRef.current > 5000) {
-          console.log('[onaudioprocess] 5s elapsed, flushing chunk');
+        // 8s chunks give inference headroom on 10th-gen i5 target hardware.
+        // Clinical dictation sentences are typically 6-15s — 8s captures full context.
+        if (now - lastChunkTimeRef.current >= 8000) {
+          console.log('[onaudioprocess] 8s elapsed, flushing chunk');
           flushChunk();
           lastChunkTimeRef.current = now;
         }

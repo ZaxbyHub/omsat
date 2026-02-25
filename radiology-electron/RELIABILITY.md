@@ -1,0 +1,537 @@
+# OMSAT-C Reliability Features - Quick Reference
+
+Comprehensive guide to the reliability and process management features implemented in OMSAT-C.
+
+## Table of Contents
+
+- [Overview](#overview)
+- [Worker Process Management](#worker-process-management)
+- [Thread Pool Throttling](#thread-pool-throttling)
+- [Progress Monitoring](#progress-monitoring)
+- [Audio Processing](#audio-processing)
+- [Vocabulary Caching](#vocabulary-caching)
+- [Cache Management](#cache-management)
+- [User Recovery](#user-recovery)
+- [Debugging](#debugging)
+
+---
+
+## Overview
+
+The reliability features ensure stable operation in clinical environments by:
+- Properly managing worker processes and JIT child processes
+- Preventing CPU saturation on multi-core systems
+- Providing real-time progress feedback
+- Enabling user recovery options
+
+---
+
+## Worker Process Management
+
+### Process Tree Cleanup
+
+**Function:** `killWorkerTree()`
+
+**What it does:**
+- Sends SIGTERM to the parent Python worker process
+- Verifies termination using `process.kill(pid, 0)`
+- If still alive, forcefully kills the entire process tree using `taskkill /F /T /PID`
+
+**When it's called:**
+- Manual restart via UI Retry button
+- Worker startup timeout exceeded (first run)
+- Application quit
+- Cross-session orphan cleanup
+
+**Cleanup Files:**
+- `userData/worker.pid` - PID tracking file for cross-session cleanup
+- `userData/warmup-complete` - Flag file indicating successful warmup
+
+### Cross-Session Orphan Cleanup
+
+**Function:** `cleanupPreviousSession()`
+
+**Behavior:**
+1. Reads `userData/worker.pid` file
+2. Checks if process with that PID is still alive
+3. If alive, terminates it using `taskkill /F /T`
+4. Deletes the PID file
+
+**Purpose:**
+- Ensures no orphaned worker processes remain
+- Prevents resource conflicts between sessions
+- Clean shutdown on application restart
+
+### First-Run Detection
+
+**Function:** `isFirstRun()`
+
+**Detection Logic:**
+- Checks for existence of `userData/warmup-complete` file
+- If file doesn't exist, it's a first run
+
+**Dynamic Timeout Configuration:**
+
+| Scenario | Timeout | Reasoning |
+|----------|---------|-----------|
+| First Run | 35 minutes | Allows OpenVINO JIT compilation and model warmup on first launch |
+| Subsequent Runs | 3 minutes | After initial setup, subsequent launches should be <90 seconds |
+
+**Key Implementation:**
+```typescript
+const WORKER_STARTUP_TIMEOUT_MS = isFirstRun()
+  ? 2100000  // 35 minutes
+  : 180000;  // 3 minutes
+```
+
+### Model Change Detection
+
+**Mechanism:** Modification time (mtime) comparison
+
+**Logic:**
+1. Compare `userData/warmup-complete` file mtime with model XML file mtime
+2. If model file is newer, delete warmup flag and re-run warmup
+3. If model is older, skip warmup (cache is valid)
+
+**Benefits:**
+- Automatic optimization when model files are updated
+- No manual intervention required
+- Ensures optimal performance after model updates
+
+---
+
+## Thread Pool Throttling
+
+### Environment Variables
+
+The following environment variables control thread pool sizes to prevent CPU saturation:
+
+| Variable | Purpose | Default Value |
+|----------|---------|---------------|
+| `OMP_NUM_THREADS` | OpenMP thread pool (numpy, scipy) | `2` |
+| `MKL_NUM_THREADS` | Intel MKL thread pool | `2` |
+| `TBB_NUM_THREADS` | Intel TBB (controls OpenVINO JIT worker count) | `2` |
+| `OPENBLAS_NUM_THREADS` | OpenBLAS thread pool | `2` |
+| `INTRA_OP_NUM_THREADS` | ONNX Runtime intra-op threads | `2` |
+| `INTER_OP_NUM_THREADS` | ONNX Runtime inter-op threads | `1` |
+| `KMP_DUPLICATE_LIB_OK` | MKL duplicate library flag | `TRUE` |
+
+### Thread Count Rationale
+
+**Why 2 threads?**
+- **Target Hardware:** 10th-gen Intel i5 (typical clinical workstation)
+- **CPU Cores:** 4-6 cores total
+- **Thread Safety:** Keeps system responsive during heavy computation
+- **JIT Efficiency:** Balances OpenVINO JIT compilation speed with system stability
+
+**Impact:**
+- **First Run:** More threads → faster compilation (but may slow system)
+- **Subsequent Runs:** Fewer threads → minimal system impact, fast inference
+- **Multi-core Systems:** Thread limits ensure all cores are used efficiently
+
+### Thread Pool Sizes by Scenario
+
+| Scenario | JIT Compilation | Inference |
+|----------|----------------|-----------|
+| First Run (unoptimized) | High (TBB_NUM_THREADS=2) | Normal (OMP_NUM_THREADS=2) |
+| First Run (cached) | Low (cache active) | Normal (OMP_NUM_THREADS=2) |
+| Subsequent Runs | Minimal (warmup skipped) | Normal (OMP_NUM_THREADS=2) |
+
+---
+
+## Progress Monitoring
+
+### Structured Progress Messages
+
+The worker sends PROGRESS messages at key milestones:
+
+| Percent | Message | Meaning |
+|---------|---------|---------|
+| 10% | Initializing AI engine... | Python environment setup |
+| 20% | AI libraries imported successfully | Transformers, OpenVINO loaded |
+| 30% | Loading speech recognition model... | Model directory check |
+| 40% | Processor loaded — compiling neural network... | Model compilation start |
+| 45% | OpenVINO kernel cache active | Cache directory validation |
+| 50% | Loading neural network (first run: AI engine compiling, may take 5-15 min on older hardware)... | Model loading |
+| 80% | Warming up engine... | Inference engine warmup start |
+| 90% | Warming up inference engine... | Model warmup execution |
+| 95% | Warmup complete | Warmup finished |
+| 100% | Ready | Backend fully operational |
+
+### Parsing Messages
+
+**Main Process:**
+```typescript
+pythonWorker.stderr?.on('data', (data) => {
+  const logStr = data.toString();
+
+  if (logStr.includes('PROGRESS:')) {
+    const match = logStr.match(/PROGRESS:\s*(\d+)\|(.+)/);
+    if (match) {
+      const [, percent, progressMessage] = match;
+      mainWindow?.webContents.send('backend-progress', {
+        percent: parseInt(percent),
+        message: progressMessage
+      });
+    }
+  }
+});
+```
+
+**Renderer Process:**
+```typescript
+window.electronAPI.on('backend-progress', (event, data) => {
+  console.log(`Progress: ${data.percent}% - ${data.message}`);
+  updateProgressBar(data.percent);
+});
+```
+
+---
+
+## Audio Processing
+
+### Chunk Interval: 8 Seconds
+
+**Configuration:**
+```typescript
+if (now - lastChunkTimeRef.current >= 8000) {
+  flushChunk();
+  lastChunkTimeRef.current = now;
+}
+```
+
+**Rationale:**
+- **Clinical Dictation:** Typically 6-15 seconds per sentence
+- **Target Hardware:** 10th-gen i5 (4-core, 8-thread)
+- **Headroom:** 8-second chunks provide margin for CPU-bound inference
+- **No Gaps:** Audio overlap ensures continuous transcription
+
+**Benefits:**
+- Captures complete clinical sentences
+- Reduces chunk boundaries in transcribed text
+- Optimizes for realistic dictation patterns
+- Maintains real-time feedback
+
+### Audio Overlap Handling
+
+**Configuration:**
+```typescript
+OVERLAP_SAMPLES = 8000  // 0.5 seconds at 16kHz
+```
+
+**Mechanism:**
+1. Prepend previous audio tail (0.5s) to current chunk
+2. This ensures no speech is missed between chunks
+3. Stitching algorithm removes overlaps during post-processing
+
+**Stitching Algorithm:**
+- Compares last 8 words of previous transcript
+- Compares first 8 words of current transcript
+- Finds longest matching overlap sequence
+- Removes overlapping words (case-insensitive)
+- Handles redundant phrases (e.g., "mass was identified as a")
+
+---
+
+## Vocabulary Caching
+
+### Regex Caching
+
+**Purpose:** Improve performance of vocabulary correction lookups
+
+**Implementation:**
+```python
+_vocab_regex_cache: dict = {}  # Pre-compiled patterns keyed by lowercased wrong term
+
+def apply_user_vocab(text: str, user_vocab: Dict[str, str]) -> str:
+    for wrong, right in valid_corrections:
+        cache_key = wrong.lower()
+        if cache_key not in _vocab_regex_cache:
+            try:
+                escaped_wrong = re.escape(wrong)
+                _vocab_regex_cache[cache_key] = re.compile(
+                    r'\b' + escaped_wrong + r'\b',
+                    re.IGNORECASE
+                )
+            except re.error as e:
+                logger.warning(f'Regex compile failed for "{wrong}": {e}')
+                continue
+        try:
+            text = _vocab_regex_cache[cache_key].sub(right, text)
+        except Exception as e:
+            logger.warning(f'Regex sub failed for "{wrong}": {e}')
+    return text
+```
+
+**Benefits:**
+- **No Recompilation:** Regex patterns compiled once at startup
+- **Faster Lookups:** Pre-compiled regex is faster than raw string matching
+- **Case-Insensitive:** Handles variations in capitalization
+- **Word Boundaries:** Prevents partial matches
+
+### Vocabulary Cache Invalidation
+
+**Function:** `invalidate_vocab_cache()`
+
+**Triggers:**
+- File modification detected (mtime change)
+- Manual vocabulary update via IPC
+- Backend restart
+
+**Behavior:**
+```python
+global _user_vocab_cache, _user_vocab_mtime, _vocab_regex_cache
+_user_vocab_cache = None
+_user_vocab_mtime = 0
+_vocab_regex_cache = {}  # Clear compiled patterns when vocab changes
+logger.info('Vocabulary cache and regex cache invalidated')
+```
+
+---
+
+## Cache Management
+
+### OpenVINO Cache
+
+**Location:**
+- Windows: `%APPDATA%\radiology-electron\ov_cache`
+- macOS/Linux: `~/.config/radiology-electron/ov_cache`
+
+**Purpose:**
+- Stores compiled OpenVINO kernels
+- Improves startup time on subsequent runs
+- Reduces CPU usage during model loading
+
+**Cache Lifecycle:**
+
+1. **First Run:**
+   - No cache exists
+   - JIT compilation creates cache (~5-15 minutes)
+   - Warmup completes with cache active
+
+2. **Subsequent Runs:**
+   - Cache exists and is valid
+   - Warmup skipped (check mtime)
+   - Model loads in 10-30 seconds
+
+3. **Corruption Detected:**
+   - Application validates cache on startup
+   - Removes corrupted/zero-byte files
+   - Recreates cache
+
+### Cache Validation
+
+**Function:** `validate_and_cleanup_ov_cache(cache_dir: str) -> bool`
+
+**Validation Steps:**
+
+1. **Directory Accessibility Check:**
+   - Verify directory is readable and writable
+   - If not, delete and recreate cache
+
+2. **Corrupted File Detection:**
+   - Check for zero-byte files (incomplete writes)
+   - Check for unreadable files
+   - Log warnings for skipped files
+
+3. **Clean Execution:**
+   - Return `True` if cache is valid/usable
+   - Return `False` if cleanup was needed
+
+**Example Output:**
+```
+[INFO] Removing zero-byte cache file: C:\...\ov_cache\xml\compiled_model.xml
+[INFO] OpenVINO cache cleanup completed
+[INFO] OpenVINO cache validated successfully: C:\...\ov_cache
+```
+
+### Cache Size Impact
+
+| Scenario | Cache Size | Benefit |
+|----------|-----------|---------|
+| First Run | ~50-100 MB | Reduces runtime compilation time |
+| Model Update | Same size | Ensures fresh compilation |
+| Cache Corrupted | 0 MB | Forces clean rebuild |
+
+---
+
+## User Recovery
+
+### Retry Button
+
+**Location:** LoadingScreen component
+
+**Trigger:** When `status === 'error'`
+
+**Function:** Calls `window.electronAPI.restartBackend()`
+
+**Behavior:**
+1. Stops health check
+2. Kills worker tree
+3. Cleans PID file
+4. Spawns new worker
+5. Restarts health check
+6. Resets restart attempts
+
+**Example UI:**
+```tsx
+{status === 'error' && (
+  <button onClick={() => window.electronAPI.restartBackend()}>
+    Retry
+  </button>
+)}
+```
+
+### Manual Restart API
+
+**Function:** `restartBackend(): Promise<{ success: boolean }>`
+
+**When to Use:**
+- User encounters error and wants to retry
+- After model update
+- After configuration change
+- Developer debugging
+
+**Example Usage:**
+```typescript
+try {
+  const result = await window.electronAPI.restartBackend();
+  console.log('Backend restarted:', result.success);
+} catch (error) {
+  console.error('Restart failed:', error);
+}
+```
+
+**Error Handling:**
+- Returns `{ success: boolean }`
+- If error occurs, returns rejection
+- Error type: `StartupError` (same as initial worker spawn)
+
+---
+
+## Debugging
+
+### Log Files
+
+**Main Process:**
+- Path: `userData/logs/main.log`
+- Level: INFO, WARN, ERROR
+- Content: IPC messages, worker management, system events
+
+**Worker Process:**
+- Path: `userData/worker.log`
+- Level: INFO, DEBUG, ERROR
+- Content: Model loading, transcription, cache operations
+
+**Log Levels:**
+```bash
+# Set log level
+export LOG_LEVEL=debug
+$env:LOG_LEVEL="debug"
+
+# Log contents
+cat userData/logs/main.log
+cat userData/worker.log
+```
+
+### Progress Messages
+
+Monitor stdout/stderr for PROGRESS messages:
+
+```
+[2026-02-25T10:00:00.000Z] [INFO] ============================================================
+[2026-02-25T10:00:00.000Z] [INFO] PROGRESS: 10|Initializing AI engine...
+[2026-02-25T10:00:05.000Z] [INFO] PROGRESS: 20|AI libraries imported successfully
+[2026-02-25T10:00:10.000Z] [INFO] PROGRESS: 30|Loading speech recognition model...
+[2026-02-25T10:00:30.000Z] [INFO] PROGRESS: 40|Processor loaded — compiling neural network...
+[2026-02-25T10:02:00.000Z] [INFO] PROGRESS: 45|OpenVINO kernel cache active: C:\...\ov_cache
+[2026-02-25T10:02:15.000Z] [INFO] PROGRESS: 50|Loading neural network (first run: AI engine compiling, may take 5-15 min on older hardware)...
+[2026-02-25T10:15:00.000Z] [INFO] PROGRESS: 80|Warming up engine...
+[2026-02-25T10:15:05.000Z] [INFO] PROGRESS: 90|Warming up inference engine...
+[2026-02-25T10:15:10.000Z] [INFO] PROGRESS: 95|Warmup complete
+[2026-02-25T10:15:11.000Z] [INFO] PROGRESS: 100|Ready
+```
+
+### System Information
+
+Worker logs detailed system info at startup:
+
+```
+[INFO] System — OS: Windows-10-10.0.22631 | Python: 3.13.0 | CPUs: 4 | OpenVINO: 2024.0.0 | OMP_NUM_THREADS: 2 | TBB_NUM_THREADS: 2
+```
+
+### Common Issues
+
+| Issue | Cause | Solution |
+|-------|-------|----------|
+| Slow first run | JIT compilation | Wait for warmup to complete (10-35 min) |
+| High CPU usage | First-run compilation | Let the process complete, subsequent runs are faster |
+| Cache errors | Corrupted cache | Delete `userData/ov_cache/` and restart |
+| Worker timeout | Insufficient hardware | Close and reopen after first run |
+| Warmup skipped incorrectly | Model update | Delete `userData/warmup-complete` and restart |
+
+---
+
+## Testing Reliability Features
+
+### Manual Testing
+
+1. **First Run:**
+   - Install application
+   - Launch for first time
+   - Monitor 10, 20, 30, 40, 45, 50% progress messages
+   - Wait for warmup (should take 10-35 minutes)
+
+2. **Subsequent Runs:**
+   - Close and reopen application
+   - Verify warmup is skipped (check logs)
+   - Expect startup in 10-30 seconds
+
+3. **Model Update:**
+   - Update model files in `data/models/`
+   - Delete `userData/warmup-complete`
+   - Restart application
+   - Verify warmup is re-run
+
+4. **Worker Restart:**
+   - Trigger an error (e.g., invalid audio input)
+   - Click Retry button
+   - Monitor process tree cleanup
+   - Verify backend restarts
+
+### Automated Testing
+
+```typescript
+// Test worker restart API
+async function testRestartBackend() {
+  const status1 = await window.electronAPI.getBackendStatus();
+  console.log('Initial status:', status1);
+
+  await window.electronAPI.restartBackend();
+  await new Promise(resolve => setTimeout(resolve, 2000));
+
+  const status2 = await window.electronAPI.getBackendStatus();
+  console.log('After restart:', status2);
+
+  expect(status2.running).toBe(true);
+}
+```
+
+---
+
+## Summary
+
+The reliability features ensure stable operation by:
+
+✅ **Proper Process Management:** Complete cleanup of worker and JIT processes
+✅ **Thread Pool Throttling:** CPU saturation prevention
+✅ **Real-Time Progress:** Structured feedback at key milestones
+✅ **Cache Management:** Automatic OpenVINO cache validation
+✅ **User Recovery:** Retry button and manual restart API
+✅ **First-Run Optimization:** Dynamic timeouts based on application state
+✅ **Audio Processing:** 8-second chunks for optimal context capture
+✅ **Vocabulary Caching:** Pre-compiled regex patterns for performance
+
+For more information, see:
+- [README.md](./README.md) - Main project documentation
+- [API.md](./API.md) - Complete API reference

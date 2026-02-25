@@ -48,6 +48,8 @@ const api = {
 
   clearTranscript: (): Promise<void> => ipcRenderer.invoke('omsat:clearTranscript'),
 
+  restartBackend: (): Promise<void> => ipcRenderer.invoke('omsat:restartBackend'),
+
   // Event listeners
   on: (channel: string, callback: (event: IpcRendererEvent, ...args: any[]) => void): void => {
     const validChannels = ['audio-level', 'transcription-chunk', 'recording-state', 'backend-status', 'backend-progress']

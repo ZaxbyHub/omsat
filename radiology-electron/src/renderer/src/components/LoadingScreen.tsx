@@ -76,6 +76,18 @@ export function LoadingScreen({ status, message, percent, isFirstRun: propIsFirs
           {message}
         </p>
 
+        {/* Error state with Retry button */}
+        {status === 'error' && (
+          <button
+            type="button"
+            onClick={() => window.electronAPI.restartBackend()}
+            className="px-4 py-2 bg-accent-record text-white rounded-lg text-sm font-medium hover:opacity-80 disabled:opacity-50 disabled:cursor-not-allowed"
+            aria-label="Retry starting backend service"
+          >
+            Retry
+          </button>
+        )}
+
         {/* First-run messaging */}
         {isFirstRun && (
           <div className="mt-4 p-3 bg-accent-record/10 border border-accent-record/30 rounded-lg w-full">

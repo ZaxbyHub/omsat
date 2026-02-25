@@ -8,11 +8,29 @@ app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 import { join, resolve, relative, dirname } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
-import { spawn, ChildProcess } from 'child_process'
+import { spawn, ChildProcess, execSync } from 'child_process'
 import { existsSync, mkdirSync, writeFile, writeFileSync, readFileSync, unlinkSync, statSync, lstatSync, renameSync, mkdtempSync, appendFileSync } from 'fs'
 import { randomUUID } from 'crypto'
 import { IpcMainInvokeEvent } from 'electron'
 import { tmpdir } from 'os'
+
+// PID file path for cross-session orphan cleanup
+const PID_FILE = join(app.getPath('userData'), 'worker.pid')
+
+function cleanupPreviousSession(): void {
+  if (!existsSync(PID_FILE)) return
+  try {
+    const oldPid = parseInt(readFileSync(PID_FILE, 'utf8').trim(), 10)
+    if (oldPid && !isNaN(oldPid) && process.platform === 'win32') {
+      try {
+        process.kill(oldPid, 0) // Verify process exists
+        execSync(`taskkill /F /T /PID ${oldPid}`, { windowsHide: true, stdio: 'ignore' })
+        console.log(`[Main] Cleaned up previous session worker PID: ${oldPid}`)
+      } catch { /* process already gone — happy path */ }
+    }
+  } catch { /* file read failed — happy path */ }
+  try { unlinkSync(PID_FILE); } catch {}
+}
 
 // Setup persistent file logging to userData for crash diagnostics
 const userDataPath = app.getPath('userData')
@@ -87,7 +105,16 @@ let shouldRestartWorker = true;
 let restartAttempts = 0
 const MAX_RESTART_ATTEMPTS = 5
 const BASE_DELAY = 1000
-const WORKER_STARTUP_TIMEOUT_MS = 1200000 // 20 minutes — covers first-run OpenVINO JIT compilation (5-10 min on older hardware)
+// First-run detection: Python worker writes this flag after warmup completes.
+// If absent, this is a first run — allow more time for OpenVINO JIT compilation.
+function isFirstRun(): boolean {
+  const flagFile = join(app.getPath('userData'), 'warmup-complete');
+  return !existsSync(flagFile);
+}
+
+// 35 min for first run (JIT compile + warmup on 10th gen i5)
+// 3 min for subsequent runs (should be <90s; 3 min is a generous safety net)
+const WORKER_STARTUP_TIMEOUT_MS = isFirstRun() ? 2100000 : 180000;
 let workerHealthCheckInterval: NodeJS.Timeout | null = null
 let backendReady = false
 let workerStartupTimeout: NodeJS.Timeout | null = null
@@ -284,7 +311,7 @@ function patchPyvenvCfg(pythonExePath: string): void {
       } catch {}
       try {
         // @ts-ignore - rmdir with recursive is available in Node.js
-        import('fs').then(fs => fs.rmdirSync(tempDir, { recursive: true })).catch(() => {})
+        import('fs').then(fs => fs.rmSync(tempDir, { recursive: true, force: true })).catch(() => {})
       } catch {}
     }
   } catch (err) {
@@ -391,7 +418,7 @@ async function validatePythonPath(
 async function probePythonExecutable(
   executablePath: string
 ): Promise<{ valid: boolean; reason?: string }> {
-  const PROBE_TIMEOUT_MS = 5000
+  const PROBE_TIMEOUT_MS = 15000
 
   return new Promise((resolve) => {
     let stdout = ''
@@ -576,12 +603,27 @@ async function spawnPythonWorker(): Promise<void> {
     return
   }
 
-  pythonWorker = spawn(pythonExe, [scriptPath], {
+  pythonWorker = spawn(pythonExe, ['-u', scriptPath], {
     stdio: ['pipe', 'pipe', 'pipe'],
     cwd: is.dev ? process.cwd() : process.resourcesPath,
     // Hide window on Windows
-    windowsHide: true
+    windowsHide: true,
+    env: {
+      ...process.env,
+      PYTHONUNBUFFERED: '1',      // belt-and-suspenders with -u flag
+      OMP_NUM_THREADS: '2',       // OpenMP thread pool (numpy, scipy)
+      MKL_NUM_THREADS: '2',       // Intel MKL thread pool
+      TBB_NUM_THREADS: '2',       // Intel TBB — controls OpenVINO JIT worker count
+      OPENBLAS_NUM_THREADS: '2', // OpenBLAS thread pool
+      INTRA_OP_NUM_THREADS: '2', // ONNX Runtime intra-op threads
+      INTER_OP_NUM_THREADS: '1', // ONNX Runtime inter-op threads
+    }
   })
+
+  // Record PID for cross-session orphan cleanup
+  if (pythonWorker.pid) {
+    try { writeFileSync(PID_FILE, String(pythonWorker.pid), 'utf8'); } catch {}
+  }
 
   // Start worker startup timeout
   console.log(`[Main] Starting worker startup timeout: ${WORKER_STARTUP_TIMEOUT_MS}ms`)
@@ -595,7 +637,7 @@ async function spawnPythonWorker(): Promise<void> {
         message: 'AI engine setup is taking too long on this hardware. Close the app and reopen it — on first run, setup can take 10-20 minutes. Subsequent launches will be much faster.'
       })
       // Kill the worker after disabling restart
-      pythonWorker.kill()
+      killWorkerTree(); // kills parent + all OpenVINO JIT child processes
     }
   }, WORKER_STARTUP_TIMEOUT_MS)
 
@@ -696,6 +738,71 @@ function stopPythonWorker(): void {
     pythonWorker.kill()
     pythonWorker = null
   }
+}
+
+/**
+ * Kills the Python worker process and all its child processes.
+ * 
+ * This function ensures complete cleanup of the Python worker tree:
+ * 1. Sends SIGTERM to the direct child process via pythonWorker.kill()
+ * 2. Verifies the process is dead using kill(pid, 0) check
+ * 3. If still alive, forcefully kills the entire process tree using taskkill
+ * 4. Cleans up any PID file if present
+ * 
+ * Handles edge cases:
+ * - Already dead process (no-op)
+ * - Hung process (force kill via taskkill)
+ * - Missing PID (graceful handling)
+ */
+function killWorkerTree(): void {
+  if (!pythonWorker) {
+    // Worker not running, nothing to kill
+    return
+  }
+
+  const pid = pythonWorker.pid
+  if (!pid) {
+    // No PID available, just kill the direct child
+    pythonWorker.kill()
+    pythonWorker = null
+    return
+  }
+
+  try {
+    // First, send SIGTERM to the direct child process
+    pythonWorker.kill()
+  } catch (e) {
+    console.error(`[Main] Failed to kill Python worker (kill):`, e)
+  }
+
+  // Give the process a moment to terminate gracefully
+  // Check if process is still alive using kill(pid, 0)
+  try {
+    process.kill(pid, 0)
+    // If we get here, process is still alive - force kill the entire tree
+    try {
+      // Validate pid is a positive number before shell command to prevent command injection
+      if (process.platform === 'win32' && pid && typeof pid === 'number' && pid > 0) {
+        try {
+          // Verify process is still alive
+          process.kill(pid, 0);
+          execSync(`taskkill /F /T /PID ${pid}`, { windowsHide: true, stdio: 'ignore' });
+          console.log(`[Main] Forcefully killed Python worker tree (PID: ${pid})`)
+        } catch { /* process already gone — happy path */ }
+      }
+    } catch (e) {
+      // Process might have died between checks or taskkill failed for other reasons
+      // This is expected if process already terminated
+      console.log(`[Main] Python worker tree may have already terminated (PID: ${pid})`)
+    }
+  } catch (e) {
+    // process.kill(pid, 0) threw ESRCH - process is dead
+    console.log(`[Main] Python worker terminated gracefully (PID: ${pid})`)
+  }
+
+  // Clean up worker reference
+  pythonWorker = null
+  try { unlinkSync(PID_FILE); } catch {}
 }
 
 // IPC Handlers
@@ -1049,8 +1156,23 @@ app.whenReady().then(async () => {
   ipcMain.handle('omsat:deleteVocabularyTerm', (e, s) => handleVocabulary(e, 'delete', s))
   ipcMain.handle('omsat:getVocabularyTerms', (e) => handleVocabulary(e, 'get'))
   ipcMain.handle('omsat:clearTranscript', () => {}) // Frontend handles state
+  ipcMain.handle('omsat:restartBackend', async () => {
+    console.log('[Main] Manual backend restart requested via IPC')
+    stopWorkerHealthCheck()
+    killWorkerTree()
+    restartAttempts = 0
+    shouldRestartWorker = true
+    backendReady = false
+    cleanupPreviousSession()
+    await spawnPythonWorker()
+    startWorkerHealthCheck()
+    return { success: true }
+  })
 
   createWindow()
+
+  // Clean up any orphaned worker from previous session
+  cleanupPreviousSession()
 
   // Start worker immediately
   await spawnPythonWorker()
