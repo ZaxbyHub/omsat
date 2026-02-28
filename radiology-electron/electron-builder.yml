@@ -81,6 +81,12 @@
     "perMachine": false,
     "allowToChangeInstallationDirectory": true,
     "deleteAppDataOnUninstall": false,
-    "include": "build/installer.nsh"
+    "createDesktopShortcut": true,
+    "createStartMenuShortcut": true,
+    "shortcutName": "OMSAT-C",
+    "include": "build/installer.nsh",
+    "uninstallDisplayName": "OMSAT-C",
+    "warningsAsErrors": false,
+    "allowElevation": true
   }
 }
