@@ -19,6 +19,38 @@ import { tmpdir } from 'os'
 const PID_FILE = join(app.getPath('userData'), 'worker.pid')
 
 /**
+ * Frames PCM data with length prefix (4-byte little-endian uint32)
+ * Format: 4-byte length (uint32 little-endian) + raw PCM bytes
+ * 
+ * @param {Uint8Array} pcmData - Raw PCM audio data
+ * @returns {Buffer} Framed PCM data with length prefix
+ */
+function framePcmData(pcmData: Uint8Array): Buffer {
+  const MAX_PCM_SIZE = 10 * 1024 * 1024; // 10MB
+  
+  // Validate that pcmData length is within acceptable limits
+  if (pcmData.length > MAX_PCM_SIZE) {
+    throw new Error(`PCM data size exceeds maximum allowed size of ${MAX_PCM_SIZE} bytes`);
+  }
+  
+  // Validate that pcmData.length fits in 32-bit unsigned integer
+  if (pcmData.length > 0xFFFFFFFF) {
+    throw new Error(`PCM data size exceeds 32-bit unsigned integer limit`);
+  }
+  
+  // Create buffer for 4-byte length prefix + PCM data
+  const framedData = Buffer.alloc(4 + pcmData.length);
+  
+  // Write 4-byte little-endian length prefix
+  framedData.writeUInt32LE(pcmData.length, 0);
+  
+  // Copy PCM data after the length prefix
+  pcmData.copy(framedData, 4);
+  
+  return framedData;
+}
+
+/**
  * Reports current process CPU% and RSS (resident set size)
  * Uses os module for memory info - no external dependencies needed
  * Logs CPU% and memory periodically (every 30 seconds)
@@ -907,42 +939,40 @@ async function handleTranscribe(event: IpcMainInvokeEvent, audioBuffer: Uint8Arr
     return { error: 'Python worker not running' }
   }
 
-  // Save buffer to temp file
-  const tempDir = join(app.getPath('userData'), 'temp_audio')
-  if (!existsSync(tempDir)) mkdirSync(tempDir, { recursive: true })
-
-  // SECURITY: Use random UUID for temp filename to prevent collisions/prediction
-  const tempFile = join(tempDir, `audio_${randomUUID()}.wav`)
-  // Convert Uint8Array to Buffer
-  const buffer = Buffer.from(audioBuffer)
-  // Use async writeFile to avoid blocking the main thread during recording
-  await new Promise<void>((resolve, reject) => {
-    writeFile(tempFile, buffer, (err) => {
-      if (err) {
-        inFlightCount--
-        reject(err)
-      } else {
-        resolve()
-      }
-    })
-  })
-  
-  // Timing for file saving
-  const fileSaveTime = Date.now();
-  const fileSaveDuration = fileSaveTime - startTime;
-  if (fileSaveDuration > 5) {
-    console.log(`[Main] transcribeAudio: File save completed in ${fileSaveDuration}ms`);
+  // Send raw PCM data with binary framing instead of creating a temp WAV file
+  // Format: 4-byte length (uint32 little-endian) + raw PCM bytes
+  let framedPcmData: Buffer;
+  try {
+    framedPcmData = framePcmData(audioBuffer);
+  } catch (error) {
+    inFlightCount--;
+    return { error: `Frame PCM data error: ${error instanceof Error ? error.message : 'Unknown error'}` };
   }
-
-  // Send request
-  const request = JSON.stringify({ audio_path: tempFile }) + '\n'
-  pythonWorker.stdin.write(request)
+  
+  // For backward compatibility, we keep the WAV path logic commented out as fallback
+  // const tempDir = join(app.getPath('userData'), 'temp_audio')
+  // if (!existsSync(tempDir)) mkdirSync(tempDir, { recursive: true })
+  // const tempFile = join(tempDir, `audio_${randomUUID()}.wav`)
+  // const buffer = Buffer.from(audioBuffer)
+  // await new Promise<void>((resolve, reject) => {
+  //   writeFile(tempFile, buffer, (err) => {
+  //     if (err) {
+  //       inFlightCount--
+  //       reject(err)
+  //     } else {
+  //       resolve()
+  //     }
+  //   })
+  // })
+  
+  // Send framed PCM data instead of file path
+  pythonWorker.stdin.write(framedPcmData)
   
   // Timing for sending to worker
   const sendTime = Date.now();
-  const sendDuration = sendTime - fileSaveTime;
+  const sendDuration = sendTime - startTime;
   if (sendDuration > 5) {
-    console.log(`[Main] transcribeAudio: Sent to worker in ${sendDuration}ms`);
+    console.log(`[Main] transcribeAudio: Sent framed PCM data to worker in ${sendDuration}ms`);
   }
 
   // Await response (simple one-off reader)
@@ -996,12 +1026,13 @@ async function handleTranscribe(event: IpcMainInvokeEvent, audioBuffer: Uint8Arr
     }, 10000)
   })
   .finally(() => {
+    // No temp file cleanup needed since we don't create temp files anymore
     // BUGFIX: Use finally to ensure temp file is always cleaned up
-    try { 
-      if (existsSync(tempFile)) unlinkSync(tempFile) 
-    } catch (e) { 
-      console.error('Failed to delete temp file:', e) 
-    }
+    // try { 
+    //   if (existsSync(tempFile)) unlinkSync(tempFile) 
+    // } catch (e) { 
+    //   console.error('Failed to delete temp file:', e) 
+    // }
   })
 }
 

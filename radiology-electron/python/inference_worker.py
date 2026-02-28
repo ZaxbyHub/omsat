@@ -91,6 +91,51 @@ ABBREV_PATH = Path(__file__).parent.parent / "data" / "abbreviations.json"
 MAX_TERM_LENGTH = 80
 MAX_CORRECTIONS = 128
 
+def read_pcm_frame() -> bytes:
+    """Read a length-prefixed PCM frame from stdin.
+    
+    Reads 4-byte little-endian uint32 length prefix followed by that many bytes
+    of PCM data. Returns the PCM bytes directly.
+    
+    Returns:
+        bytes: Raw PCM data (16-bit, 16kHz, mono)
+        
+    Raises:
+        EOFError: If stdin is closed or insufficient data
+        ValueError: If length prefix is invalid
+    """
+    # Read 4-byte length prefix (little-endian uint32)
+    length_bytes = sys.stdin.buffer.read(4)
+    if len(length_bytes) < 4:
+        raise EOFError("Incomplete length prefix")
+    
+    length = int.from_bytes(length_bytes, byteorder='little')
+    
+    # Validate length (reasonable limit to prevent memory issues)
+    if length < 0 or length > 1024 * 1024 * 10:  # 10MB max
+        raise ValueError(f"Invalid PCM frame length: {length}")
+    
+    # Read PCM data
+    pcm_bytes = sys.stdin.buffer.read(length)
+    if len(pcm_bytes) < length:
+        raise EOFError(f"Incomplete PCM data: expected {length} bytes, got {len(pcm_bytes)}")
+    
+    # Validate PCM format: 16kHz, mono, 16-bit
+    # Expected format: 16000 samples/sec * 2 bytes/sample * duration (in seconds)
+    # 16-bit = 2 bytes per sample
+    # 16kHz = 16000 samples per second
+    
+    # Validate that the byte count is even (16-bit samples should be even number of bytes)
+    if len(pcm_bytes) % 2 != 0:
+        raise ValueError("Invalid PCM format: odd number of bytes")
+        
+    # Validate that we have a valid number of samples
+    num_samples = len(pcm_bytes) // 2  # 2 bytes per sample
+    if num_samples < 0:
+        raise ValueError("Invalid PCM format: negative number of samples")
+    
+    return pcm_bytes
+
 def get_user_vocab_path() -> Path:
     """Get the path to user_vocab.json, checking multiple first-party locations.
     
@@ -98,7 +143,7 @@ def get_user_vocab_path() -> Path:
     Only considers paths within known safe base directories.
     """
     global _user_vocab_path
-    
+
     if _user_vocab_path and _user_vocab_path.exists():
         return _user_vocab_path
     
@@ -193,7 +238,8 @@ def load_model() -> None:
     if _model is not None:
         return
 
-    logger.info("=" * 60)
+logger.info("=" * 60)
+    logger.info("PROGRESS: 0|Loading model...")
     logger.info("PROGRESS: 10|Initializing AI engine...")
     logger.info(f"Loading medical Whisper model from local directory: {MODEL_DIR}")
     start = time.time()
@@ -291,7 +337,7 @@ def load_model() -> None:
                     f'Check write permissions on: {ov_cache_dir}. Error: {e}'
                 )
             
-        _model = OVModelForSpeechSeq2Seq.from_pretrained(
+_model = OVModelForSpeechSeq2Seq.from_pretrained(
             str(MODEL_DIR),
             local_files_only=True,
             export=False,
@@ -299,9 +345,14 @@ def load_model() -> None:
             ov_config=ov_config
         )
 
+        logger.info("PROGRESS: 30|Model loaded, starting warmup...")
         elapsed = time.time() - start
         logger.info(f"Model loaded successfully in {elapsed:.2f}s")
         logger.info("=" * 60)
+        
+        # Send READY message to indicate worker is ready for requests
+        ready_msg = {"type": "READY", "timestamp": time.time()}
+        print(json.dumps(ready_msg))
 
     except Exception as e:
         logger.exception(f"Failed to load model: {e}")
@@ -625,8 +676,8 @@ def stitch_transcripts(previous: str, current: str, overlap_words: int = 8) -> s
     
     return stitched
 
-def transcribe(audio_path: str, decoding_config: Dict[str, Any] = None) -> Dict[str, Any]:
-    """Transcribe an audio file using the loaded Whisper model.
+def transcribe(audio_path: str, decoding_config: Dict[str, Any] = None, pcm_data: bytes = None) -> Dict[str, Any]:
+    """Transcribe audio using the loaded Whisper model.
 
     This function performs the complete transcription pipeline including audio loading,
     preprocessing, model inference, and post-processing (stitching, abbreviation expansion,
@@ -642,6 +693,8 @@ def transcribe(audio_path: str, decoding_config: Dict[str, Any] = None) -> Dict[
                 - num_beams (int): Number of beams for beam search. Default is 1 (greedy
                   decoding). Higher values improve accuracy but increase latency.
             Defaults to None, which uses greedy decoding.
+        pcm_data (bytes, optional): Raw PCM audio data (16-bit, 16kHz, mono). If provided,
+            this overrides audio_path and loads audio directly from bytes instead of file.
 
     Returns:
         Dict[str, Any]: A dictionary containing the transcription result. Structure:
@@ -658,7 +711,8 @@ def transcribe(audio_path: str, decoding_config: Dict[str, Any] = None) -> Dict[
     Pipeline steps:
         1. Model loading: Loads the OpenVINO-optimized Whisper model if not already loaded.
         2. Audio loading: Reads the audio file and resamples to 16kHz if necessary.
-            Handles stereo-to-mono conversion.
+            Handles stereo-to-mono conversion. When pcm_data is provided, loads directly
+            from bytes instead of file.
         3. Overlap handling: Prepends previous audio tail (0.5s) for context and saves
             current audio tail for the next transcription.
         4. Inference: Runs the model.generate() with torch.no_grad() to get tokens.
@@ -696,9 +750,23 @@ def transcribe(audio_path: str, decoding_config: Dict[str, Any] = None) -> Dict[
 
     # 2. Load Audio
     try:
-        logger.debug(f"[transcribe] Loading audio: {audio_path}")
         audio_load_start = time.time()
-        audio, samplerate = sf.read(audio_path, dtype="float32")
+        
+        if pcm_data is not None:
+            # Load PCM data directly from bytes
+            logger.debug("[transcribe] Loading PCM data from stdin")
+            # Convert bytes to numpy array (16-bit PCM, 16kHz, mono)
+            audio = np.frombuffer(pcm_data, dtype=np.int16)
+            # Convert to float32 for processing
+            audio = audio.astype(np.float32) / 32768.0
+            # Ensure audio is mono (single channel)
+            if audio.ndim > 1:
+                audio = audio.mean(axis=1)
+            samplerate = 16000
+        else:
+            # Load from file (original behavior)
+            logger.debug(f"[transcribe] Loading audio: {audio_path}")
+            audio, samplerate = sf.read(audio_path, dtype="float32")
         
         # Resample if needed (Whisper expects 16kHz)
         if samplerate != 16000:
@@ -887,6 +955,7 @@ def warmup() -> None:
     except Exception as e:
         logger.warning(f"Could not save warmup flag file: {e}")
     
+    logger.info("PROGRESS: 100|Warmup complete")
     logger.info("PROGRESS: 100|Ready")
     logger.info("Warmup complete")
 
@@ -1058,21 +1127,35 @@ def main() -> None:
                 }), flush=True)
                 continue
 
-            # Handle transcribe action (default)
+# Handle transcribe action (default)
             audio_path = data.get("audio_path")
-
-            if not audio_path:
+            # Check if we should read PCM data from stdin instead
+            use_pcm = data.get("use_pcm", False)
+            
+            if use_pcm:
+                # Read PCM frame from stdin
+                try:
+                    pcm_data = read_pcm_frame()
+                    # Parse decoding_config if provided
+                    decoding_config = data.get("decoding_config")
+                    result = transcribe(None, decoding_config=decoding_config, pcm_data=pcm_data)
+                    print(json.dumps(result), flush=True)
+                except (EOFError, ValueError) as e:
+                    print(json.dumps({"error": f"PCM read failed: {e}", "code": "PCM_READ_FAILED"}), flush=True)
+                except Exception as e:
+                    logger.exception(f"Fatal error processing PCM: {e}")
+                    print(json.dumps({"error": str(e), "code": "FATAL_ERROR"}), flush=True)
+            elif not audio_path:
                 print(json.dumps({"error": "No audio_path provided", "code": "MISSING_AUDIO_PATH"}), flush=True)
                 continue
-
-            if not os.path.exists(audio_path):
+            elif not os.path.exists(audio_path):
                 print(json.dumps({"error": f"File not found: {audio_path}", "code": "FILE_NOT_FOUND"}), flush=True)
                 continue
-
-            # Parse decoding_config if provided
-            decoding_config = data.get("decoding_config")
-            result = transcribe(audio_path, decoding_config=decoding_config)
-            print(json.dumps(result), flush=True)
+            else:
+                # Parse decoding_config if provided
+                decoding_config = data.get("decoding_config")
+                result = transcribe(audio_path, decoding_config=decoding_config)
+                print(json.dumps(result), flush=True)
             
         except json.JSONDecodeError:
             logger.error(f"Invalid JSON received: {line}")
