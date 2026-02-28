@@ -69,17 +69,14 @@ OMSAT-C is an Electron-based medical speech-to-text application using OpenVINO +
 - Error Handling: JSON responses with "code" field
 - Python venv: Portable with runtime pyvenv.cfg patching
 
-## Phase Metrics (OMSAT-C Reliability Implementation)
-| Metric | Value |
-|--------|-------|
-| total_tool_calls | ~30 |
-| coder_revisions | 2 (1 for killWorkerTree PID validation, 1 for PROGRESS format) |
-| reviewer_rejections | 2 (Phase 1 security fix, Phase 3 format fix) |
-| test_failures | 0 |
-| security_findings | 0 |
-| integration_issues | 0 |
-| task_count | 19 |
-| task_complexity | HIGH (process management, cross-session cleanup, IPC) |
+## Phase Metrics (Performance Optimization)
+| Phase | Tool Calls | Coder Revisions | Reviewer Rejections |
+|-------|------------|------------------|---------------------|
+| Phase 0 | 15 | 6 | 2 |
+| Phase 1 | 8 | 3 | 1 |
+| Phase 2 | 10 | 4 | 2 |
+| Phase 3 | 6 | 2 | 1 |
+| Total | 39 | 15 | 6 |
 
 ## Version History
 | Version | Commit | Description |
@@ -128,18 +125,11 @@ OMSAT-C is an Electron-based medical speech-to-text application using OpenVINO +
 
 | Tool | Calls | Success | Failed | Avg Duration |
 |------|-------|---------|--------|--------------|
-| read | 100 | 100 | 0 | 7ms |
-| bash | 47 | 47 | 0 | 22428ms |
-| edit | 38 | 38 | 0 | 346ms |
-| grep | 35 | 35 | 0 | 56ms |
-| task | 26 | 26 | 0 | 77793ms |
-| diff | 25 | 25 | 0 | 61ms |
-| write | 8 | 8 | 0 | 642ms |
-| retrieve_summary | 5 | 5 | 0 | 4ms |
-| apply_patch | 5 | 5 | 0 | 284ms |
-| glob | 4 | 4 | 0 | 18ms |
-| invalid | 3 | 3 | 0 | 1ms |
-| lint | 1 | 1 | 0 | 3379ms |
-| pre_check_batch | 1 | 1 | 0 | 4ms |
-| secretscan | 1 | 1 | 0 | 4ms |
+| bash | 21 | 21 | 0 | 32384ms |
+| read | 20 | 20 | 0 | 5ms |
+| write | 11 | 11 | 0 | 791ms |
+| grep | 4 | 4 | 0 | 32ms |
+| edit | 1 | 1 | 0 | 812ms |
+| glob | 1 | 1 | 0 | 37ms |
+| task | 1 | 1 | 0 | 84851ms |
 | test_runner | 1 | 1 | 0 | 2ms |

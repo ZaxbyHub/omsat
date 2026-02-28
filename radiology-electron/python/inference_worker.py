@@ -91,51 +91,6 @@ ABBREV_PATH = Path(__file__).parent.parent / "data" / "abbreviations.json"
 MAX_TERM_LENGTH = 80
 MAX_CORRECTIONS = 128
 
-def read_pcm_frame() -> bytes:
-    """Read a length-prefixed PCM frame from stdin.
-    
-    Reads 4-byte little-endian uint32 length prefix followed by that many bytes
-    of PCM data. Returns the PCM bytes directly.
-    
-    Returns:
-        bytes: Raw PCM data (16-bit, 16kHz, mono)
-        
-    Raises:
-        EOFError: If stdin is closed or insufficient data
-        ValueError: If length prefix is invalid
-    """
-    # Read 4-byte length prefix (little-endian uint32)
-    length_bytes = sys.stdin.buffer.read(4)
-    if len(length_bytes) < 4:
-        raise EOFError("Incomplete length prefix")
-    
-    length = int.from_bytes(length_bytes, byteorder='little')
-    
-    # Validate length (reasonable limit to prevent memory issues)
-    if length < 0 or length > 1024 * 1024 * 10:  # 10MB max
-        raise ValueError(f"Invalid PCM frame length: {length}")
-    
-    # Read PCM data
-    pcm_bytes = sys.stdin.buffer.read(length)
-    if len(pcm_bytes) < length:
-        raise EOFError(f"Incomplete PCM data: expected {length} bytes, got {len(pcm_bytes)}")
-    
-    # Validate PCM format: 16kHz, mono, 16-bit
-    # Expected format: 16000 samples/sec * 2 bytes/sample * duration (in seconds)
-    # 16-bit = 2 bytes per sample
-    # 16kHz = 16000 samples per second
-    
-    # Validate that the byte count is even (16-bit samples should be even number of bytes)
-    if len(pcm_bytes) % 2 != 0:
-        raise ValueError("Invalid PCM format: odd number of bytes")
-        
-    # Validate that we have a valid number of samples
-    num_samples = len(pcm_bytes) // 2  # 2 bytes per sample
-    if num_samples < 0:
-        raise ValueError("Invalid PCM format: negative number of samples")
-    
-    return pcm_bytes
-
 def get_user_vocab_path() -> Path:
     """Get the path to user_vocab.json, checking multiple first-party locations.
     
@@ -235,7 +190,7 @@ def load_model() -> None:
 """
     global _model, _processor
 
-if _model is not None:
+    if _model is not None:
         return
 
     # Cache validation at startup
@@ -342,7 +297,7 @@ if _model is not None:
         }
         logger.info(f"OpenVINO config being used: {ov_config}")
         
-# Log environment variables that affect OpenVINO
+        # Log environment variables that affect OpenVINO
         logger.info(f"ENV: OMP_NUM_THREADS={os.environ.get('OMP_NUM_THREADS', 'not set')}")
         logger.info(f"ENV: MKL_NUM_THREADS={os.environ.get('MKL_NUM_THREADS', 'not set')}")
         
@@ -363,7 +318,7 @@ if _model is not None:
                     f'Check write permissions on: {ov_cache_dir}. Error: {e}'
                 )
             
-_model = OVModelForSpeechSeq2Seq.from_pretrained(
+        _model = OVModelForSpeechSeq2Seq.from_pretrained(
             str(MODEL_DIR),
             local_files_only=True,
             export=False,
@@ -376,7 +331,7 @@ _model = OVModelForSpeechSeq2Seq.from_pretrained(
         logger.info(f"Model loaded successfully in {elapsed:.2f}s")
         logger.info("=" * 60)
         
-# Send READY message to indicate worker is ready for requests
+        # Send READY message to indicate worker is ready for requests
         ready_msg = {"type": "READY", "timestamp": time.time()}
         print(json.dumps(ready_msg))
         
@@ -1157,23 +1112,8 @@ def main() -> None:
 
 # Handle transcribe action (default)
             audio_path = data.get("audio_path")
-            # Check if we should read PCM data from stdin instead
-            use_pcm = data.get("use_pcm", False)
-            
-            if use_pcm:
-                # Read PCM frame from stdin
-                try:
-                    pcm_data = read_pcm_frame()
-                    # Parse decoding_config if provided
-                    decoding_config = data.get("decoding_config")
-                    result = transcribe(None, decoding_config=decoding_config, pcm_data=pcm_data)
-                    print(json.dumps(result), flush=True)
-                except (EOFError, ValueError) as e:
-                    print(json.dumps({"error": f"PCM read failed: {e}", "code": "PCM_READ_FAILED"}), flush=True)
-                except Exception as e:
-                    logger.exception(f"Fatal error processing PCM: {e}")
-                    print(json.dumps({"error": str(e), "code": "FATAL_ERROR"}), flush=True)
-            elif not audio_path:
+
+            if not audio_path:
                 print(json.dumps({"error": "No audio_path provided", "code": "MISSING_AUDIO_PATH"}), flush=True)
                 continue
             elif not os.path.exists(audio_path):
