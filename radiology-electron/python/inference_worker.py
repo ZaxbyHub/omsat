@@ -232,13 +232,39 @@ def load_model() -> None:
 
     Raises:
         RuntimeError: If model loading fails or required files are missing.
-    """
+"""
     global _model, _processor
 
-    if _model is not None:
+if _model is not None:
         return
 
-logger.info("=" * 60)
+    # Cache validation at startup
+    if 'hf_home' in globals() and isinstance(hf_home, str) and hf_home.strip():
+        ov_cache_dir = os.path.join(hf_home, 'ov_cache')
+        # Check if OpenVINO cache directory exists
+        if os.path.exists(ov_cache_dir):
+            # Check for zero-byte files in cache
+            corrupted_found = False
+            for root, dirs, files in os.walk(ov_cache_dir):
+                for file in files:
+                    filepath = os.path.join(root, file)
+                    try:
+                        # Check for zero-byte files (incomplete writes)
+                        if os.path.getsize(filepath) == 0:
+                            logger.warning(f"Found zero-byte cache file: {filepath}")
+                            corrupted_found = True
+                    except (OSError, IOError):
+                        logger.warning(f"Error checking cache file {filepath}")
+                        corrupted_found = True
+            
+            if corrupted_found:
+                logger.warning(f"OpenVINO cache is corrupted: {ov_cache_dir}")
+            else:
+                logger.info(f"OpenVINO cache is valid: {ov_cache_dir}")
+        else:
+            logger.info(f"OpenVINO cache directory does not exist: {ov_cache_dir}")
+
+    logger.info("=" * 60)
     logger.info("PROGRESS: 0|Loading model...")
     logger.info("PROGRESS: 10|Initializing AI engine...")
     logger.info(f"Loading medical Whisper model from local directory: {MODEL_DIR}")
@@ -309,14 +335,14 @@ logger.info("=" * 60)
         ov_config = {
             "PERFORMANCE_HINT": "LATENCY",
             "NUM_STREAMS": "1",              # Single stream for real-time single-request use
-            "INFERENCE_NUM_THREADS": "2",    # Threads for inference
+            "INFERENCE_NUM_THREADS": "4",    # Threads for inference
             "CPU_THREADS_NUM": "2",          # Synonym for older OpenVINO versions
             "COMPILATION_NUM_THREADS": "2",  # Caps first-run JIT worker count
             "AFFINITY": "NONE"               # Safe on all Intel CPU generations
         }
         logger.info(f"OpenVINO config being used: {ov_config}")
         
-        # Log environment variables that affect OpenVINO
+# Log environment variables that affect OpenVINO
         logger.info(f"ENV: OMP_NUM_THREADS={os.environ.get('OMP_NUM_THREADS', 'not set')}")
         logger.info(f"ENV: MKL_NUM_THREADS={os.environ.get('MKL_NUM_THREADS', 'not set')}")
         
@@ -341,7 +367,7 @@ _model = OVModelForSpeechSeq2Seq.from_pretrained(
             str(MODEL_DIR),
             local_files_only=True,
             export=False,
-            device="CPU",
+            device="CPU",  # Explicitly force CPU to avoid AUTO device probing
             ov_config=ov_config
         )
 
@@ -350,9 +376,11 @@ _model = OVModelForSpeechSeq2Seq.from_pretrained(
         logger.info(f"Model loaded successfully in {elapsed:.2f}s")
         logger.info("=" * 60)
         
-        # Send READY message to indicate worker is ready for requests
+# Send READY message to indicate worker is ready for requests
         ready_msg = {"type": "READY", "timestamp": time.time()}
         print(json.dumps(ready_msg))
+        
+        
 
     except Exception as e:
         logger.exception(f"Failed to load model: {e}")
