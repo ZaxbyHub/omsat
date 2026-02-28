@@ -4,6 +4,12 @@ interface UseAudioRecorderProps {
   onTranscription?: (text: string) => void;
 }
 
+// Feature flag for AudioWorklet - default to false for safety
+const USE_AUDIO_WORKLET = false;
+
+// Maximum audio buffer size to prevent memory issues (4 seconds at 16kHz)
+const MAX_AUDIO_BUFFER = 64000;
+
 export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}) {
   const [isRecording, setIsRecording] = useState(false);
   const [audioLevel, setAudioLevel] = useState(0);
@@ -12,6 +18,7 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
   const streamRef = useRef<MediaStream | null>(null);
   const contextRef = useRef<AudioContext | null>(null);
   const processorRef = useRef<ScriptProcessorNode | null>(null);
+  const workletNodeRef = useRef<AudioWorkletNode | null>(null);
   const sourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
   const cleanupRef = useRef<(() => void) | null>(null);
@@ -61,50 +68,111 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
       filter.connect(analyser);
       analyserRef.current = analyser;
 
-      // Processor for raw PCM access (ScriptProcessor is deprecated but widely supported/simple)
+      // Processor for raw PCM access - use AudioWorklet if enabled, fallback to ScriptProcessor
       // Buffer size 4096 = ~0.25s at 16kHz
-      const processor = context.createScriptProcessor(4096, 1, 1);
-      processorRef.current = processor;
-      filter.connect(processor);
-      processor.connect(context.destination); // Required for script processor to fire
+      let processor: ScriptProcessorNode | null = null;
+      if (USE_AUDIO_WORKLET && context.audioWorklet) {
+        // Load the worklet module
+        try {
+          await context.audioWorklet.addModule('/AudioWorkletProcessor.js');
+          
+          // Create AudioWorkletNode
+          const workletNode = new AudioWorkletNode(context, 'recording-processor');
+          workletNodeRef.current = workletNode;
+          filter.connect(workletNode);
+          workletNode.connect(context.destination);
+          
+          // Set up message handling for worklet
+          workletNode.port.onmessage = (event) => {
+            const { type, data } = event.data;
+            if (type === 'buffer') {
+              const inputData = new Float32Array(data);
+              
+              // Clone data to avoid reference issues
+              const dataCopy = new Float32Array(inputData);
+              audioBufferRef.current.push(dataCopy);
+              bufferLengthRef.current += dataCopy.length;
 
-      processor.onaudioprocess = (e) => {
-        const startTime = performance.now();
-        const inputData = e.inputBuffer.getChannelData(0);
-        
-        // Clone data to avoid reference issues
-        const dataCopy = new Float32Array(inputData);
-        audioBufferRef.current.push(dataCopy);
-        bufferLengthRef.current += dataCopy.length;
+              // Check if buffer is getting full (threshold: 4096 samples)
+              // This is a simple heuristic to detect if processing is falling behind
+              if (audioBufferRef.current.length >= 4 && bufferLengthRef.current >= 4096) {
+                dropCountRef.current++;
+              }
 
-        // Check if buffer is getting full (threshold: 4096 samples)
-        // This is a simple heuristic to detect if processing is falling behind
-        if (audioBufferRef.current.length >= 4 && bufferLengthRef.current >= 4096) {
-          dropCountRef.current++;
+              // Check if we should flush chunk (every 8 seconds)
+              const now = Date.now();
+              // 8s chunks give inference headroom on 10th-gen i5 target hardware.
+              // Clinical dictation sentences are typically 6-15s — 8s captures full context.
+              if (now - lastChunkTimeRef.current >= 8000) {
+                flushChunk();
+                lastChunkTimeRef.current = now;
+              }
+
+              // Update audio level for UI (throttled to 100ms to prevent excessive re-renders)
+              if (!audioLevelUpdateTimeRef.current || now - audioLevelUpdateTimeRef.current > 100) {
+                const dataArray = new Uint8Array(analyser.frequencyBinCount);
+                analyser.getByteFrequencyData(dataArray);
+                const average = dataArray.reduce((a, b) => a + b) / dataArray.length;
+                setAudioLevel(average); // 0-255 roughly
+                audioLevelUpdateTimeRef.current = now;
+              }
+            }
+          };
+        } catch (workletError) {
+          console.warn('AudioWorklet not available, falling back to ScriptProcessor:', workletError);
+          // Fallback to ScriptProcessor if worklet fails
+          processor = context.createScriptProcessor(4096, 1, 1);
+          processorRef.current = processor;
+          filter.connect(processor);
+          processor.connect(context.destination); // Required for script processor to fire
         }
+      } else {
+        // Fallback to ScriptProcessorNode
+        processor = context.createScriptProcessor(4096, 1, 1);
+        processorRef.current = processor;
+        filter.connect(processor);
+        processor.connect(context.destination); // Required for script processor to fire
+      }
 
-        // Check if we should flush chunk (every 8 seconds)
-        const now = Date.now();
-        // 8s chunks give inference headroom on 10th-gen i5 target hardware.
-        // Clinical dictation sentences are typically 6-15s — 8s captures full context.
-        if (now - lastChunkTimeRef.current >= 8000) {
-          flushChunk();
-          lastChunkTimeRef.current = now;
-        }
+      if (processor) {
+        processor.onaudioprocess = (e) => {
+          const startTime = performance.now();
+          const inputData = e.inputBuffer.getChannelData(0);
+          
+          // Clone data to avoid reference issues
+          const dataCopy = new Float32Array(inputData);
+          audioBufferRef.current.push(dataCopy);
+          bufferLengthRef.current += dataCopy.length;
 
-        // Update audio level for UI (throttled to 100ms to prevent excessive re-renders)
-        if (!audioLevelUpdateTimeRef.current || now - audioLevelUpdateTimeRef.current > 100) {
-          const dataArray = new Uint8Array(analyser.frequencyBinCount);
-          analyser.getByteFrequencyData(dataArray);
-          const average = dataArray.reduce((a, b) => a + b) / dataArray.length;
-          setAudioLevel(average); // 0-255 roughly
-          audioLevelUpdateTimeRef.current = now;
-        }
-        
-        // Log timing information only when processing time exceeds threshold
-        const endTime = performance.now();
-        const processingTime = endTime - startTime;
-      };
+          // Check if buffer is getting full (threshold: 4096 samples)
+          // This is a simple heuristic to detect if processing is falling behind
+          if (audioBufferRef.current.length >= 4 && bufferLengthRef.current >= 4096) {
+            dropCountRef.current++;
+          }
+
+          // Check if we should flush chunk (every 8 seconds)
+          const now = Date.now();
+          // 8s chunks give inference headroom on 10th-gen i5 target hardware.
+          // Clinical dictation sentences are typically 6-15s — 8s captures full context.
+          if (now - lastChunkTimeRef.current >= 8000) {
+            flushChunk();
+            lastChunkTimeRef.current = now;
+          }
+
+          // Update audio level for UI (throttled to 50ms to prevent excessive re-renders)
+          if (!audioLevelUpdateTimeRef.current || now - audioLevelUpdateTimeRef.current > 50) {
+            const dataArray = new Uint8Array(analyser.frequencyBinCount);
+            analyser.getByteFrequencyData(dataArray);
+            const average = dataArray.reduce((a, b) => a + b) / dataArray.length;
+            setAudioLevel(average); // 0-255 roughly
+            audioLevelUpdateTimeRef.current = now;
+          }
+          
+          // Log timing information only when processing time exceeds threshold
+          const endTime = performance.now();
+          const processingTime = endTime - startTime;
+        };
+      }
 
       setIsRecording(true);
       lastChunkTimeRef.current = Date.now();
@@ -117,6 +185,10 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
       
       // Store cleanup function in a ref so it's accessible in stopRecording
       cleanupRef.current = () => {
+        // Clean up the drop counter interval if it exists
+        if (cleanupRef.current) {
+          // No interval to clear in this case, but keeping structure for future use
+        }
       };
 
     } catch (err) {
@@ -138,11 +210,19 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
       streamRef.current = null;
     }
     
-    if (processorRef.current && sourceRef.current) {
+    if (sourceRef.current) {
       sourceRef.current.disconnect();
+      sourceRef.current = null;
+    }
+    
+    if (processorRef.current) {
       processorRef.current.disconnect();
       processorRef.current = null;
-      sourceRef.current = null;
+    }
+
+    if (workletNodeRef.current) {
+      workletNodeRef.current.disconnect();
+      workletNodeRef.current = null;
     }
 
     if (contextRef.current) {
