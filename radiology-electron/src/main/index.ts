@@ -1,4 +1,5 @@
 import { app, shell, BrowserWindow, ipcMain, systemPreferences } from 'electron'
+import { loadavg, freemem, totalmem } from 'os'
 
 // CRITICAL: Ensure audio input is enabled in Chromium
 // These flags override any defaults that might disable audio
@@ -16,6 +17,34 @@ import { tmpdir } from 'os'
 
 // PID file path for cross-session orphan cleanup
 const PID_FILE = join(app.getPath('userData'), 'worker.pid')
+
+/**
+ * Reports current process CPU% and RSS (resident set size)
+ * Uses os module for memory info - no external dependencies needed
+ * Logs CPU% and memory periodically (every 30 seconds)
+ * Uses console.log only when threshold exceeded (>10% CPU or >100MB RSS change)
+ */
+function reportProcessMetrics(): void {
+  try {
+    // Get CPU load average (1-minute average) - convert to percentage
+    const cpuLoad = loadavg()[0];
+    const cpuCount = require('os').cpus().length;
+    const cpuPercentage = cpuCount > 0 ? Math.min(100, (cpuLoad / cpuCount) * 100) : 0;
+
+    // Get memory info
+    const freeMemory = freemem();
+    const totalMemory = totalmem();
+    const usedMemory = totalMemory - freeMemory;
+    const usedMemoryMB = Math.round(usedMemory / (1024 * 1024));
+    
+    // Log only when threshold exceeded (>10% CPU or >100MB RSS change)
+    if (cpuPercentage > 10 || usedMemoryMB > 100) {
+      console.log(`[Main] Process Metrics - CPU: ${cpuPercentage.toFixed(2)}%, RSS: ${usedMemoryMB}MB`);
+    }
+  } catch (err) {
+    console.warn('[Main] Failed to report process metrics:', err);
+  }
+}
 
 function cleanupPreviousSession(): void {
   if (!existsSync(PID_FILE)) return
@@ -105,6 +134,8 @@ let shouldRestartWorker = true;
 let restartAttempts = 0
 const MAX_RESTART_ATTEMPTS = 5
 const BASE_DELAY = 1000
+const MAX_IN_FLIGHT = 1
+let inFlightCount = 0
 // First-run detection: Python worker writes this flag after warmup completes.
 // If absent, this is a first run — allow more time for OpenVINO JIT compilation.
 function isFirstRun(): boolean {
@@ -831,14 +862,25 @@ function killWorkerTree(): void {
  * @returns {Promise<TranscribeResponse>} Transcription result with text, confidence, or error
  */
 async function handleTranscribe(event: IpcMainInvokeEvent, audioBuffer: Uint8Array): Promise<TranscribeResponse> {
+  // Check for backpressure limit
+  if (inFlightCount >= MAX_IN_FLIGHT) {
+    console.log(`[Main] Queue overflow: inFlightCount (${inFlightCount}) >= MAX_IN_FLIGHT (${MAX_IN_FLIGHT})`);
+    return { error: 'BUSY_TRY_LATER' }
+  }
+
+  // Increment in-flight count
+  inFlightCount++
+
   // Validate audioBuffer - IPC serializes Uint8Array as plain object with length
   if (!audioBuffer || typeof audioBuffer.length !== 'number') {
+    inFlightCount--
     return { error: 'Invalid audio buffer: expected array-like object' }
   }
 
   // SECURITY: Validate audio buffer size (max 100MB)
   const MAX_AUDIO_BUFFER_SIZE = 100 * 1024 * 1024
   if (audioBuffer.length > MAX_AUDIO_BUFFER_SIZE) {
+    inFlightCount--
     return { error: 'Audio buffer too large' }
   }
 
@@ -846,6 +888,7 @@ async function handleTranscribe(event: IpcMainInvokeEvent, audioBuffer: Uint8Arr
   const header = audioBuffer.slice(0, 4)
   const isWav = String.fromCharCode(...header) === 'RIFF'
   if (!isWav && audioBuffer.length > 0) {
+    inFlightCount--
     return { error: 'Invalid audio format - expected WAV' }
   }
 
@@ -860,6 +903,7 @@ async function handleTranscribe(event: IpcMainInvokeEvent, audioBuffer: Uint8Arr
   }
 
   if (!pythonWorker || !pythonWorker.stdin) {
+    inFlightCount--
     return { error: 'Python worker not running' }
   }
 
@@ -874,8 +918,12 @@ async function handleTranscribe(event: IpcMainInvokeEvent, audioBuffer: Uint8Arr
   // Use async writeFile to avoid blocking the main thread during recording
   await new Promise<void>((resolve, reject) => {
     writeFile(tempFile, buffer, (err) => {
-      if (err) reject(err)
-      else resolve()
+      if (err) {
+        inFlightCount--
+        reject(err)
+      } else {
+        resolve()
+      }
     })
   })
   
@@ -918,10 +966,13 @@ async function handleTranscribe(event: IpcMainInvokeEvent, audioBuffer: Uint8Arr
                 console.log(`[Main] transcribeAudio: Response received in ${totalDuration}ms`);
               }
               
+              // Decrement in-flight count before resolving
+              inFlightCount--
               resolve({ ...result, latency_ms: totalDuration })
               return
             } else {
               pythonWorker?.stdout?.off('data', onData)
+              inFlightCount--
               resolve({ error: 'Invalid response from backend' })
               return
             }
@@ -931,6 +982,8 @@ async function handleTranscribe(event: IpcMainInvokeEvent, audioBuffer: Uint8Arr
         }
       } catch (e) {
         console.error('Error parsing python response:', e)
+        inFlightCount--
+        resolve({ error: 'Failed to parse python response' })
       }
     }
     pythonWorker?.stdout?.on('data', onData)
@@ -938,6 +991,7 @@ async function handleTranscribe(event: IpcMainInvokeEvent, audioBuffer: Uint8Arr
     // Timeout
     setTimeout(() => {
       pythonWorker?.stdout?.off('data', onData)
+      inFlightCount--
       resolve({ error: 'Timeout waiting for transcription' })
     }, 10000)
   })
@@ -1203,6 +1257,9 @@ app.whenReady().then(async () => {
   // Start worker immediately
   await spawnPythonWorker()
   startWorkerHealthCheck()
+
+  // Start periodic process monitoring (every 30 seconds)
+  setInterval(reportProcessMetrics, 30000);
 
   app.on('activate', function () {
     // On macOS it's common to re-create a window in the app when the
