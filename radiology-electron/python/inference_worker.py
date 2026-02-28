@@ -1194,7 +1194,7 @@ def main() -> None:
 if __name__ == "__main__":
     import multiprocessing
     multiprocessing.freeze_support()               # Required for bundled Windows exe
-    multiprocessing.set_start_method('spawn', force=True)  # Explicit, no fork
+    
     try:
         main()
     except Exception as e:
