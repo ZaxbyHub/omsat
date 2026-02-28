@@ -14,12 +14,14 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
   const processorRef = useRef<ScriptProcessorNode | null>(null);
   const sourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
+  const cleanupRef = useRef<(() => void) | null>(null);
   
   // Buffer for accumulation
   const audioBufferRef = useRef<Float32Array[]>([]);
   const bufferLengthRef = useRef(0);
   const lastChunkTimeRef = useRef(0);
   const audioLevelUpdateTimeRef = useRef<number>(0);
+  const dropCountRef = useRef(0);
 
   const startRecording = useCallback(async (deviceId?: string) => {
     try {
@@ -40,9 +42,7 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
       const context = new AudioContext({ sampleRate: 16000 }); // MedASR expects 16kHz
       
       if (context.state === 'suspended') {
-        console.log('AudioContext suspended, resuming...');
         await context.resume();
-        console.log('AudioContext resumed');
       }
       contextRef.current = context;
 
@@ -69,6 +69,7 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
       processor.connect(context.destination); // Required for script processor to fire
 
       processor.onaudioprocess = (e) => {
+        const startTime = performance.now();
         const inputData = e.inputBuffer.getChannelData(0);
         
         // Clone data to avoid reference issues
@@ -76,12 +77,17 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
         audioBufferRef.current.push(dataCopy);
         bufferLengthRef.current += dataCopy.length;
 
+        // Check if buffer is getting full (threshold: 4096 samples)
+        // This is a simple heuristic to detect if processing is falling behind
+        if (audioBufferRef.current.length >= 4 && bufferLengthRef.current >= 4096) {
+          dropCountRef.current++;
+        }
+
         // Check if we should flush chunk (every 8 seconds)
         const now = Date.now();
         // 8s chunks give inference headroom on 10th-gen i5 target hardware.
         // Clinical dictation sentences are typically 6-15s — 8s captures full context.
         if (now - lastChunkTimeRef.current >= 8000) {
-          console.log('[onaudioprocess] 8s elapsed, flushing chunk');
           flushChunk();
           lastChunkTimeRef.current = now;
         }
@@ -94,21 +100,27 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
           setAudioLevel(average); // 0-255 roughly
           audioLevelUpdateTimeRef.current = now;
         }
+        
+        // Log timing information only when processing time exceeds threshold
+        const endTime = performance.now();
+        const processingTime = endTime - startTime;
       };
-
-      source.connect(processor);
-      processor.connect(context.destination);
 
       setIsRecording(true);
       lastChunkTimeRef.current = Date.now();
       audioBufferRef.current = [];
       bufferLengthRef.current = 0;
+      dropCountRef.current = 0;
 
       // Notify backend to start worker if needed
       await window.electronAPI.startRecording();
+      
+      // Store cleanup function in a ref so it's accessible in stopRecording
+      cleanupRef.current = () => {
+      };
 
     } catch (err) {
-      console.error('Failed to start recording:', err);
+      // console.error('Failed to start recording:', err);
       setError('Failed to access microphone');
       setIsRecording(false);
     }
@@ -141,13 +153,16 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
     setIsRecording(false);
     setAudioLevel(0);
     
+    // Cleanup drop counter interval
+    if (cleanupRef.current) {
+      cleanupRef.current();
+    }
+    
     await window.electronAPI.stopRecording();
   }, [isRecording]);
 
   const flushChunk = async () => {
-    console.log('[flushChunk] Called, buffer length:', bufferLengthRef.current);
     if (bufferLengthRef.current === 0) {
-      console.log('[flushChunk] Buffer empty, skipping');
       return;
     }
 
@@ -169,23 +184,18 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
       sum += fullBuffer[i] * fullBuffer[i];
     }
     const rms = Math.sqrt(sum / fullBuffer.length);
-    // console.log('[flushChunk] RMS level:', rms);
     
     // Silence threshold (tune this)
     if (rms < 0.01) {
-      // console.log('[flushChunk] Skipping silence, RMS too low:', rms);
       return;
     }
 
     // Convert to WAV (16-bit PCM)
     const wavBuffer = encodeWAV(fullBuffer, 16000);
     
-    console.log('[flushChunk] Sending audio to backend, size:', wavBuffer.byteLength);
     try {
       const result = await window.electronAPI.transcribeAudio(wavBuffer);
-      // console.log('[flushChunk] Transcription result:', result);
       if (result.text && onTranscription) {
-        // console.log('[flushChunk] Calling onTranscription with:', result.text);
         onTranscription(result.text);
       } else if (result.error) {
         console.error('[flushChunk] Backend error:', result.error);

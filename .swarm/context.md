@@ -1,8 +1,10 @@
 # Context: OMSAT-C (Operational Medicine Speech and Transcription - Clinical)
-Swarm: paid
+Swarm: local
 
 ## Summary
 OMSAT-C is an Electron-based medical speech-to-text application using OpenVINO + Whisper for inference via a Python worker process. Fully air-gapped — bundles a portable Python runtime with all ML dependencies, zero internet required.
+
+**Current Focus: CPU-Only Performance Optimization (10th-gen i5 / 16 GB / no GPU/NPU)**
 
 ## Tech Stack
 - **Frontend**: Electron 34, React 18, Vite 6, Zustand, TypeScript, Tailwind CSS
@@ -19,6 +21,20 @@ OMSAT-C is an Electron-based medical speech-to-text application using OpenVINO +
 - Renderer captures audio via Web Audio API, sends to main via IPC
 - Main writes temp WAV, sends path to Python, returns transcription
 - Portable venv uses patchPyvenvCfg() at runtime for path portability
+
+## Current Architecture (Pre-Optimization)
+- Renderer: Uses ScriptProcessorNode for audio capture (deprecated, causes CPU contention)
+- IPC: Sends WAV file paths to main process via IPC
+- Main: Writes temp WAV to disk, sends path to worker
+- Worker: Loads WAV from disk, decodes, runs inference
+- Post-processing: O(n²) vocab replacement, O(n²) transcript stitching
+
+## Performance Baseline Targets
+- Target: 10th-gen Intel i5, 4C/8T, 16 GB RAM, no GPU/NPU
+- Goal: Stable real-time capture + near-immediate processing start
+- First-run dead time: Must show compile progress (no "silent stall")
+- Warm run: <60 seconds to READY
+- End-to-end latency: < chunk interval (8s) for p95/p99
 
 ## Decisions
 - Air-gapped deployment: bundle portable Python venv with all ML dependencies — no internet required.
@@ -40,17 +56,11 @@ OMSAT-C is an Electron-based medical speech-to-text application using OpenVINO +
 2. `src/` — Orphaned duplicate (not used by build)
 3. `radiology-transcriber/` — Old Tauri-based version (deprecated)
 
-## File Map
-- `radiology-electron/src/main/index.ts` — Main process, getPythonExecutable(), patchPyvenvCfg()
-- `radiology-electron/src/preload/index.ts` — contextBridge API
-- `radiology-electron/src/renderer/src/App.tsx` — Root component
-- `radiology-electron/src/renderer/src/stores/appStore.ts` — Zustand state
-- `radiology-electron/python/inference_worker.py` — Model loading and inference (946 lines)
-- `radiology-electron/python/requirements.txt` — 9 pinned Python dependencies
-- `radiology-electron/scripts/bundle-python.js` — Build script for portable Python venv (326 lines)
-- `radiology-electron/scripts/verify-backend-assets.js` — Asset validation (12 assets)
-- `radiology-electron/build/installer.nsh` — Custom NSIS installer hooks (99 lines)
-- `radiology-electron/electron-builder.yml` — Build config with NSIS include
+## File Map (Performance Optimization)
+- `radiology-electron/src/renderer/src/hooks/useAudioRecorder.ts` — Audio capture (ScriptProcessorNode → AudioWorklet)
+- `radiology-electron/src/main/index.ts` — Main process, IPC handlers, temp file management
+- `radiology-electron/python/inference_worker.py` — Model loading, inference, post-processing (946→1085 lines)
+- `radiology-electron/src/preload/index.ts` — contextBridge API (latency_ms field exists)
 
 ## Patterns
 - IPC: Request/Response with typed interfaces, 'omsat:' channel prefix
@@ -118,21 +128,18 @@ OMSAT-C is an Electron-based medical speech-to-text application using OpenVINO +
 
 | Tool | Calls | Success | Failed | Avg Duration |
 |------|-------|---------|--------|--------------|
-| read | 409 | 409 | 0 | 14ms |
-| edit | 238 | 238 | 0 | 1672ms |
-| bash | 197 | 197 | 0 | 3333ms |
-| grep | 108 | 108 | 0 | 61ms |
-| task | 69 | 69 | 0 | 194874ms |
-| write | 68 | 68 | 0 | 1733ms |
-| glob | 50 | 50 | 0 | 29ms |
-| lint | 40 | 40 | 0 | 2600ms |
-| retrieve_summary | 18 | 18 | 0 | 9ms |
-| secretscan | 8 | 8 | 0 | 11827ms |
-| test_runner | 5 | 5 | 0 | 1ms |
-| todowrite | 4 | 4 | 0 | 3ms |
-| diff | 3 | 3 | 0 | 9ms |
-| invalid | 2 | 2 | 0 | 5ms |
-| checkpoint | 1 | 1 | 0 | 54ms |
-| complexity_hotspots | 1 | 1 | 0 | 34ms |
-| imports | 1 | 1 | 0 | 2ms |
-| todo_extract | 1 | 1 | 0 | 2ms |
+| read | 100 | 100 | 0 | 7ms |
+| bash | 47 | 47 | 0 | 22428ms |
+| edit | 38 | 38 | 0 | 346ms |
+| grep | 35 | 35 | 0 | 56ms |
+| task | 26 | 26 | 0 | 77793ms |
+| diff | 25 | 25 | 0 | 61ms |
+| write | 8 | 8 | 0 | 642ms |
+| retrieve_summary | 5 | 5 | 0 | 4ms |
+| apply_patch | 5 | 5 | 0 | 284ms |
+| glob | 4 | 4 | 0 | 18ms |
+| invalid | 3 | 3 | 0 | 1ms |
+| lint | 1 | 1 | 0 | 3379ms |
+| pre_check_batch | 1 | 1 | 0 | 4ms |
+| secretscan | 1 | 1 | 0 | 4ms |
+| test_runner | 1 | 1 | 0 | 2ms |

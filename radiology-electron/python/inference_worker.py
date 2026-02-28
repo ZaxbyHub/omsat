@@ -658,9 +658,9 @@ def transcribe(audio_path: str, decoding_config: Dict[str, Any] = None) -> Dict[
     Pipeline steps:
         1. Model loading: Loads the OpenVINO-optimized Whisper model if not already loaded.
         2. Audio loading: Reads the audio file and resamples to 16kHz if necessary.
-           Handles stereo-to-mono conversion.
+            Handles stereo-to-mono conversion.
         3. Overlap handling: Prepends previous audio tail (0.5s) for context and saves
-           current audio tail for the next transcription.
+            current audio tail for the next transcription.
         4. Inference: Runs the model.generate() with torch.no_grad() to get tokens.
         5. Decoding: Decodes tokens to text using the processor.
         6. Confidence calculation: Computes average softmax probability from model scores.
@@ -697,6 +697,7 @@ def transcribe(audio_path: str, decoding_config: Dict[str, Any] = None) -> Dict[
     # 2. Load Audio
     try:
         logger.debug(f"[transcribe] Loading audio: {audio_path}")
+        audio_load_start = time.time()
         audio, samplerate = sf.read(audio_path, dtype="float32")
         
         # Resample if needed (Whisper expects 16kHz)
@@ -733,6 +734,10 @@ def transcribe(audio_path: str, decoding_config: Dict[str, Any] = None) -> Dict[
         else:
             _last_audio_tail = current_audio
             
+        audio_load_time = time.time() - audio_load_start
+        if audio_load_time > 0.1:
+            logger.info(f"[transcribe] Audio loading took {audio_load_time:.3f}s")
+            
     except Exception as e:
         logger.exception(f"Audio load failed: {e}")
         return {"error": f"Audio load failed: {e}", "code": "AUDIO_LOAD_FAILED"}
@@ -743,6 +748,8 @@ def transcribe(audio_path: str, decoding_config: Dict[str, Any] = None) -> Dict[
         # Ensure model and processor are loaded
         if _processor is None or _model is None:
             raise RuntimeError("Model or processor not loaded")
+        
+        process_start = time.time()
         input_features = _processor(audio, sampling_rate=16000, return_tensors="pt").input_features  # type: ignore
 
         logger.debug("[transcribe] Generating tokens...")
@@ -792,6 +799,10 @@ def transcribe(audio_path: str, decoding_config: Dict[str, Any] = None) -> Dict[
                 confidence = 0.99
         else:
             logger.debug("[transcribe] No scores available in output, using fallback 0.99")
+            
+        process_time = time.time() - process_start
+        if process_time > 0.1:
+            logger.info(f"[transcribe] Model inference took {process_time:.3f}s")
 
     except Exception as e:
         logger.exception(f"Inference failed: {e}")
@@ -802,12 +813,17 @@ def transcribe(audio_path: str, decoding_config: Dict[str, Any] = None) -> Dict[
         global _last_transcript
         
         # Stitching (do this BEFORE updating _last_transcript)
+        postproc_start = time.time()
         stitched_text = stitch_transcripts(_last_transcript, text)
         _last_transcript = text  # Update history with the raw text for next comparison
         
         # Abbreviations & Vocab (use cached vocab for performance)
         final_text = expand_abbreviations(stitched_text, load_abbreviations())
         final_text = apply_user_vocab(final_text, load_user_vocab())
+        
+        postproc_time = time.time() - postproc_start
+        if postproc_time > 0.1:
+            logger.info(f"[transcribe] Post-processing took {postproc_time:.3f}s")
 
         latency = int((time.time() - start) * 1000) 
         

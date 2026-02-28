@@ -849,6 +849,10 @@ async function handleTranscribe(event: IpcMainInvokeEvent, audioBuffer: Uint8Arr
     return { error: 'Invalid audio format - expected WAV' }
   }
 
+  // Start timing for audio processing
+  const startTime = Date.now();
+  console.log(`[Main] transcribeAudio: Audio data received (${audioBuffer.length} bytes)`);
+
   if (!pythonWorker) {
     await spawnPythonWorker()
     // Give it a moment to start
@@ -874,10 +878,24 @@ async function handleTranscribe(event: IpcMainInvokeEvent, audioBuffer: Uint8Arr
       else resolve()
     })
   })
+  
+  // Timing for file saving
+  const fileSaveTime = Date.now();
+  const fileSaveDuration = fileSaveTime - startTime;
+  if (fileSaveDuration > 5) {
+    console.log(`[Main] transcribeAudio: File save completed in ${fileSaveDuration}ms`);
+  }
 
   // Send request
   const request = JSON.stringify({ audio_path: tempFile }) + '\n'
   pythonWorker.stdin.write(request)
+  
+  // Timing for sending to worker
+  const sendTime = Date.now();
+  const sendDuration = sendTime - fileSaveTime;
+  if (sendDuration > 5) {
+    console.log(`[Main] transcribeAudio: Sent to worker in ${sendDuration}ms`);
+  }
 
   // Await response (simple one-off reader)
   return new Promise((resolve) => {
@@ -892,7 +910,15 @@ async function handleTranscribe(event: IpcMainInvokeEvent, audioBuffer: Uint8Arr
             // Validate response structure
             if (typeof result.text === 'string' || typeof result.error === 'string') {
               pythonWorker?.stdout?.off('data', onData)
-              resolve(result as TranscribeResponse)
+              
+              // Timing for response
+              const responseTime = Date.now();
+              const totalDuration = responseTime - startTime;
+              if (totalDuration > 5) {
+                console.log(`[Main] transcribeAudio: Response received in ${totalDuration}ms`);
+              }
+              
+              resolve({ ...result, latency_ms: totalDuration })
               return
             } else {
               pythonWorker?.stdout?.off('data', onData)
