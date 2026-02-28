@@ -10,6 +10,9 @@ const USE_AUDIO_WORKLET = false;
 // Maximum audio buffer size to prevent memory issues (4 seconds at 16kHz)
 const MAX_AUDIO_BUFFER = 64000;
 
+// Chunk duration in milliseconds (8 seconds)
+const CHUNK_DURATION_MS = 8000;
+
 export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}) {
   const [isRecording, setIsRecording] = useState(false);
   const [audioLevel, setAudioLevel] = useState(0);
@@ -103,7 +106,7 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
               const now = Date.now();
               // 8s chunks give inference headroom on 10th-gen i5 target hardware.
               // Clinical dictation sentences are typically 6-15s — 8s captures full context.
-              if (now - lastChunkTimeRef.current >= 8000) {
+              if (now - lastChunkTimeRef.current >= CHUNK_DURATION_MS) {
                 flushChunk();
                 lastChunkTimeRef.current = now;
               }
@@ -154,7 +157,7 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
           const now = Date.now();
           // 8s chunks give inference headroom on 10th-gen i5 target hardware.
           // Clinical dictation sentences are typically 6-15s — 8s captures full context.
-          if (now - lastChunkTimeRef.current >= 8000) {
+          if (now - lastChunkTimeRef.current >= CHUNK_DURATION_MS) {
             flushChunk();
             lastChunkTimeRef.current = now;
           }
