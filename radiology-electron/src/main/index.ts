@@ -11,7 +11,7 @@ import { join, resolve, relative, dirname, sep } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
 import { spawn, ChildProcess, execSync } from 'child_process'
-import { existsSync, mkdirSync, writeFile, writeFileSync, readFileSync, unlinkSync, statSync, lstatSync, renameSync, mkdtempSync, appendFileSync } from 'fs'
+import { promises as fs } from 'fs'
 import { randomUUID } from 'crypto'
 import { IpcMainInvokeEvent } from 'electron'
 import { tmpdir } from 'os'
@@ -914,16 +914,16 @@ async function handleTranscribe(event: IpcMainInvokeEvent, audioBuffer: Uint8Arr
 
   // Write audio buffer to temp WAV file
   const tempDir = join(app.getPath('userData'), 'temp_audio')
-  if (!existsSync(tempDir)) mkdirSync(tempDir, { recursive: true })
-  
+  await fs.mkdir(tempDir, { recursive: true })
+
   // Generate safe temp filename using UUID to prevent path traversal
   const tempFileName = `omsat_${randomUUID()}.wav`
   const tempFile = join(tempDir, tempFileName)
-  
+
   // Validate that the temp file path is within the expected temp directory to prevent path traversal
   const resolvedTempDir = resolve(tempDir)
   const resolvedTempFile = resolve(tempFile)
-  
+
   // Check that the resolved temp file path is within the resolved temp directory
   // Using path.relative to be more robust across platforms
   const relativePath = relative(resolvedTempDir, resolvedTempFile)
@@ -931,42 +931,57 @@ async function handleTranscribe(event: IpcMainInvokeEvent, audioBuffer: Uint8Arr
     inFlightCount--
     return { error: 'Failed to process audio file' }
   }
-  
+
   // Validate filename format (defensive check - filenames are internally generated, so this is a sanity check only)
   const filenameRegex = /^omsat_[a-f0-9\-]{36}\.wav$/i
   if (!filenameRegex.test(tempFileName)) {
     inFlightCount--
     return { error: 'Failed to process audio file' }
   }
-  
+
   const buffer = Buffer.from(audioBuffer)
+  let progressInterval: NodeJS.Timeout | null = null
+
   try {
     // First check that we're not dealing with a symbolic link at the target path
     // This prevents TOCTOU attacks where a malicious symlink could be created
     try {
-      const stat = lstatSync(resolvedTempFile)
+      const stat = await fs.lstat(resolvedTempFile)
       if (stat.isSymbolicLink()) {
         inFlightCount--
         return { error: 'Failed to process audio file' }
       }
-    } catch (statErr) {
+    } catch (statErr: any) {
       // If the file doesn't exist yet, that's fine (we're about to create it)
       // But any other error should be caught and reported
-      if ((statErr as NodeJS.ErrnoException).code !== 'ENOENT') {
+      if (statErr.code !== 'ENOENT') {
         throw statErr
       }
     }
-    
+
     // Write the file (this will fail if the file already exists and is a symlink)
-    await new Promise<void>((resolve, reject) => {
-      writeFile(resolvedTempFile, buffer, (err) => {
-        if (err) reject(err)
-        else resolve()
-      })
-    })
+    await fs.writeFile(resolvedTempFile, buffer)
+
+    // Start progress reporting after 10 seconds
+    const TEN_SECONDS = 10000
+    progressInterval = setTimeout(() => {
+      let elapsed = 0
+      const PROGRESS_INTERVAL_MS = 2000
+      const emitProgress = () => {
+        elapsed += PROGRESS_INTERVAL_MS
+        const elapsedSeconds = Math.round(elapsed / 1000)
+        mainWindow?.webContents.send('backend-progress', { percent: null, message: `Transcribing... (${elapsedSeconds}s)` })
+      }
+      emitProgress()
+      progressInterval = setInterval(emitProgress, PROGRESS_INTERVAL_MS)
+    }, TEN_SECONDS)
   } catch (writeErr) {
     inFlightCount--
-    try { if (existsSync(resolvedTempFile)) unlinkSync(resolvedTempFile) } catch {}
+    try {
+      await fs.unlink(resolvedTempFile).catch(() => {})
+    } catch (e) {
+      console.error('[Main] Failed to delete temp audio file:', e)
+    }
     return { error: `Failed to process audio file` }
   }
 
@@ -994,22 +1009,24 @@ async function handleTranscribe(event: IpcMainInvokeEvent, audioBuffer: Uint8Arr
              // Validate response structure
              if (!isValidTranscriptionResponse(result)) {
                console.warn('[Main] Received malformed transcription response:', result)
+               cleanupProgressInterval()
                pythonWorker?.stdout?.off('data', onData)
                inFlightCount--
                resolve({ error: 'Invalid response from backend' })
                return
              }
-             
+
              // Response is valid
+             cleanupProgressInterval()
              pythonWorker?.stdout?.off('data', onData)
-             
+
              // Timing for response
              const responseTime = Date.now();
              const totalDuration = responseTime - startTime;
              if (totalDuration > 5) {
                console.log(`[Main] transcribeAudio: Response received in ${totalDuration}ms`);
              }
-             
+
              // Decrement in-flight count before resolving
              inFlightCount--
              resolve({ ...result, latency_ms: totalDuration })
@@ -1020,23 +1037,38 @@ async function handleTranscribe(event: IpcMainInvokeEvent, audioBuffer: Uint8Arr
         }
       } catch (e) {
         console.error('Error parsing python response:', e)
+        cleanupProgressInterval()
         inFlightCount--
         resolve({ error: 'Failed to parse python response' })
       }
     }
     pythonWorker?.stdout?.on('data', onData)
-    
+
+    // Helper to clean up progress interval
+    function cleanupProgressInterval() {
+      if (progressInterval) {
+        clearTimeout(progressInterval)
+        progressInterval = null
+        // Clear any interval that might have been set
+        if (progressInterval && typeof progressInterval === 'object' && 'setInterval' in progressInterval) {
+          clearInterval(progressInterval as any)
+          progressInterval = null
+        }
+      }
+    }
+
     // Timeout
     setTimeout(() => {
+      cleanupProgressInterval()
       pythonWorker?.stdout?.off('data', onData)
       inFlightCount--
       resolve({ error: 'Timeout waiting for transcription' })
     }, 10000)
   })
-  .finally(() => {
+  .finally(async () => {
     // Cleanup temp WAV file after transcription completes or fails
     try {
-      if (existsSync(tempFile)) unlinkSync(tempFile)
+      await fs.unlink(tempFile).catch(() => {})
     } catch (e) {
       console.error('[Main] Failed to delete temp audio file:', e)
     }
