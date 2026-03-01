@@ -140,6 +140,20 @@ def _build_mel_filter_bank(sr=16000, n_fft=512, n_mels=128, fmin=0.0, fmax=8000.
     
     return fb
 
+
+def validate_transcription_request(request):
+    """Validate transcription request schema."""
+    if not isinstance(request, dict):
+        raise ValueError("Request is not a JSON object")
+    if "audio_path" not in request:
+        raise ValueError("Missing required field: audio_path")
+    if not isinstance(request["audio_path"], str) or not request["audio_path"].strip():
+        raise ValueError("audio_path must be a non-empty string")
+    # decoding_config is optional but should be a dict if present
+    if "decoding_config" in request and not isinstance(request["decoding_config"], dict):
+        raise ValueError("decoding_config must be a dict")
+    return True
+
 def extract_mel_features(audio: np.ndarray) -> np.ndarray:
     """Extract mel-frequency features from raw audio using scipy.signal.
     
@@ -1241,15 +1255,24 @@ def main() -> None:
     logger.info("Worker ready - waiting for input...")
     logger.info("=" * 60)
 
-    # Main loop
+# Main loop
     for line in sys.stdin:
         line = line.strip()
         if not line:
             continue
             
         try:
-            data = json.loads(line)
-            action = data.get("action", "transcribe")
+            request = json.loads(line)
+            # Validate request schema
+            try:
+                validate_transcription_request(request)
+            except ValueError as e:
+                logger.warning(f"Request validation failed: {e}")
+                response = {"error": f"Invalid request format: {e}", "code": "INVALID_REQUEST_FORMAT"}
+                print(json.dumps(response), flush=True)
+                continue  # skip this message, wait for next
+            
+            action = request.get("action", "transcribe")
             
             # Handle reload_vocab action
             if action == "reload_vocab":
@@ -1276,23 +1299,27 @@ def main() -> None:
                 }), flush=True)
                 continue
 
-# Handle transcribe action (default)
-            audio_path = data.get("audio_path")
+            # Handle transcribe action (default)
+            audio_path = request.get("audio_path")
 
-            if not audio_path:
-                print(json.dumps({"error": "No audio_path provided", "code": "MISSING_AUDIO_PATH"}), flush=True)
+            # Guard against non-string audio_path values
+            if not isinstance(audio_path, str) or not audio_path:
+                logger.warning(f"Invalid audio_path: not a non-empty string (got {type(audio_path).__name__})")
+                print(json.dumps({"error": "Invalid audio_path", "code": "INVALID_AUDIO_PATH"}), flush=True)
                 continue
             elif not os.path.exists(audio_path):
                 print(json.dumps({"error": f"File not found: {audio_path}", "code": "FILE_NOT_FOUND"}), flush=True)
                 continue
             else:
                 # Parse decoding_config if provided
-                decoding_config = data.get("decoding_config")
+                decoding_config = request.get("decoding_config")
                 result = transcribe(audio_path, decoding_config=decoding_config)
                 print(json.dumps(result), flush=True)
             
-        except json.JSONDecodeError:
-            logger.error(f"Invalid JSON received: {line}")
+        except json.JSONDecodeError as e:
+            logger.error(f"Invalid JSON received: {line}. Error: {e}")
+            response = {"error": "Invalid JSON format", "code": "INVALID_REQUEST_FORMAT"}
+            print(json.dumps(response), flush=True)
         except Exception as e:
             logger.exception(f"Fatal error processing request: {e}")
             print(json.dumps({"error": str(e), "code": "FATAL_ERROR"}), flush=True)

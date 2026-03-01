@@ -1,6 +1,6 @@
 import { app, shell, BrowserWindow, ipcMain, systemPreferences } from 'electron'
 import { loadavg, freemem, totalmem } from 'os'
-import { TranscriptionRequest, TranscriptionResponse, BackendInfoResponse } from './shared/types'
+import { TranscriptionRequest, TranscriptionResponse, BackendInfoResponse, isValidTranscriptionResponse } from './shared/types'
 
 // CRITICAL: Ensure audio input is enabled in Chromium
 // These flags override any defaults that might disable audio
@@ -988,30 +988,32 @@ async function handleTranscribe(event: IpcMainInvokeEvent, audioBuffer: Uint8Arr
       try {
         // Handle potential multiple lines or partial chunks
         const lines = str.split('\n').filter(line => line.trim())
-        for (const line of lines) {
-          try {
-            const result = JSON.parse(line) as TranscriptionResponse
-            // Validate response structure
-            if (typeof result.text === 'string' || typeof result.error === 'string') {
-              pythonWorker?.stdout?.off('data', onData)
-              
-              // Timing for response
-              const responseTime = Date.now();
-              const totalDuration = responseTime - startTime;
-              if (totalDuration > 5) {
-                console.log(`[Main] transcribeAudio: Response received in ${totalDuration}ms`);
-              }
-              
-              // Decrement in-flight count before resolving
-              inFlightCount--
-              resolve({ ...result, latency_ms: totalDuration })
-              return
-            } else {
-              pythonWorker?.stdout?.off('data', onData)
-              inFlightCount--
-              resolve({ error: 'Invalid response from backend' })
-              return
-            }
+         for (const line of lines) {
+           try {
+             const result = JSON.parse(line)
+             // Validate response structure
+             if (!isValidTranscriptionResponse(result)) {
+               console.warn('[Main] Received malformed transcription response:', result)
+               pythonWorker?.stdout?.off('data', onData)
+               inFlightCount--
+               resolve({ error: 'Invalid response from backend' })
+               return
+             }
+             
+             // Response is valid
+             pythonWorker?.stdout?.off('data', onData)
+             
+             // Timing for response
+             const responseTime = Date.now();
+             const totalDuration = responseTime - startTime;
+             if (totalDuration > 5) {
+               console.log(`[Main] transcribeAudio: Response received in ${totalDuration}ms`);
+             }
+             
+             // Decrement in-flight count before resolving
+             inFlightCount--
+             resolve({ ...result, latency_ms: totalDuration })
+             return
           } catch (e) {
             // Not JSON, ignore (maybe logs)
           }
