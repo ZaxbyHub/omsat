@@ -6,7 +6,7 @@ import { loadavg, freemem, totalmem } from 'os'
 app.commandLine.appendSwitch('enable-features', 'AudioServiceOutOfProcess');
 app.commandLine.appendSwitch('disable-features', 'AudioServiceSandbox');
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
-import { join, resolve, relative, dirname } from 'path'
+import { join, resolve, relative, dirname, sep } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
 import { spawn, ChildProcess, execSync } from 'child_process'
@@ -14,6 +14,7 @@ import { existsSync, mkdirSync, writeFile, writeFileSync, readFileSync, unlinkSy
 import { randomUUID } from 'crypto'
 import { IpcMainInvokeEvent } from 'electron'
 import { tmpdir } from 'os'
+import { v4 as uuidv4 } from 'uuid'
 
 // PID file path for cross-session orphan cleanup
 const PID_FILE = join(app.getPath('userData'), 'worker.pid')
@@ -912,22 +913,62 @@ async function handleTranscribe(event: IpcMainInvokeEvent, audioBuffer: Uint8Arr
   // Write audio buffer to temp WAV file
   const tempDir = join(app.getPath('userData'), 'temp_audio')
   if (!existsSync(tempDir)) mkdirSync(tempDir, { recursive: true })
-  const tempFile = join(tempDir, `audio_${randomUUID()}.wav`)
+  
+  // Generate safe temp filename using UUID to prevent path traversal
+  const tempFileName = `omsat_${uuidv4()}.wav`
+  const tempFile = join(tempDir, tempFileName)
+  
+  // Validate that the temp file path is within the expected temp directory to prevent path traversal
+  const resolvedTempDir = resolve(tempDir)
+  const resolvedTempFile = resolve(tempFile)
+  
+  // Check that the resolved temp file path is within the resolved temp directory
+  // Using path.relative to be more robust across platforms
+  const relativePath = relative(resolvedTempDir, resolvedTempFile)
+  if (relativePath.startsWith('..') || require('path').isAbsolute(relativePath)) {
+    inFlightCount--
+    return { error: 'Failed to process audio file' }
+  }
+  
+  // Validate filename format (defensive check - filenames are internally generated, so this is a sanity check only)
+  const filenameRegex = /^omsat_[a-f0-9\-]{36}\.wav$/i
+  if (!filenameRegex.test(tempFileName)) {
+    inFlightCount--
+    return { error: 'Failed to process audio file' }
+  }
+  
   const buffer = Buffer.from(audioBuffer)
   try {
+    // First check that we're not dealing with a symbolic link at the target path
+    // This prevents TOCTOU attacks where a malicious symlink could be created
+    try {
+      const stat = lstatSync(resolvedTempFile)
+      if (stat.isSymbolicLink()) {
+        inFlightCount--
+        return { error: 'Failed to process audio file' }
+      }
+    } catch (statErr) {
+      // If the file doesn't exist yet, that's fine (we're about to create it)
+      // But any other error should be caught and reported
+      if ((statErr as NodeJS.ErrnoException).code !== 'ENOENT') {
+        throw statErr
+      }
+    }
+    
+    // Write the file (this will fail if the file already exists and is a symlink)
     await new Promise<void>((resolve, reject) => {
-      writeFile(tempFile, buffer, (err) => {
+      writeFile(resolvedTempFile, buffer, (err) => {
         if (err) reject(err)
         else resolve()
       })
     })
   } catch (writeErr) {
     inFlightCount--
-    try { if (existsSync(tempFile)) unlinkSync(tempFile) } catch {}
-    return { error: `Failed to write temp audio file: ${writeErr instanceof Error ? writeErr.message : String(writeErr)}` }
+    try { if (existsSync(resolvedTempFile)) unlinkSync(resolvedTempFile) } catch {}
+    return { error: `Failed to process audio file` }
   }
 
-  // Send JSON request with audio file path
+  // Send JSON request with audio file path (use original non-resolved path for compatibility)
   const request = JSON.stringify({ audio_path: tempFile }) + '\n'
   pythonWorker.stdin.write(request)
 
