@@ -1,7 +1,7 @@
 <!-- PLAN_HASH: 3vjij68b7yb5t -->
 # Project: OMSAT-C (Operational Medicine Speech and Transcription - Clinical)
 Swarm: local
-Phase: 4 [IN PROGRESS] | Updated: 2026-02-28
+Phase: 4 [COMPLETE] | Updated: 2026-03-01
 
 ---
 ## Phase 1: Rebranding and Critical Fixes [COMPLETE]
@@ -209,7 +209,7 @@ CTC greedy decode. No dependency changes — all existing packages remain; only 
 - [x] 3.6: Bump version 1.0.12 → 1.0.13 in package.json [SMALL] (depends: 3.5)
 
 ---
-## Phase 4: Robust Error Handling & File Safety [IN PROGRESS]
+## Phase 4: Robust Error Handling & File Safety [COMPLETE]
 
 **Goal:** Harden error handling and file I/O safety to prevent silent failures on air-gapped machines with corrupted/missing model files, and eliminate path-traversal vulnerabilities.
 
@@ -217,53 +217,219 @@ CTC greedy decode. No dependency changes — all existing packages remain; only 
 
 **Scope:** Four focused tasks targeting robustness without major refactors. Defer heavy performance optimization to Phase 5.
 
-- [ ] 4.1: Add model file validation + graceful error messages in load_model() [SMALL]
+- [x] 4.1: Add model file validation + graceful error messages in load_model() [SMALL]
       Changes:
         - Verify `openvino_model.xml` and `openvino_model.bin` exist and are non-zero size
         - Verify `tokenizer.json` exists and is valid JSON
         - If any check fails: log error, display user-friendly dialog, gracefully abort model loading without crashing
         - Return early with error code to Electron main process
       Acceptance:
-        - Model files checked before load attempt
-        - Validation errors logged and reported to user
-        - No uncaught exceptions on missing/corrupted files
+        - Model files checked before load attempt ✅
+        - Validation errors logged and reported to user ✅
+        - No uncaught exceptions on missing/corrupted files ✅
+      Status: COMMITTED (b1cd617) | Tests: 8 verify + 9 adversarial (17/17 PASS)
 
-- [ ] 4.2: Sanitize temp WAV file paths (main/index.ts) to prevent path traversal [SMALL]
+- [x] 4.2: Sanitize temp WAV file paths (main/index.ts) to prevent path traversal [SMALL]
       Changes:
         - Replace arbitrary temp filename generation with UUID-based names: `omsat_${uuidv4()}.wav`
         - Add path validation: assert temp file path is within `os.tmpdir()` before writing
         - Add filename whitelist check: allow only `[a-zA-Z0-9_-.]` in final filename
         - Remove any path components from user-supplied data before constructing file path
       Acceptance:
-        - Temp file path is predictable and sanitized
-        - Path-traversal attempts (`../`, `../../`, drive letters) rejected
-        - Tests pass: `test_temp_file_path_sanitization.ts`
+        - Temp file path is predictable and sanitized ✅
+        - Path-traversal attempts (`../`, `../../`, drive letters) rejected ✅
+        - Tests pass: `test_temp_file_path_sanitization.ts` ✅
+      Status: COMMITTED (db284a2) | Tests: 6 verify + 20 adversarial (26/26 PASS)
 
-- [ ] 4.3a: Add TypeScript interfaces for Electron/Worker JSON contract [SMALL]
+- [x] 4.3a: Add TypeScript interfaces for Electron/Worker JSON contract [SMALL]
       Changes:
         - Define shared types for worker response shape (text, confidence, latency_ms, code, error)
         - Define shared types for transcription request shape (audio_path, decoding_config)
         - Export from `src/shared/types.ts` or similar
         - Update `main/index.ts` IPC handler signatures to reference these types
       Acceptance:
-        - TypeScript types compile without errors
-        - Main process handlers use typed interfaces
-        - Types are exported and reusable
+        - TypeScript types compile without errors ✅
+        - Main process handlers use typed interfaces ✅
+        - Types are exported and reusable ✅
+      Status: COMMITTED (a11f5cd) | Build: ✅ (import path corrected)
 
-- [ ] 4.3b: Implement runtime validation (Electron ↔ Worker contract) [SMALL]
+- [x] 4.3b: Implement runtime validation (Electron ↔ Worker contract) [SMALL]
       Changes:
         - Add runtime schema validation in worker's `main()` loop using basic checks (dict keys, type assertions)
         - If validation fails: emit error JSON and skip inference (return error code to Electron)
         - Add runtime validation in Electron main process IPC handler: check worker response has expected keys
         - If validation fails: log warning, fall back to empty transcription
       Acceptance:
-        - Contract mismatch detected at runtime (not silent)
-        - Both sides emit errors on mismatch
-        - Tests pass: `test_contract_validation.ts` and `test_worker_contract.py`
+        - Contract mismatch detected at runtime (not silent) ✅
+        - Both sides emit errors on mismatch ✅
+        - Tests pass: `test_contract_validation.ts` and `test_worker_contract.py` ✅
+      Status: COMMITTED (60e5b68) | Tests: 10 verify + 8 adversarial (18/18 PASS)
 
-- [ ] 4.4: Bump version 1.0.13 → 1.0.14 in package.json [SMALL]
+- [x] 4.4: Bump version 1.0.13 → 1.0.14 in package.json [SMALL]
       Changes:
         - Update `package.json` version field from `"1.0.13"` to `"1.0.14"`
+        - Fix import path in main/index.ts: `./shared/types` → `../shared/types`
       Acceptance:
-        - Version string updated
-        - Reviewer approves change
+        - Version string updated ✅
+        - Build passes with import fix ✅
+        - Reviewer approves change ✅
+      Status: COMMITTED (28dd1ee)
+
+
+---
+## Phase 5: Performance Optimization [PLANNED]
+
+**Goal:** Reduce inference latency, memory, and startup time after Phase 4's robustness work so that v1.0.15 delivers snappier transcription and a responsive UI before packaging.
+
+**Sequencing:** Option A selected — Phase 5 executes immediately after Phase 4 and completes before Phase 6 begins.
+
+- [ ] 5.1: Cache load-time helpers + warmup in `inference_worker.py` [SMALL]
+      Changes:
+        - Build `_mel_filter_bank` and the Hann window once inside `load_model()` so `extract_mel_features()` no longer recomputes them
+        - Invoke `load_model()` on worker startup, warm up with a small dummy input, and log `WARMUP_MS` before emitting READY
+        - Keep warmup errors non-fatal: report via structured JSON but keep the worker alive for later requests
+      Dependencies: Phase 4 complete
+      Acceptance:
+        - `_mel_filter_bank` exists before the first transcription, `extract_mel_features()` reuses the cached arrays
+        - Worker logs `WARMUP_MS` and emits READY within <2 s on a 10th-gen i5 baseline
+        - Startup tests show warmup failure produces JSON warning yet the process stays alive for subsequent requests
+
+- [ ] 5.2: Feature extraction pool + decode optimization in `inference_worker.py` [SMALL]
+      Changes:
+        - Pre-allocate a pool of `(1, T, 128)` buffers and hand them to `extract_mel_features()`, releasing them even when exceptions occur
+        - Rewrite `ctc_greedy_decode()` to use `np.argmax`/vectorized blank-collapse with an early exit when confidence stays below 0.1
+      Dependencies: 5.1
+      Acceptance:
+        - Pool hit rate >90% during benchmark and falls back to on-demand allocation if pool acquisition fails (logs a warning)
+        - Peak memory for repeated transcriptions stays below 100 MB and unit tests confirm no leaks
+        - Decode latency for 30 s audio stays <5 ms and returns the same text/confidence as the baseline implementation
+
+- [ ] 5.3: Profile OpenVINO inference + tune `ov_config` [MEDIUM]
+      Changes:
+        - Add `scripts/profile_inference.py` that measures latency for mel lengths T=50/100/200/400 and records the table
+        - Tune `ov_config` (CPU threads, throughput streams) and expose an `OV_CONFIG_MODE` env var to revert to the previous configuration if a regression is detected
+        - Document the profiling results inside `PERFORMANCE.md` for record keeping
+      Dependencies: 5.1
+      Acceptance:
+        - The profiling script runs in CI and logs latency for the four target frame sizes
+        - The tuned `ov_config` improves inference time by at least 10% on 4-core hardware without regressing on 2-core hardware
+        - Setting `OV_CONFIG_MODE=baseline` restores the pre-tuned configuration and is covered by regression tests
+
+- [ ] 5.4: Harden `handleTranscribe()` for UI responsiveness [SMALL]
+      Changes:
+        - Replace any remaining synchronous FS work in `handleTranscribe()` with `async/await` (e.g., `writeFile`, `unlink`) and ensure the IPC handler uses `ipcMain.handle`
+        - Emit `PROGRESS` messages every 2 s when transcription takes longer than 10 s so the renderer can update UI without blocking
+      Dependencies: 5.1, 5.2, 5.3
+      Acceptance:
+        - Main-thread blocking time stays <10 ms per IPC round-trip during transcription
+        - Renderer stress test (5 min) shows ≤2% of frames dropped, and `PROGRESS` messages arrive every 2 s without blocking
+
+- [ ] 5.5: Benchmark suite + performance report [MEDIUM]
+      Changes:
+        - Add Python/TypeScript benchmark scripts (`scripts/benchmark_phase5.py`, `src/main/benchmark.test.ts`) that measure startup latency, per-request latency, and memory usage
+        - Author `PERFORMANCE.md` detailing the before/after numbers (startup <2 s, warm run <0.5 s, memory <100 MB, UI drop rate ≤2%) and remaining optimization ideas
+      Dependencies: 5.1, 5.2, 5.3, 5.4
+      Acceptance:
+        - Benchmark scripts execute on CI and report the target metrics (first transcription <1 s, warm requests <0.5 s, memory <100 MB, UI drop rate ≤2%)
+        - `PERFORMANCE.md` is committed with the numbers and a summary of the remaining latency/memory gaps
+
+- [ ] 5.6: Version bump to 1.0.15 [SMALL]
+      Changes:
+        - Update `package.json`, README badges, and release notes to version 1.0.15 after the previous tasks complete
+      Dependencies: 5.5
+      Acceptance:
+        - `package.json` and release documentation show 1.0.15, and the changelog entry explains the Phase 5 improvements
+        - QA gates (lint, build, tests) pass against the new version before tagging
+
+---
+## Phase 6: Deployment & Distribution [PLANNED]
+
+**Goal:** Package OMSAT-C (v1.0.15 after Phase 5) as a Windows NSIS installer that bundles the portable Python runtime, models, and documentation for air-gapped clinical deployments.
+
+**Sequencing:** Starts after Phase 5 completes (Option A serial plan). Code signing is deferred until future phases; see 6.7 for documentation.
+
+- [ ] 6.1: Verify portable Python runtime bundle [MEDIUM]
+      Changes:
+        - Audit `python-runtime/` for `python313.exe`, DLLs, and the site-packages required by the worker
+        - Add `scripts/verify_runtime.py` and `RUNTIME_MANIFEST.md` listing files, versions, and expected sizes
+        - Run `python.exe --version` and smoke-test imports (openvino, numpy, scipy, librosa, transformers)
+      Dependencies: Phase 5 complete
+      Acceptance:
+        - Verification script reports all expected files with non-zero size and logs their versions
+        - Runtime manifest documents dependency versions and hardware constraints
+        - Smoke tests succeed on air-gapped CI agents
+
+- [ ] 6.2: Package model files + manifest [SMALL]
+      Changes:
+        - Consolidate `data/models/medasr-openvino/`, `data/vocabulary/`, and the optional Whisper backup under a versioned directory and record SHA256 in `models/MODEL_MANIFEST.md`
+        - Add `scripts/verify_models.py` to validate file existence, JSON/XML syntax, and checksums
+      Dependencies: Phase 5 complete
+      Acceptance:
+        - Model manifest includes sizes and SHA256 for every shipped file
+        - Verification script passes for tokenizer JSON, vocabulary files, and OpenVINO XML/BIN pairs
+
+- [ ] 6.3: Configure electron-builder NSIS installer [MEDIUM]
+      Changes:
+        - Update `electron-builder.yml` or `package.json` build settings to target NSIS with default install path, icons, and include `python-runtime/` plus the verified models
+        - Add `npm run build:installer` that copies `out/`, `python-runtime/`, `data/`, and `python/inference_worker.py` into the installer
+      Dependencies: 6.1, 6.2
+      Acceptance:
+        - `npm run build:installer` produces `OMSAT-C-1.0.15-setup.exe` under `dist/`
+        - The installer archive contains the runtime, models, worker script, and documented metadata
+
+- [ ] 6.4: Verify installer integrity [SMALL]
+      Changes:
+        - After NSIS completes, compute the SHA256 of the generated installer, save it in `INSTALLER_MANIFEST.md`, and ensure the checksum matches a stored value before releasing
+      Dependencies: 6.3
+      Acceptance:
+        - Installer hash is recorded, verified, and stored in `dist/installer.sha256`
+        - CI fails if the checksum disagrees or if the binary is missing
+
+- [ ] 6.5: Validate installation + air-gapped scenario [MEDIUM]
+      Changes:
+        - Create `scripts/test_install.ps1` that runs the installer silently (`/S`), performs file checks, launches the app, and closes it cleanly
+        - Execute the script on an isolated Windows VM (no internet) and run a short transcription using bundled models
+        - Document the install/test steps in `docs/INSTALLATION.md`
+      Dependencies: 6.4
+      Acceptance:
+        - Silent install exits 0, all expected files exist, and the app logs READY without external network access
+        - Air-gapped transcription (pre-recorded WAV) finishes successfully and within 5 min of install
+
+- [ ] 6.6: Implement clean uninstaller & upgrade path [SMALL]
+      Changes:
+        - Ensure the NSIS uninstaller removes the install directory, Start Menu shortcuts, registry entries, and leaves user data alone
+        - Provide upgrade instructions (close running app, run new installer, migrate data) and capture them in `docs/UPGRADE_GUIDE.md`
+      Dependencies: 6.5
+      Acceptance:
+        - Uninstaller deletes shipped files/registry entries but preserves user data directories
+        - Upgrade from v1.0.14 to v1.0.15 completes without data loss and logs the transition
+
+- [ ] 6.7: Document code signing & future security plan [SMALL]
+      Changes:
+        - Add a section to the deployment docs explaining that signing is deferred, outline the certificate requirements, and list the commands (`signtool sign`, etc.) needed when a cert becomes available
+      Dependencies: 6.5
+      Acceptance:
+        - Documentation clearly states the decision to skip signing for this release and outlines the steps for future signing
+
+- [ ] 6.8: Publish user/installer docs [SMALL]
+      Changes:
+        - Create or refresh `docs/INSTALLATION.md`, `docs/USER_GUIDE.md`, `docs/ADMIN_GUIDE.md`, and `docs/CHANGELOG.md`
+      Dependencies: 6.5
+      Acceptance:
+        - Guides cover installation, transcription workflow, admin deployment tips, and change history entries for Phases 1-6
+
+- [ ] 6.9: Release build + distribution prep [MEDIUM]
+      Changes:
+        - Run `npm run verify-assets`, `npm run build`, `npm run build:installer`, collect `dist/installer.sha256`, and capture the installer size (<1.5 GB)
+        - Draft release notes (`RELEASE_NOTES.md`) summarizing each phase, benchmark wins, and air-gapped steps; create GitHub release tag `v1.0.15` with artifacts
+      Dependencies: 6.5, 6.7, 6.8
+      Acceptance:
+        - Release assets (installer, README, docs, checksums) are uploaded to GitHub, release notes describe the air-gapped workflow, and the installer size stays under 1.5 GB
+
+- [ ] 6.10: Final QA + version check [SMALL]
+      Changes:
+        - Run the full QA gate (lint/build/tests), verify `package.json` is 1.0.15, tag the release, and note the summary in `.swarm/evidence/`
+      Dependencies: 6.9
+      Acceptance:
+        - All QA gates pass, the version/tag match 1.0.15, and a release summary is recorded
+

@@ -5,6 +5,13 @@ Swarm: local
 OMSAT-C is an Electron-based medical speech-to-text application using OpenVINO + Whisper for inference via a Python worker process. Fully air-gapped — bundles a portable Python runtime with all ML dependencies, zero internet required.
 
 **Current Focus: CPU-Only Performance Optimization (10th-gen i5 / 16 GB / no GPU/NPU)**
+- Phase 4 is complete; Phase 5 (performance) and Phase 6 (deployment/distribution) are drafted sequentially (Option A) and awaiting critic approval before any implementation work resumes.
+
+## Status
+- Phase 4 tasks are committed; the plan now shows Phase 5 → Phase 6 as the next workstream, and the opencode todo list should reflect that updated status.
+- No active users exist yet, and there is no hard deadline — the current releases are for internal testing only.
+- Deployment is Windows-only for this rollout, with a future port (iOS/Android) noted for later phases.
+- Implementation work must remain idle until the Phase 5/6 plan passes the critic gate.
 
 ## Tech Stack
 - **Frontend**: Electron 34, React 18, Vite 6, Zustand, TypeScript, Tailwind CSS
@@ -45,6 +52,10 @@ OMSAT-C is an Electron-based medical speech-to-text application using OpenVINO +
 - CRITICAL CODER WARNING: Never allow coder to rewrite entire files — always use Edit tool for targeted changes.
 - Process tree killing: Use killWorkerTree() with PID validation before taskkill to prevent killing wrong processes.
 - First-run detection: warmup-complete flag written ONLY after successful warmup; model mtime check invalidates flag if model updated.
+- Implementation must wait for critic-approved plan before any Phase 5 or Phase 6 code work begins.
+- Option A sequencing: complete Phase 5 before Phase 6 so that release automation (v1.0.15) can bundle the performance improvements.
+- Code signing is deferred for now; Phase 6 will document requirements but proceed without a signing certificate.
+- Windows-only deployment for Phase 6, with portability plans (iOS/Android) deferred to a later phase.
 
 ## Phase 4 Bugs (RESOLVED in v1.0.5)
 - ~~CRITICAL: "python not found" after abrupt reboot~~ — Root cause: 5-min startup timeout killed worker during legitimate first-run JIT; repeated restarts compounded resource pressure. FIXED: timeout extended to 20 min, restart disabled on timeout.
@@ -125,20 +136,15 @@ OMSAT-C is an Electron-based medical speech-to-text application using OpenVINO +
 
 | Tool | Calls | Success | Failed | Avg Duration |
 |------|-------|---------|--------|--------------|
-| read | 510 | 510 | 0 | 5ms |
-| bash | 418 | 418 | 0 | 4744ms |
-| edit | 121 | 121 | 0 | 2041ms |
-| grep | 120 | 120 | 0 | 63ms |
-| task | 88 | 88 | 0 | 111798ms |
-| glob | 60 | 60 | 0 | 54ms |
-| write | 49 | 49 | 0 | 1381ms |
-| test_runner | 30 | 30 | 0 | 740ms |
-| retrieve_summary | 28 | 28 | 0 | 8ms |
-| todowrite | 21 | 21 | 0 | 3ms |
-| lint | 14 | 14 | 0 | 2611ms |
-| diff | 6 | 6 | 0 | 12ms |
-| pre_check_batch | 5 | 5 | 0 | 2141ms |
-| secretscan | 5 | 5 | 0 | 56ms |
-| invalid | 3 | 3 | 0 | 1ms |
-| todo_extract | 1 | 1 | 0 | 3ms |
-| checkpoint | 1 | 1 | 0 | 9ms |
+| read | 41 | 41 | 0 | 7ms |
+| bash | 23 | 23 | 0 | 177ms |
+| retrieve_summary | 8 | 8 | 0 | 4ms |
+| grep | 7 | 7 | 0 | 16197ms |
+| task | 7 | 7 | 0 | 51163ms |
+| todowrite | 5 | 5 | 0 | 2ms |
+| write | 4 | 4 | 0 | 49ms |
+| apply_patch | 3 | 3 | 0 | 32ms |
+| edit | 1 | 1 | 0 | 3274ms |
+| diff | 1 | 1 | 0 | 38ms |
+| lint | 1 | 1 | 0 | 2893ms |
+| secretscan | 1 | 1 | 0 | 6ms |
