@@ -358,6 +358,66 @@ def load_model() -> None:
         logger.info(f"Creating model directory: {MODEL_DIR}")
         MODEL_DIR.mkdir(parents=True, exist_ok=True)
 
+    # Validate required model files before proceeding
+    logger.info("Validating model files...")
+    
+    # Check that openvino_model.xml exists and is non-zero size
+    xml_path = MODEL_DIR / "openvino_model.xml"
+    if not xml_path.is_file():
+        logger.error(f"OpenVINO model XML file not found at {xml_path}. The model bundle is incomplete.")
+        raise RuntimeError(
+            f"OpenVINO model XML file not found at {xml_path}. "
+            f"The model bundle is incomplete."
+        )
+    
+    xml_size = xml_path.stat().st_size
+    if xml_size == 0:
+        logger.error(f"OpenVINO model XML file is empty at {xml_path}. The file is corrupted or incomplete.")
+        raise RuntimeError(
+            f"OpenVINO model XML file is empty at {xml_path}. "
+            f"The model file is corrupted or incomplete."
+        )
+    logger.info(f"Model XML file validated: {xml_path} ({xml_size} bytes)")
+    
+    # Check that openvino_model.bin exists and is non-zero size
+    bin_path = MODEL_DIR / "openvino_model.bin"
+    if not bin_path.is_file():
+        logger.error(f"OpenVINO model BIN file not found at {bin_path}. The model bundle is incomplete.")
+        raise RuntimeError(
+            f"OpenVINO model BIN file not found at {bin_path}. "
+            f"The model bundle is incomplete."
+        )
+    
+    bin_size = bin_path.stat().st_size
+    if bin_size == 0:
+        logger.error(f"OpenVINO model BIN file is empty at {bin_path}. The file is corrupted or incomplete.")
+        raise RuntimeError(
+            f"OpenVINO model BIN file is empty at {bin_path}. "
+            f"The model file is corrupted or incomplete."
+        )
+    logger.info(f"Model BIN file validated: {bin_path} ({bin_size} bytes)")
+    
+    # Check that tokenizer.json exists
+    tokenizer_path = MODEL_DIR / "tokenizer.json"
+    if not tokenizer_path.is_file():
+        logger.error(f"Tokenizer file not found at {tokenizer_path}. The model bundle is incomplete.")
+        raise RuntimeError(
+            f"Tokenizer file not found at {tokenizer_path}. "
+            f"The model bundle is incomplete."
+        )
+    logger.info(f"Tokenizer file found: {tokenizer_path}")
+    
+    # Verify tokenizer.json is valid JSON
+    try:
+        with open(tokenizer_path, 'r') as f:
+            json.load(f)
+        logger.info(f"Tokenizer file validated: {tokenizer_path}")
+    except (json.JSONDecodeError, OSError) as e:
+        logger.error(f"Tokenizer file is corrupted or unreadable: {tokenizer_path}. Error: {e}")
+        raise RuntimeError(
+            f"Tokenizer file is corrupted or unreadable: {tokenizer_path}. Error: {e}"
+        ) from e
+
     try:
         logger.info("Importing OpenVINO and Transformer libraries...")
         from openvino import Core as _OVCore

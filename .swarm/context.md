@@ -125,19 +125,20 @@ OMSAT-C is an Electron-based medical speech-to-text application using OpenVINO +
 
 | Tool | Calls | Success | Failed | Avg Duration |
 |------|-------|---------|--------|--------------|
-| read | 98 | 98 | 0 | 5ms |
-| bash | 70 | 70 | 0 | 846ms |
-| task | 20 | 20 | 0 | 78112ms |
-| glob | 15 | 15 | 0 | 17ms |
-| grep | 13 | 13 | 0 | 35ms |
-| edit | 13 | 13 | 0 | 1220ms |
-| write | 9 | 9 | 0 | 1548ms |
-| retrieve_summary | 7 | 7 | 0 | 2ms |
-| todowrite | 5 | 5 | 0 | 4ms |
-| test_runner | 3 | 3 | 0 | 1ms |
-| pre_check_batch | 2 | 2 | 0 | 2672ms |
+| read | 311 | 311 | 0 | 5ms |
+| bash | 260 | 260 | 0 | 2558ms |
+| edit | 81 | 81 | 0 | 2781ms |
+| task | 67 | 67 | 0 | 82683ms |
+| grep | 63 | 63 | 0 | 62ms |
+| glob | 34 | 34 | 0 | 80ms |
+| write | 27 | 27 | 0 | 1989ms |
+| todowrite | 16 | 16 | 0 | 3ms |
+| test_runner | 16 | 16 | 0 | 472ms |
+| retrieve_summary | 15 | 15 | 0 | 2ms |
+| lint | 14 | 14 | 0 | 2611ms |
+| diff | 5 | 5 | 0 | 13ms |
+| secretscan | 5 | 5 | 0 | 56ms |
+| pre_check_batch | 3 | 3 | 0 | 1781ms |
 | todo_extract | 1 | 1 | 0 | 3ms |
-| diff | 1 | 1 | 0 | 36ms |
-| lint | 1 | 1 | 0 | 2682ms |
-| secretscan | 1 | 1 | 0 | 1ms |
 | checkpoint | 1 | 1 | 0 | 9ms |
+| invalid | 1 | 1 | 0 | 1ms |
