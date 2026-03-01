@@ -125,11 +125,19 @@ OMSAT-C is an Electron-based medical speech-to-text application using OpenVINO +
 
 | Tool | Calls | Success | Failed | Avg Duration |
 |------|-------|---------|--------|--------------|
-| bash | 21 | 21 | 0 | 32384ms |
-| read | 20 | 20 | 0 | 5ms |
-| write | 11 | 11 | 0 | 791ms |
-| grep | 4 | 4 | 0 | 32ms |
-| edit | 1 | 1 | 0 | 812ms |
-| glob | 1 | 1 | 0 | 37ms |
-| task | 1 | 1 | 0 | 84851ms |
-| test_runner | 1 | 1 | 0 | 2ms |
+| read | 98 | 98 | 0 | 5ms |
+| bash | 70 | 70 | 0 | 846ms |
+| task | 20 | 20 | 0 | 78112ms |
+| glob | 15 | 15 | 0 | 17ms |
+| grep | 13 | 13 | 0 | 35ms |
+| edit | 13 | 13 | 0 | 1220ms |
+| write | 9 | 9 | 0 | 1548ms |
+| retrieve_summary | 7 | 7 | 0 | 2ms |
+| todowrite | 5 | 5 | 0 | 4ms |
+| test_runner | 3 | 3 | 0 | 1ms |
+| pre_check_batch | 2 | 2 | 0 | 2672ms |
+| todo_extract | 1 | 1 | 0 | 3ms |
+| diff | 1 | 1 | 0 | 36ms |
+| lint | 1 | 1 | 0 | 2682ms |
+| secretscan | 1 | 1 | 0 | 1ms |
+| checkpoint | 1 | 1 | 0 | 9ms |

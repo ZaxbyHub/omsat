@@ -7,6 +7,8 @@ import re
 from pathlib import Path
 from typing import Dict, Any, List, Tuple, Optional
 import platform
+import numpy as np
+import scipy.signal as _sps
 
 # ── Thread pool limits ────────────────────────────────────────────────────────
 # MUST be set before importing numpy, torch, openvino, or transformers.
@@ -69,7 +71,6 @@ logger = logging.getLogger("inference_worker")
 
 # Global variables for model/processor
 _model = None
-_processor = None
 _last_transcript = ""
 _last_audio_tail = None
 
@@ -83,13 +84,142 @@ _vocab_regex_cache: dict = {}  # Pre-compiled patterns keyed by lowercased wrong
 _worker_start_time = None
 
 # Constants
-MODEL_ID = "Johnyquest7/whisper-small-finetuned-medical3"
-MODEL_DIR = Path(__file__).parent.parent / "data" / "models" / "whisper-small-medical3-ov"
+MODEL_ID = "medasr-openvino"
+MODEL_DIR = Path(__file__).parent.parent / "data" / "models" / "medasr-openvino"
 ABBREV_PATH = Path(__file__).parent.parent / "data" / "abbreviations.json"
+
+# LASR-CTC model globals
+_tokenizer = None
+_mel_filter_bank = None
+_model_needs_attention_mask = False
 
 # Security limits for user vocabulary
 MAX_TERM_LENGTH = 80
 MAX_CORRECTIONS = 128
+
+def _build_mel_filter_bank(sr=16000, n_fft=512, n_mels=128, fmin=0.0, fmax=8000.0):
+    """Build a mel-frequency filter bank using pure NumPy (no librosa).
+    
+    Args:
+        sr: Sample rate (default 16000 Hz)
+        n_fft: FFT size (default 512)
+        n_mels: Number of mel bins (default 128)
+        fmin: Minimum frequency (default 0 Hz)
+        fmax: Maximum frequency (default 8000 Hz)
+    
+    Returns:
+        fb: Mel filter bank array of shape (n_mels, n_fft//2+1)
+    """
+    def hz_to_mel(f):
+        return 2595.0 * np.log10(1.0 + f / 700.0)
+    
+    def mel_to_hz(m):
+        return 700.0 * (10.0 ** (m / 2595.0) - 1.0)
+    
+    mel_min = hz_to_mel(fmin)
+    mel_max = hz_to_mel(fmax)
+    mel_points = np.linspace(mel_min, mel_max, n_mels + 2)
+    hz_points = mel_to_hz(mel_points)
+    bin_points = np.floor((n_fft + 1) * hz_points / sr).astype(int)
+    
+    n_freqs = n_fft // 2 + 1
+    fb = np.zeros((n_mels, n_freqs), dtype=np.float32)
+    
+    for m in range(1, n_mels + 1):
+        f_m_minus = bin_points[m - 1]
+        f_m = bin_points[m]
+        f_m_plus = bin_points[m + 1]
+        
+        for k in range(f_m_minus, f_m):
+            if f_m != f_m_minus:
+                fb[m - 1, k] = (k - f_m_minus) / (f_m - f_m_minus)
+        
+        for k in range(f_m, f_m_plus):
+            if f_m_plus != f_m:
+                fb[m - 1, k] = (f_m_plus - k) / (f_m_plus - f_m)
+    
+    return fb
+
+def extract_mel_features(audio: np.ndarray) -> np.ndarray:
+    """Extract mel-frequency features from raw audio using scipy.signal.
+    
+    Args:
+        audio: Raw audio samples (1D numpy array, 16-bit PCM or float32)
+    
+    Returns:
+        mel_log: Log mel-spectrogram of shape (1, T, 128)
+    """
+    global _mel_filter_bank
+    
+    if _mel_filter_bank is None:
+        _mel_filter_bank = _build_mel_filter_bank()
+    
+    # Compute STFT: (n_fft, T)
+    _, _, Z = _sps.stft(
+        audio, 
+        fs=16000, 
+        nperseg=400, 
+        noverlap=240, 
+        nfft=512, 
+        boundary=None, 
+        padded=False
+    )
+    
+    # Magnitude spectrum: (257, T)
+    mag = np.abs(Z)
+    
+    # Apply mel filter bank: (128, T)
+    mel_spec = _mel_filter_bank @ mag
+    
+    # Log scale with floor: (128, T)
+    log_mel = np.log(np.clip(mel_spec, 1e-10, None))
+    
+    # Transpose to (T, 128), add batch dimension, and ensure float32: (1, T, 128)
+    return log_mel.T[np.newaxis, :, :].astype(np.float32)
+
+def ctc_greedy_decode(logits: np.ndarray, tokenizer) -> tuple:
+    """Greedy CTC decoder with softmax confidence estimation.
+    
+    Args:
+        logits: Raw logits from model of shape (1, T, vocab_size)
+        tokenizer: PreTrainedTokenizerFast for decoding token IDs
+    
+    Returns:
+        (text, confidence): Decoded text string and average confidence score
+    """
+    # Extract batch 0, shape (T, vocab_size)
+    arr = logits[0]
+    
+    # Softmax normalization (numerically stable)
+    max_vals = arr.max(axis=-1, keepdims=True)
+    e = np.exp(arr - max_vals)
+    probs = e / e.sum(axis=-1, keepdims=True)  # (T, vocab_size)
+    
+    # Greedy selection: argmax over vocab dimension
+    ids = probs.argmax(axis=-1)  # (T,)
+    
+    # CTC greedy decode: remove consecutive duplicates and blanks (id=0)
+    prev = None
+    tokens = []
+    for i in ids:
+        if i == 0 or i == prev:
+            prev = i
+            continue
+        tokens.append(int(i))
+        prev = i
+    
+    # Decode token IDs to text
+    text = tokenizer.decode(tokens, skip_special_tokens=True).strip()
+    
+    # Confidence: mean probability of non-blank positions
+    non_blank = ids != 0
+    if non_blank.any():
+        confidence = float(probs.max(axis=-1)[non_blank].mean())
+    else:
+        confidence = 0.0
+    
+    return text, confidence
+
 
 def get_user_vocab_path() -> Path:
     """Get the path to user_vocab.json, checking multiple first-party locations.
@@ -161,7 +291,7 @@ def get_user_vocab_path() -> Path:
     return _user_vocab_path
 
 def load_model() -> None:
-    """Load the OpenVINO-optimized Whisper model into memory.
+    """Load the OpenVINO-optimized LASR-CTC model into memory.
 
     This function initializes the medical transcription model using OpenVINO for
     optimized CPU inference. The model is loaded from a local directory to ensure
@@ -169,8 +299,9 @@ def load_model() -> None:
 
     The loading process performs the following steps:
     1. Verifies the model directory exists and contains OpenVINO model files (.xml, .bin)
-    2. Loads the AutoProcessor from the local model directory
-    3. Loads the OVModelForSpeechSeq2Seq with CPU-optimized settings
+    2. Validates tokenizer.json exists and is valid JSON
+    3. Loads the PreTrainedTokenizerFast from the local model directory
+    4. Loads the compiled openvino.CompiledModel with CPU-optimized settings
 
     OpenVINO optimizations applied:
     - PERFORMANCE_HINT: "LATENCY" - prioritizes low inference latency
@@ -178,33 +309,30 @@ def load_model() -> None:
 
     Error handling:
     - Raises RuntimeError if model directory or OpenVINO files are not found
-    - Provides guidance to rebuild the model bundle using export_medical_whisper.py
+    - Provides guidance to rebuild the model bundle
     - Logs detailed progress at 10%, 30%, 50% milestones and final completion
 
     Global state:
-        _model: The loaded OVModelForSpeechSeq2Seq instance
-        _processor: The loaded AutoProcessor instance
+        _model: The compiled openvino.CompiledModel instance
+        _tokenizer: The loaded PreTrainedTokenizerFast instance
 
     Raises:
         RuntimeError: If model loading fails or required files are missing.
-"""
-    global _model, _processor
+    """
+    global _model, _tokenizer
 
-    if _model is not None:
+    if _model is not None and _tokenizer is not None:
         return
 
     # Cache validation at startup
     if 'hf_home' in globals() and isinstance(hf_home, str) and hf_home.strip():
         ov_cache_dir = os.path.join(hf_home, 'ov_cache')
-        # Check if OpenVINO cache directory exists
         if os.path.exists(ov_cache_dir):
-            # Check for zero-byte files in cache
             corrupted_found = False
             for root, dirs, files in os.walk(ov_cache_dir):
                 for file in files:
                     filepath = os.path.join(root, file)
                     try:
-                        # Check for zero-byte files (incomplete writes)
                         if os.path.getsize(filepath) == 0:
                             logger.warning(f"Found zero-byte cache file: {filepath}")
                             corrupted_found = True
@@ -222,7 +350,7 @@ def load_model() -> None:
     logger.info("=" * 60)
     logger.info("PROGRESS: 0|Loading model...")
     logger.info("PROGRESS: 10|Initializing AI engine...")
-    logger.info(f"Loading medical Whisper model from local directory: {MODEL_DIR}")
+    logger.info(f"Loading LASR-CTC medical model from local directory: {MODEL_DIR}")
     start = time.time()
 
     # Ensure model directory exists
@@ -232,19 +360,18 @@ def load_model() -> None:
 
     try:
         logger.info("Importing OpenVINO and Transformer libraries...")
-        from optimum.intel import OVModelForSpeechSeq2Seq
-        from transformers import AutoProcessor
+        from openvino import Core as _OVCore
+        from transformers import PreTrainedTokenizerFast
         logger.info("Libraries imported successfully")
         logger.info('PROGRESS: 20|AI libraries imported successfully')
-        logger.info("PROGRESS: 30|Loading speech recognition model...")
-        logger.info('PROGRESS: 40|Processor loaded — compiling neural network...')
+        logger.info("PROGRESS: 30|Loading tokenizer and compiling neural network...")
+        logger.info('PROGRESS: 40|Tokenizer loaded — compiling neural network...')
 
         # Check if model files exist locally before attempting to load
         if not MODEL_DIR.exists():
             raise RuntimeError(
                 f"Model directory not found at {MODEL_DIR}. "
-                f"Run scripts/export_medical_whisper.py to rebuild the OpenVINO bundle, "
-                f"then ensure data/models/ is bundled with the installer."
+                f"Please ensure data/models/medasr-openvino is bundled with the installer."
             )
         
         # Sanity check for OpenVINO model files (.xml and .bin)
@@ -253,20 +380,48 @@ def load_model() -> None:
         if not (has_xml and has_bin):
             raise RuntimeError(
                 f"OpenVINO model files (.xml/.bin) not found in {MODEL_DIR}. "
-                f"The model export may be incomplete. Run scripts/export_medical_whisper.py "
-                f"to rebuild the OpenVINO bundle from the local model files."
+                f"The model bundle is incomplete."
             )
 
-        logger.info(f"Loading medical processor from local directory: {MODEL_DIR}...")
-        _processor = AutoProcessor.from_pretrained(
-            str(MODEL_DIR),
-            local_files_only=True
-        )
-        logger.info("PROGRESS: 50|Loading neural network (first run: AI engine compiling, may take 5-15 min on older hardware)...")
+        # Validate tokenizer.json exists and is valid JSON
+        tokenizer_path = MODEL_DIR / "tokenizer.json"
+        if not tokenizer_path.exists():
+            raise RuntimeError(
+                f"Tokenizer file not found at {tokenizer_path}. "
+                f"The model bundle is incomplete."
+            )
 
-        logger.info(f"Loading medical OpenVINO model from local directory: {MODEL_DIR}...")
-        # local_files_only=True ensures we never download at runtime
-        # export=False ensures we use pre-exported OpenVINO files
+        # Verify tokenizer.json is valid JSON
+        try:
+            with open(tokenizer_path, 'r') as f:
+                json.load(f)
+            logger.info(f"Tokenizer file validated: {tokenizer_path}")
+        except json.JSONDecodeError as e:
+            raise RuntimeError(
+                f"Tokenizer file is corrupted (invalid JSON): {tokenizer_path}. Error: {e}"
+            ) from e
+
+        # Validate model files are non-zero size
+        xml_path = MODEL_DIR / "openvino_model.xml"
+        bin_path = MODEL_DIR / "openvino_model.bin"
+
+        xml_size = xml_path.stat().st_size if xml_path.exists() else 0
+        bin_size = bin_path.stat().st_size if bin_path.exists() else 0
+
+        logger.info(f"Model files: openvino_model.xml ({xml_size} bytes), openvino_model.bin ({bin_size} bytes)")
+
+        if xml_size == 0 or bin_size == 0:
+            raise RuntimeError(
+                f"Model files are corrupted or incomplete: "
+                f"openvino_model.xml ({xml_size} bytes), openvino_model.bin ({bin_size} bytes). "
+                f"Re-download the model bundle."
+            )
+
+        logger.info(f"Loading LASR tokenizer from local directory: {MODEL_DIR}...")
+        _tokenizer = PreTrainedTokenizerFast(tokenizer_file=str(MODEL_DIR / "tokenizer.json"))
+        logger.info("PROGRESS: 50|Tokenizer loaded — compiling neural network (first run: may take 5-15 min on older hardware)...")
+
+        logger.info(f"Loading LASR-CTC OpenVINO model from local directory: {MODEL_DIR}...")
         
         # Log system info at start of model loading
         import platform
@@ -284,8 +439,6 @@ def load_model() -> None:
             f'TBB_NUM_THREADS: {os.environ.get("TBB_NUM_THREADS")}'
         )
         
-        # Log exact ov_config being used
-        # Set OpenVINO cache dir to user-writable location
         # Configure thread limits to prevent CPU saturation on 4-6 core systems
         ov_config = {
             "PERFORMANCE_HINT": "LATENCY",
@@ -318,15 +471,23 @@ def load_model() -> None:
                     f'Check write permissions on: {ov_cache_dir}. Error: {e}'
                 )
             
-        _model = OVModelForSpeechSeq2Seq.from_pretrained(
-            str(MODEL_DIR),
-            local_files_only=True,
-            export=False,
-            device="CPU",  # Explicitly force CPU to avoid AUTO device probing
-            ov_config=ov_config
+        logger.info(f"Compiling OpenVINO model from: {MODEL_DIR / 'openvino_model.xml'}...")
+        _ov_core = _OVCore()
+        _model = _ov_core.compile_model(
+            model=str(MODEL_DIR / "openvino_model.xml"),
+            device_name="CPU",
+            config=ov_config
         )
 
-        logger.info("PROGRESS: 30|Model loaded, starting warmup...")
+        logger.info("PROGRESS: 75|Model compiled — running warmup inference...")
+        try:
+            import numpy as _np_warmup
+            _dummy = _np_warmup.zeros((1, 100, 128), dtype=_np_warmup.float32)
+            _ = _model({"input_features": _dummy})
+            logger.info("Warmup inference completed successfully")
+        except Exception as warmup_e:
+            logger.warning(f"Warmup inference failed (non-fatal): {warmup_e}")
+        logger.info("PROGRESS: 90|Warmup complete — model ready")
         elapsed = time.time() - start
         logger.info(f"Model loaded successfully in {elapsed:.2f}s")
         logger.info("=" * 60)
@@ -660,76 +821,67 @@ def stitch_transcripts(previous: str, current: str, overlap_words: int = 8) -> s
     return stitched
 
 def transcribe(audio_path: str, decoding_config: Dict[str, Any] = None, pcm_data: bytes = None) -> Dict[str, Any]:
-    """Transcribe audio using the loaded Whisper model.
+    """Transcribe audio using the loaded LASR-CTC model.
 
     This function performs the complete transcription pipeline including audio loading,
-    preprocessing, model inference, and post-processing (stitching, abbreviation expansion,
-    and vocabulary correction).
+    preprocessing, model inference (LASR-CTC encoder-only), and post-processing (stitching,
+    abbreviation expansion, and vocabulary correction).
 
     Args:
         audio_path (str): Path to the audio file to transcribe. Must be a valid file path.
-            The audio file is loaded using soundfile and automatically resampled to 16kHz
-            (Whisper's native sample rate). Supports mono or stereo audio; stereo is
-            converted to mono by averaging channels.
-        decoding_config (Dict[str, Any], optional): Configuration for the decoding strategy.
-            Currently supports:
-                - num_beams (int): Number of beams for beam search. Default is 1 (greedy
-                  decoding). Higher values improve accuracy but increase latency.
-            Defaults to None, which uses greedy decoding.
+            The audio file is loaded using soundfile and automatically resampled to 16kHz.
+            Supports mono or stereo audio; stereo is converted to mono by averaging channels.
+        decoding_config (Dict[str, Any], optional): Configuration for decoding.
+            Note: LASR-CTC uses greedy decoding only. num_beams is silently ignored.
         pcm_data (bytes, optional): Raw PCM audio data (16-bit, 16kHz, mono). If provided,
             this overrides audio_path and loads audio directly from bytes instead of file.
 
     Returns:
         Dict[str, Any]: A dictionary containing the transcription result. Structure:
-            - text (str): The final transcribed text after post-processing (stitching,
-              abbreviation expansion, and vocabulary correction).
-            - confidence (float): Confidence score from 0.0 to 1.0. Calculated as the
-              average softmax probability of the greedy tokens. Falls back to 0.99 if
-              scores are unavailable.
-            - latency_ms (int): Processing time in milliseconds from function entry to exit.
-            - error (str, optional): Present only on failure. Contains error description.
-            - code (str, optional): Present only on failure. Error code identifier
-              (e.g., "MODEL_LOAD_FAILED", "AUDIO_LOAD_FAILED", "INFERENCE_FAILED").
+            - text (str): Final transcribed text after post-processing.
+            - confidence (float): Confidence score from 0.0 to 1.0.
+            - latency_ms (int): Processing time in milliseconds.
+            - error (str, optional): Present only on failure.
+            - code (str, optional): Error code identifier.
 
     Pipeline steps:
-        1. Model loading: Loads the OpenVINO-optimized Whisper model if not already loaded.
-        2. Audio loading: Reads the audio file and resamples to 16kHz if necessary.
-            Handles stereo-to-mono conversion. When pcm_data is provided, loads directly
-            from bytes instead of file.
-        3. Overlap handling: Prepends previous audio tail (0.5s) for context and saves
-            current audio tail for the next transcription.
-        4. Inference: Runs the model.generate() with torch.no_grad() to get tokens.
-        5. Decoding: Decodes tokens to text using the processor.
-        6. Confidence calculation: Computes average softmax probability from model scores.
-        7. Stitching: Merges with previous transcript to remove overlapping content.
-        8. Post-processing: Expands abbreviations and applies user vocabulary corrections.
+        1. Model loading: Loads OpenVINO-optimized LASR-CTC model if not loaded.
+        2. Audio loading: Reads audio and resamples to 16kHz.
+        3. Overlap handling: Prepends 0.5s context from previous audio tail.
+        4. Feature extraction: Computes mel-frequency features.
+        5. Inference: Runs OpenVINO model to get logits.
+        6. CTC decoding: Greedy decode with softmax confidence.
+        7. Stitching: Merges with previous transcript.
+        8. Post-processing: Abbreviation expansion and vocabulary correction.
 
     Error handling:
-        - Model load errors: Returns error dict with code "MODEL_LOAD_FAILED"
-        - Audio load errors: Returns error dict with code "AUDIO_LOAD_FAILED"
-        - Inference errors: Returns error dict with code "INFERENCE_FAILED"
-        - Post-processing errors: Returns raw text with confidence 0.0 (non-fatal)
-
-    Note:
-        Heavy libraries (soundfile, torch, numpy) are imported within this function
-        to improve startup time for the worker process.
+        - Returns error dict with code on failure (MODEL_LOAD_FAILED, AUDIO_LOAD_FAILED, INFERENCE_FAILED).
     """
     import soundfile as sf
-    import torch
     import numpy as np
 
     start = time.time()
 
-    # Extract decoding parameters
-    num_beams = 1  # Default to greedy decoding
+    # Extract decoding parameters (greedy only for LASR-CTC)
+    raw_beams = 1
     if decoding_config is not None:
-        num_beams = decoding_config.get("num_beams", 1)
+        raw_beams = decoding_config.get("num_beams", 1)
+    
+    # Safely parse num_beams (silently ignore if invalid, CTC is greedy-only)
+    try:
+        int(raw_beams)
+    except (ValueError, TypeError):
+        pass
     
     # 1. Load Model
     try:
         load_model()
     except Exception as e:
         return {"error": str(e), "code": "MODEL_LOAD_FAILED"}
+
+    # Verify both model and tokenizer are loaded (LASR-CTC requirement)
+    if _tokenizer is None or _model is None:
+        return {"error": "Model or tokenizer not loaded", "code": "MODEL_LOAD_FAILED"}
 
     # 2. Load Audio
     try:
@@ -738,156 +890,110 @@ def transcribe(audio_path: str, decoding_config: Dict[str, Any] = None, pcm_data
         if pcm_data is not None:
             # Load PCM data directly from bytes
             logger.debug("[transcribe] Loading PCM data from stdin")
-            # Convert bytes to numpy array (16-bit PCM, 16kHz, mono)
-            audio = np.frombuffer(pcm_data, dtype=np.int16)
-            # Convert to float32 for processing
-            audio = audio.astype(np.float32) / 32768.0
-            # Ensure audio is mono (single channel)
-            if audio.ndim > 1:
-                audio = audio.mean(axis=1)
-            samplerate = 16000
+            audio = np.frombuffer(pcm_data, dtype=np.int16).astype(np.float32) / 32768.0
         else:
-            # Load from file (original behavior)
+            # Validate audio_path
+            if not audio_path or (isinstance(audio_path, str) and not audio_path.strip()):
+                return {"error": "No audio path provided", "code": "AUDIO_LOAD_FAILED"}
+            
+            # Load audio using soundfile
             logger.debug(f"[transcribe] Loading audio: {audio_path}")
             audio, samplerate = sf.read(audio_path, dtype="float32")
+            
+            # Resample if necessary
+            if samplerate != 16000:
+                logger.warning(f"Resampling from {samplerate} to 16000 Hz")
+                try:
+                    import scipy.signal
+                    samples = len(audio) * 16000 // samplerate
+                    audio = scipy.signal.resample(audio, int(samples))
+                except ImportError:
+                    # Fallback to linear interpolation
+                    old_length = len(audio)
+                    new_length = int(old_length * 16000 / samplerate)
+                    indices = np.linspace(0, old_length - 1, new_length)
+                    audio = np.interp(indices, np.arange(old_length), audio)
         
-        # Resample if needed (Whisper expects 16kHz)
-        if samplerate != 16000:
-            logger.warning(f"Resampling from {samplerate} to 16000 Hz")
-            try:
-                import scipy.signal
-                samples = len(audio) * 16000 // samplerate
-                audio = scipy.signal.resample(audio, int(samples))
-            except ImportError:
-                # Fallback to linear interpolation
-                old_length = len(audio)
-                new_length = int(old_length * 16000 / samplerate)
-                indices = np.linspace(0, old_length - 1, new_length)
-                audio = np.interp(indices, np.arange(old_length), audio)
-
         # Stereo to Mono
         if audio.ndim > 1:
             audio = audio.mean(axis=1)
-            
-        # Audio Overlap Handling
+        
+        # Audio Overlap Handling: Prepend 0.5s tail from previous chunk
         global _last_audio_tail
         current_audio = audio
+        tail_samples = int(16000 * 0.5)  # 0.5 seconds at 16kHz
         
-        # Prepend overlap if available
-        if _last_audio_tail is not None:
+        if _last_audio_tail is not None and len(_last_audio_tail) > 0:
             audio = np.concatenate([_last_audio_tail, current_audio])
-            logger.debug(f"[transcribe] Prepended {_last_audio_tail.shape[0]} overlap samples. New shape: {audio.shape}")
-            
-        # Save tail for next chunk (0.5s = 8000 samples @ 16kHz)
-        OVERLAP_SAMPLES = 8000
-        if len(current_audio) > OVERLAP_SAMPLES:
-            _last_audio_tail = current_audio[-OVERLAP_SAMPLES:]
-        else:
-            _last_audio_tail = current_audio
-            
-        audio_load_time = time.time() - audio_load_start
-        if audio_load_time > 0.1:
-            logger.info(f"[transcribe] Audio loading took {audio_load_time:.3f}s")
-            
-    except Exception as e:
-        logger.exception(f"Audio load failed: {e}")
-        return {"error": f"Audio load failed: {e}", "code": "AUDIO_LOAD_FAILED"}
-
-    # 3. Process & Generate
-    try:
-        logger.debug("[transcribe] Processing audio...")
-        # Ensure model and processor are loaded
-        if _processor is None or _model is None:
-            raise RuntimeError("Model or processor not loaded")
+            logger.debug(f"[transcribe] Prepended {len(_last_audio_tail)} overlap samples")
         
-        process_start = time.time()
-        input_features = _processor(audio, sampling_rate=16000, return_tensors="pt").input_features  # type: ignore
-
-        logger.debug("[transcribe] Generating tokens...")
-        import torch.nn.functional as F
-        with torch.no_grad():
-            # Request scores for confidence calculation
-            # num_beams=1 for greedy decoding, >1 for beam search
-            output = _model.generate(
-                input_features,
-                num_beams=num_beams,
-                return_dict_in_generate=True,
-                output_scores=True
-            )  # type: ignore
-
-        logger.debug("[transcribe] Decoding text...")
-        predicted_ids = output.sequences  # type: ignore
-        transcription = _processor.batch_decode(predicted_ids, skip_special_tokens=True)[0]  # type: ignore
-        text = transcription.strip()
-
-        # Calculate confidence from scores
-        confidence = 0.99  # Default fallback value
-        if hasattr(output, 'scores') and output.scores is not None:
-            try:
-                # output.scores is a tuple of tensors, one per generation step
-                # Each tensor has shape (batch_size, vocab_size)
-                total_confidence = 0.0
-                valid_steps = 0
-
-                for step_scores in output.scores:
-                    if step_scores is None:
-                        continue
-                    # Apply softmax to get probabilities
-                    probs = F.softmax(step_scores, dim=-1)
-                    # Get the max probability (greedy decoding picks this token)
-                    max_probs = probs.max(dim=-1).values
-                    # For batch_size=1, get the single value
-                    total_confidence += max_probs[0].item()
-                    valid_steps += 1
-
-                if valid_steps > 0:
-                    confidence = total_confidence / valid_steps
-                    logger.debug(f"[transcribe] Calculated confidence: {confidence:.4f} from {valid_steps} steps")
-                else:
-                    logger.debug("[transcribe] No valid steps for confidence calculation, using fallback")
-            except Exception as e:
-                logger.warning(f"[transcribe] Failed to calculate confidence from scores: {e}, using fallback 0.99")
-                confidence = 0.99
+        # Save current audio tail for next transcription
+        if len(current_audio) > tail_samples:
+            _last_audio_tail = current_audio[-tail_samples:].copy()
         else:
-            logger.debug("[transcribe] No scores available in output, using fallback 0.99")
+            _last_audio_tail = current_audio.copy()
+        
+        audio_load_time = time.time() - audio_load_start
+        logger.debug(f"[transcribe] Audio loaded: {len(audio)} samples, {audio_load_time:.3f}s")
             
-        process_time = time.time() - process_start
-        if process_time > 0.1:
-            logger.info(f"[transcribe] Model inference took {process_time:.3f}s")
-
     except Exception as e:
-        logger.exception(f"Inference failed: {e}")
-        return {"error": f"Inference failed: {e}", "code": "INFERENCE_FAILED"}
+        logger.error(f"[transcribe] Audio load failed: {e}")
+        return {"error": f"Audio load failed: {str(e)}", "code": "AUDIO_LOAD_FAILED"}
 
-    # 4. Post-processing
+    # 3. Feature extraction: Compute mel-frequency features
+    try:
+        features = extract_mel_features(audio)
+        logger.debug(f"[transcribe] Mel features extracted: {features.shape}")
+    except Exception as e:
+        logger.error(f"[transcribe] Feature extraction failed: {e}")
+        return {"error": f"Feature extraction failed: {str(e)}", "code": "INFERENCE_FAILED"}
+
+    # 4. Inference: Run OpenVINO model to get logits
+    try:
+        infer_start = time.time()
+        result = _model({"input_features": features})
+        logits = result[0]  # OV result indexing: integer key, not string
+        infer_time = time.time() - infer_start
+        logger.debug(f"[transcribe] Inference completed: logits shape {logits.shape}, {infer_time:.3f}s")
+    except Exception as e:
+        logger.error(f"[transcribe] Inference failed: {e}")
+        return {"error": f"Inference failed: {str(e)}", "code": "INFERENCE_FAILED"}
+
+    # 5. CTC decoding: Greedy decode with softmax confidence
+    try:
+        text, confidence = ctc_greedy_decode(logits, _tokenizer)
+        logger.debug(f"[transcribe] Decoded text: '{text}', confidence: {confidence:.3f}")
+    except Exception as e:
+        logger.error(f"[transcribe] CTC decoding failed: {e}")
+        return {"error": f"CTC decoding failed: {str(e)}", "code": "INFERENCE_FAILED"}
+
+    # 6. Post-processing: Stitching, abbreviations, vocabulary
     try:
         global _last_transcript
         
         # Stitching (do this BEFORE updating _last_transcript)
-        postproc_start = time.time()
         stitched_text = stitch_transcripts(_last_transcript, text)
-        _last_transcript = text  # Update history with the raw text for next comparison
+        _last_transcript = text  # Save raw CTC text for next stitching
         
-        # Abbreviations & Vocab (use cached vocab for performance)
+        # Abbreviations & Vocabulary
         final_text = expand_abbreviations(stitched_text, load_abbreviations())
         final_text = apply_user_vocab(final_text, load_user_vocab())
         
-        postproc_time = time.time() - postproc_start
-        if postproc_time > 0.1:
-            logger.info(f"[transcribe] Post-processing took {postproc_time:.3f}s")
-
-        latency = int((time.time() - start) * 1000) 
-        
-        return {
-            "text": final_text,
-            "confidence": confidence,
-            "latency_ms": latency
-        }
+        logger.debug(f"[transcribe] Final text: '{final_text}'")
         
     except Exception as e:
-        logger.exception(f"Post-processing failed: {e}")
-        # Return raw text if post-processing fails
-        return {"text": text, "confidence": 0.0, "latency_ms": 0}
+        logger.warning(f"[transcribe] Post-processing failed (non-fatal): {e}")
+        final_text = stitched_text if 'stitched_text' in locals() else text
+        confidence = 0.0
+
+    # Calculate total latency
+    latency = int((time.time() - start) * 1000)
+    
+    return {
+        "text": final_text,
+        "confidence": confidence,
+        "latency_ms": latency
+    }
 
 def warmup() -> None:
     """Warm up the model with a silent audio buffer.
@@ -1026,10 +1132,10 @@ def main() -> None:
         - Fatal processing errors: Logged with traceback, error response sent
         - Empty lines: Silently skipped
 
-    Global state managed:
-        - _worker_start_time (float): Set at startup for uptime calculation
-        - _model, _processor: Loaded by warmup() and used by transcribe()
-        - _user_vocab_cache, _user_vocab_mtime: Loaded by load_user_vocab()
+     Global state managed:
+         - _worker_start_time (float): Set at startup for uptime calculation
+         - _model, _tokenizer: Loaded by load_model() and used by transcribe()
+         - _user_vocab_cache, _user_vocab_mtime: Loaded by load_user_vocab()
 
     Note:
         All JSON responses are written with flush=True to ensure immediate

@@ -31,7 +31,7 @@ Starts audio recording with the microphone.
 - Requests microphone access via system dialog
 - Enables echo cancellation, noise suppression, and auto-gain control
 - Applies high-pass filter (100Hz cutoff) to remove rumble
-- Captures audio in 8-second chunks for optimal context capture
+- Captures audio in fixed 8‑second (8000 ms) chunks as defined by `CHUNK_DURATION_MS` for consistent processing latency
 
 **Example:**
 ```typescript

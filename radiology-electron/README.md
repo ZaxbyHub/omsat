@@ -45,10 +45,10 @@ An offline-capable, secure medical transcription application built with Electron
 - **First-Run Detection**: Dynamic startup timeouts (35 min first run, 3 min subsequent)
 - **Model Change Detection**: Warmup recreation when model files are updated
 - **OpenVINO Cache Management**: Automatic cache validation and cleanup
-- **Thread Pool Throttling**: CPU saturation prevention via environment variables
+- **Thread Pool Throttling**: Set `COMPILATION_NUM_THREADS=2` for JIT compilation and `INFERENCE_NUM_THREADS=4` for inference; device forced to "CPU"; cache validated at startup
 - **Real-Time Progress**: Structured PROGRESS messages at key milestones
 - **Retry Mechanism**: User-initiated backend restart via UI button
-- **Vocabulary Regex Caching**: Pre-compiled patterns for performance
+- **Vocabulary Regex Caching**: O(1) pre‑compiled regex lookup improves post‑processing speed
 - **8-Second Audio Chunks**: Captures full clinical dictation sentences
 
 ## Project Structure
