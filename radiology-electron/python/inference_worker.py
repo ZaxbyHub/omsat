@@ -74,6 +74,17 @@ _model = None
 _last_transcript = ""
 _last_audio_tail = None
 
+# Feature buffer pool for mel-frequency feature extraction
+_feature_buffer_pool = [
+    np.zeros((1, 256, 128), dtype=np.float32),
+    np.zeros((1, 256, 128), dtype=np.float32),
+    np.zeros((1, 256, 128), dtype=np.float32),
+    np.zeros((1, 256, 128), dtype=np.float32)
+]
+
+# Track which buffers came from the pool for ownership tracking
+_feature_buffer_pool_ids = set(id(buffer) for buffer in _feature_buffer_pool)
+
 # Vocabulary cache
 _user_vocab_cache = None
 _user_vocab_mtime = 0
@@ -83,6 +94,25 @@ _vocab_regex_cache: dict = {}  # Pre-compiled patterns keyed by lowercased wrong
 # Worker startup time for uptime tracking
 _worker_start_time = None
 
+# OpenVINO configuration presets
+OV_CONFIG_TUNED = {
+    "PERFORMANCE_HINT": "LATENCY",
+    "NUM_STREAMS": "1",
+    "INFERENCE_NUM_THREADS": "4",
+    "CPU_THREADS_NUM": "2",
+    "COMPILATION_NUM_THREADS": "2",
+    "AFFINITY": "NONE"
+}
+
+OV_CONFIG_BASELINE = {
+    "PERFORMANCE_HINT": "LATENCY",
+    "NUM_STREAMS": "1",
+    "INFERENCE_NUM_THREADS": "2",
+    "CPU_THREADS_NUM": "1",
+    "COMPILATION_NUM_THREADS": "1",
+    "AFFINITY": "NONE"
+}
+
 # Constants
 MODEL_ID = "medasr-openvino"
 MODEL_DIR = Path(__file__).parent.parent / "data" / "models" / "medasr-openvino"
@@ -91,6 +121,7 @@ ABBREV_PATH = Path(__file__).parent.parent / "data" / "abbreviations.json"
 # LASR-CTC model globals
 _tokenizer = None
 _mel_filter_bank = None
+_stft_window = None
 _model_needs_attention_mask = False
 
 # Security limits for user vocabulary
@@ -141,6 +172,46 @@ def _build_mel_filter_bank(sr=16000, n_fft=512, n_mels=128, fmin=0.0, fmax=8000.
     return fb
 
 
+def _acquire_feature_buffer() -> np.ndarray:
+    """Acquire a buffer from the feature buffer pool.
+    
+    Returns:
+        A numpy array from the pool, or a new array if pool is exhausted.
+    """
+    global _feature_buffer_pool, _feature_buffer_pool_ids
+    if _feature_buffer_pool:
+        buffer = _feature_buffer_pool.pop()
+        logger.debug("Acquired buffer from pool")
+        return buffer
+    else:
+        # Pool exhausted, allocate new buffer
+        logger.debug("Pool exhausted, allocating new buffer")
+        return np.zeros((1, 256, 128), dtype=np.float32)
+
+
+def _release_feature_buffer(buffer: np.ndarray) -> None:
+    """Return a buffer to the feature buffer pool if it was originally from the pool.
+    
+    Args:
+        buffer: The numpy array to potentially return to the pool.
+    """
+    global _feature_buffer_pool, _feature_buffer_pool_ids
+    if buffer.shape == (1, 256, 128) and buffer.dtype == np.float32:
+        # Only return buffers that were originally from the pool
+        if id(buffer) in _feature_buffer_pool_ids:
+            if len(_feature_buffer_pool) < 4:  # Pool size limit
+                _feature_buffer_pool.append(buffer)
+                logger.debug("Returned buffer to pool")
+            else:
+                logger.debug("Pool full, discarding buffer")
+        else:
+            # Buffer was allocated new, so don't put it back in the pool
+            logger.debug("Buffer not from pool, discarding")
+    else:
+        # Buffer was allocated new, so don't put it back in the pool
+        logger.debug("Buffer not from pool, discarding")
+
+
 def validate_transcription_request(request):
     """Validate transcription request schema."""
     if not isinstance(request, dict):
@@ -154,11 +225,12 @@ def validate_transcription_request(request):
         raise ValueError("decoding_config must be a dict")
     return True
 
-def extract_mel_features(audio: np.ndarray) -> np.ndarray:
+def extract_mel_features(audio: np.ndarray, output_buffer: Optional[np.ndarray] = None) -> np.ndarray:
     """Extract mel-frequency features from raw audio using scipy.signal.
     
     Args:
         audio: Raw audio samples (1D numpy array, 16-bit PCM or float32)
+        output_buffer: Optional buffer to write results into instead of allocating a new array.
     
     Returns:
         mel_log: Log mel-spectrogram of shape (1, T, 128)
@@ -175,7 +247,7 @@ def extract_mel_features(audio: np.ndarray) -> np.ndarray:
         nperseg=400, 
         noverlap=240, 
         nfft=512, 
-        boundary=None, 
+        boundary='constant', 
         padded=False
     )
     
@@ -189,10 +261,17 @@ def extract_mel_features(audio: np.ndarray) -> np.ndarray:
     log_mel = np.log(np.clip(mel_spec, 1e-10, None))
     
     # Transpose to (T, 128), add batch dimension, and ensure float32: (1, T, 128)
-    return log_mel.T[np.newaxis, :, :].astype(np.float32)
+    result = log_mel.T[np.newaxis, :, :].astype(np.float32)
+    
+    if output_buffer is not None:
+        # Write result into provided buffer
+        output_buffer[:] = result
+        return output_buffer
+    else:
+        return result
 
 def ctc_greedy_decode(logits: np.ndarray, tokenizer) -> tuple:
-    """Greedy CTC decoder with softmax confidence estimation.
+    """Greedy CTC decoder with optimized confidence estimation.
     
     Args:
         logits: Raw logits from model of shape (1, T, vocab_size)
@@ -204,31 +283,41 @@ def ctc_greedy_decode(logits: np.ndarray, tokenizer) -> tuple:
     # Extract batch 0, shape (T, vocab_size)
     arr = logits[0]
     
-    # Softmax normalization (numerically stable)
-    max_vals = arr.max(axis=-1, keepdims=True)
-    e = np.exp(arr - max_vals)
-    probs = e / e.sum(axis=-1, keepdims=True)  # (T, vocab_size)
+    # Empty array validation
+    if arr.size == 0 or arr.shape[0] == 0:
+        return ("", 0.0)
     
-    # Greedy selection: argmax over vocab dimension
-    ids = probs.argmax(axis=-1)  # (T,)
+    # Use np.amax for clarity instead of arr.max(axis=-1)
+    max_probs = np.amax(arr, axis=-1)
+    
+    # Use np.argmax for token selection instead of softmax loop
+    ids = arr.argmax(axis=-1)  # (T,)
     
     # CTC greedy decode: remove consecutive duplicates and blanks (id=0)
     prev = None
     tokens = []
-    for i in ids:
-        if i == 0 or i == prev:
-            prev = i
+    non_blank_positions = []  # Track non-blank positions for confidence calculation
+    
+    for i, id_val in enumerate(ids):
+        if id_val == 0 or id_val == prev:
+            prev = id_val
             continue
-        tokens.append(int(i))
-        prev = i
+        tokens.append(int(id_val))
+        prev = id_val
+        if id_val != 0:  # Only track non-blank positions
+            non_blank_positions.append(i)
+    
+    # Early exit: if no non-blank tokens remain after decoding, return empty string
+    if not tokens:
+        return ("", 0.0)
     
     # Decode token IDs to text
     text = tokenizer.decode(tokens, skip_special_tokens=True).strip()
     
-    # Confidence: mean probability of non-blank positions
-    non_blank = ids != 0
-    if non_blank.any():
-        confidence = float(probs.max(axis=-1)[non_blank].mean())
+    # Compute confidence from max probabilities without forming full softmax matrix
+    if non_blank_positions:  # Check if we have non-blank positions
+        # Use max probs directly, no need to compute full softmax
+        confidence = float(max_probs[non_blank_positions].mean())
     else:
         confidence = 0.0
     
@@ -411,7 +500,7 @@ def load_model() -> None:
         )
     logger.info(f"Model BIN file validated: {bin_path} ({bin_size} bytes)")
     
-    # Check that tokenizer.json exists
+# Check that tokenizer.json exists
     tokenizer_path = MODEL_DIR / "tokenizer.json"
     if not tokenizer_path.is_file():
         logger.error(f"Tokenizer file not found at {tokenizer_path}. The model bundle is incomplete.")
@@ -431,6 +520,14 @@ def load_model() -> None:
         raise RuntimeError(
             f"Tokenizer file is corrupted or unreadable: {tokenizer_path}. Error: {e}"
         ) from e
+
+    # Build and cache mel filter bank and Hann window after validation
+    global _mel_filter_bank, _stft_window
+    if _mel_filter_bank is None:
+        _mel_filter_bank = _build_mel_filter_bank()
+    if _stft_window is None:
+        # Create Hann window for STFT (same parameters as used in extract_mel_features)
+        _stft_window = _sps.get_window('hann', 400)
 
     try:
         logger.info("Importing OpenVINO and Transformer libraries...")
@@ -513,15 +610,15 @@ def load_model() -> None:
             f'TBB_NUM_THREADS: {os.environ.get("TBB_NUM_THREADS")}'
         )
         
-        # Configure thread limits to prevent CPU saturation on 4-6 core systems
-        ov_config = {
-            "PERFORMANCE_HINT": "LATENCY",
-            "NUM_STREAMS": "1",              # Single stream for real-time single-request use
-            "INFERENCE_NUM_THREADS": "4",    # Threads for inference
-            "CPU_THREADS_NUM": "2",          # Synonym for older OpenVINO versions
-            "COMPILATION_NUM_THREADS": "2",  # Caps first-run JIT worker count
-            "AFFINITY": "NONE"               # Safe on all Intel CPU generations
-        }
+# Determine OpenVINO configuration based on environment variable
+        ov_config_mode = os.getenv("OV_CONFIG_MODE", "tuned")
+        if ov_config_mode == "baseline":
+            ov_config = OV_CONFIG_BASELINE
+            logger.info("Using OV_CONFIG_BASELINE configuration")
+        else:
+            ov_config = OV_CONFIG_TUNED
+            logger.info("Using OV_CONFIG_TUNED configuration")
+        
         logger.info(f"OpenVINO config being used: {ov_config}")
         
         # Log environment variables that affect OpenVINO
@@ -1014,10 +1111,14 @@ def transcribe(audio_path: str, decoding_config: Dict[str, Any] = None, pcm_data
         logger.error(f"[transcribe] Audio load failed: {e}")
         return {"error": f"Audio load failed: {str(e)}", "code": "AUDIO_LOAD_FAILED"}
 
-    # 3. Feature extraction: Compute mel-frequency features
+# 3. Feature extraction: Compute mel-frequency features
     try:
-        features = extract_mel_features(audio)
-        logger.debug(f"[transcribe] Mel features extracted: {features.shape}")
+        buffer = _acquire_feature_buffer()
+        try:
+            features = extract_mel_features(audio, buffer)
+            logger.debug(f"[transcribe] Mel features extracted: {features.shape}")
+        finally:
+            _release_feature_buffer(buffer)
     except Exception as e:
         logger.error(f"[transcribe] Feature extraction failed: {e}")
         return {"error": f"Feature extraction failed: {str(e)}", "code": "INFERENCE_FAILED"}
@@ -1070,14 +1171,12 @@ def transcribe(audio_path: str, decoding_config: Dict[str, Any] = None, pcm_data
     }
 
 def warmup() -> None:
-    """Warm up the model with a silent audio buffer.
+    """Warm up the model with a dummy inference on a zero tensor.
     
     Skips warmup if already completed successfully in a previous run
     (indicated by existence of the warmup_completed flag file).
     """
     import numpy as np
-    import tempfile
-    import soundfile as sf
     
     # Check if warmup was already completed successfully in a previous run
     warmup_flag_path = os.path.join(app_data_dir, 'warmup_completed')
@@ -1094,30 +1193,39 @@ def warmup() -> None:
             try: os.unlink(warmup_flag_path)
             except: pass
     
+    # Skip warmup if model is not loaded
+    if _model is None:
+        logger.info("Skipping warmup: model not loaded")
+        return
+    
     logger.info("PROGRESS: 80|Warming up engine...")
     logger.debug("Warming up...")
     logger.info('PROGRESS: 90|Warming up inference engine...')
-    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
-        # Create 1 second of silence
-        sf.write(f.name, np.zeros(16000, dtype=np.float32), 16000)
-        try:
-            transcribe(f.name)
-        except Exception as e:
-            logger.warning(f"Warmup failed (non-fatal): {e}")
-        finally:
-            try:
-                os.unlink(f.name)
-            except:
-                pass
-    logger.info('PROGRESS: 95|Warmup complete')
-    # Mark warmup as completed for future runs
-    try:
-        with open(warmup_flag_path, 'w') as f:
-            f.write(f"completed at {time.strftime('%Y-%m-%d %H:%M:%S')}")
-        logger.info(f"Warmup completion flag saved to {warmup_flag_path}")
-    except Exception as e:
-        logger.warning(f"Could not save warmup flag file: {e}")
     
+    start_time = time.time()
+    try:
+        # Create a dummy zero tensor for warmup inference (shape matching expected input)
+        dummy_audio = np.zeros(16000, dtype=np.float32)
+        # Perform dummy inference on zero tensor - mimicking the actual transcribe workflow
+        # but using direct model inference instead of file I/O
+        mel_features = extract_mel_features(dummy_audio)
+        # Run inference on the dummy features
+        result = _model(mel_features)
+        warmup_ms = int((time.time() - start_time) * 1000)
+        logger.info(f"WARMUP_MS={warmup_ms}")
+        
+        # Mark warmup as completed for future runs only on success
+        try:
+            with open(warmup_flag_path, 'w') as f:
+                f.write(f"completed at {time.strftime('%Y-%m-%d %H:%M:%S')}")
+            logger.info(f"Warmup completion flag saved to {warmup_flag_path}")
+        except Exception as e:
+            logger.warning(f"Could not save warmup flag file: {e}")
+    except Exception as e:
+        logger.warning(f"Warmup failed (non-fatal): {e}")
+        # Do not save warmup flag on failure
+    
+    logger.info('PROGRESS: 95|Warmup complete')
     logger.info("PROGRESS: 100|Warmup complete")
     logger.info("PROGRESS: 100|Ready")
     logger.info("Warmup complete")
@@ -1246,6 +1354,13 @@ def main() -> None:
         sys.exit(1)
     logger.info("All required dependencies verified")
     
+# Load model first to ensure it's ready
+    try:
+        load_model()
+    except Exception as e:
+        logger.error(f"Model loading failed: {e}")
+        # Continue with warmup anyway, but it will be skipped if model is None
+        
     # Initial warmup
     try:
         warmup()

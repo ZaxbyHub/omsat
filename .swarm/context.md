@@ -1,11 +1,15 @@
 # Context: OMSAT-C (Operational Medicine Speech and Transcription - Clinical)
-Swarm: local
+Swarm: lowtier
+Identity: lowtier_architect
 
 ## Summary
 OMSAT-C is an Electron-based medical speech-to-text application using OpenVINO + Whisper for inference via a Python worker process. Fully air-gapped — bundles a portable Python runtime with all ML dependencies, zero internet required.
 
-**Current Focus: CPU-Only Performance Optimization (10th-gen i5 / 16 GB / no GPU/NPU)**
-- Phase 4 is complete; Phase 5 (performance) and Phase 6 (deployment/distribution) are drafted sequentially (Option A) and awaiting critic approval before any implementation work resumes.
+**Current Focus: Phase 5 Performance Optimization (10th-gen i5 / 16 GB / no GPU/NPU)**
+- Phase 5.1 (caching & warmup): COMPLETE - QA gates passed, reviewer approved
+- Phase 5.2 (buffer pool & decoder): COMPLETE - QA gates passed, reviewer approved, tests passing
+- Phase 5.3 (OV profiling & tuning): COMPLETE - QA gates passed, lowtier_reviewer approved (LOW risk), all tests passing
+- Phase 5.4-5.6 remaining, then Phase 6 deployment
 
 ## Status
 - Phase 4 tasks are committed; the plan now shows Phase 5 → Phase 6 as the next workstream, and the opencode todo list should reflect that updated status.
@@ -136,15 +140,20 @@ OMSAT-C is an Electron-based medical speech-to-text application using OpenVINO +
 
 | Tool | Calls | Success | Failed | Avg Duration |
 |------|-------|---------|--------|--------------|
-| read | 41 | 41 | 0 | 7ms |
-| bash | 23 | 23 | 0 | 177ms |
-| retrieve_summary | 8 | 8 | 0 | 4ms |
-| grep | 7 | 7 | 0 | 16197ms |
-| task | 7 | 7 | 0 | 51163ms |
-| todowrite | 5 | 5 | 0 | 2ms |
-| write | 4 | 4 | 0 | 49ms |
-| apply_patch | 3 | 3 | 0 | 32ms |
-| edit | 1 | 1 | 0 | 3274ms |
-| diff | 1 | 1 | 0 | 38ms |
-| lint | 1 | 1 | 0 | 2893ms |
-| secretscan | 1 | 1 | 0 | 6ms |
+| bash | 226 | 226 | 0 | 1501ms |
+| read | 192 | 192 | 0 | 6ms |
+| edit | 95 | 95 | 0 | 1289ms |
+| grep | 43 | 43 | 0 | 55ms |
+| task | 34 | 34 | 0 | 277887ms |
+| phase_complete | 32 | 32 | 0 | 3ms |
+| retrieve_summary | 25 | 25 | 0 | 3ms |
+| glob | 25 | 25 | 0 | 19ms |
+| write | 24 | 24 | 0 | 1337ms |
+| test_runner | 18 | 18 | 0 | 20052ms |
+| todowrite | 9 | 9 | 0 | 3ms |
+| lint | 8 | 8 | 0 | 2772ms |
+| imports | 3 | 3 | 0 | 2ms |
+| mystatus | 2 | 2 | 0 | 1187ms |
+| diff | 2 | 2 | 0 | 28ms |
+| pre_check_batch | 2 | 2 | 0 | 2859ms |
+| secretscan | 1 | 1 | 0 | 2ms |
