@@ -1,6 +1,6 @@
 import { app, shell, BrowserWindow, ipcMain, systemPreferences } from 'electron'
 import { loadavg, freemem, totalmem } from 'os'
-import { TranscriptionRequest, TranscriptionResponse, BackendInfoResponse, isValidTranscriptionResponse } from './shared/types'
+import { TranscriptionRequest, TranscriptionResponse, BackendInfoResponse, isValidTranscriptionResponse } from '../shared/types'
 
 // CRITICAL: Ensure audio input is enabled in Chromium
 // These flags override any defaults that might disable audio
