@@ -125,19 +125,19 @@ OMSAT-C is an Electron-based medical speech-to-text application using OpenVINO +
 
 | Tool | Calls | Success | Failed | Avg Duration |
 |------|-------|---------|--------|--------------|
-| read | 448 | 448 | 0 | 5ms |
-| bash | 373 | 373 | 0 | 4116ms |
-| grep | 110 | 110 | 0 | 66ms |
-| edit | 105 | 105 | 0 | 2223ms |
-| task | 81 | 81 | 0 | 98790ms |
-| glob | 57 | 57 | 0 | 56ms |
-| write | 42 | 42 | 0 | 1558ms |
-| test_runner | 26 | 26 | 0 | 572ms |
-| retrieve_summary | 25 | 25 | 0 | 8ms |
-| todowrite | 19 | 19 | 0 | 3ms |
+| read | 510 | 510 | 0 | 5ms |
+| bash | 418 | 418 | 0 | 4744ms |
+| edit | 121 | 121 | 0 | 2041ms |
+| grep | 120 | 120 | 0 | 63ms |
+| task | 88 | 88 | 0 | 111798ms |
+| glob | 60 | 60 | 0 | 54ms |
+| write | 49 | 49 | 0 | 1381ms |
+| test_runner | 30 | 30 | 0 | 740ms |
+| retrieve_summary | 28 | 28 | 0 | 8ms |
+| todowrite | 21 | 21 | 0 | 3ms |
 | lint | 14 | 14 | 0 | 2611ms |
+| diff | 6 | 6 | 0 | 12ms |
 | pre_check_batch | 5 | 5 | 0 | 2141ms |
-| diff | 5 | 5 | 0 | 13ms |
 | secretscan | 5 | 5 | 0 | 56ms |
 | invalid | 3 | 3 | 0 | 1ms |
 | todo_extract | 1 | 1 | 0 | 3ms |

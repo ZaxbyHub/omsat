@@ -1,5 +1,6 @@
 import { app, shell, BrowserWindow, ipcMain, systemPreferences } from 'electron'
 import { loadavg, freemem, totalmem } from 'os'
+import { TranscriptionRequest, TranscriptionResponse, BackendInfoResponse } from './shared/types'
 
 // CRITICAL: Ensure audio input is enabled in Chromium
 // These flags override any defaults that might disable audio
@@ -14,7 +15,6 @@ import { existsSync, mkdirSync, writeFile, writeFileSync, readFileSync, unlinkSy
 import { randomUUID } from 'crypto'
 import { IpcMainInvokeEvent } from 'electron'
 import { tmpdir } from 'os'
-import { v4 as uuidv4 } from 'uuid'
 
 // PID file path for cross-session orphan cleanup
 const PID_FILE = join(app.getPath('userData'), 'worker.pid')
@@ -106,10 +106,12 @@ interface StartupError {
   source: string
 }
 
-interface TranscribeResponse {
+interface TranscriptionResponse {
   text?: string
   confidence?: number
+  latency_ms?: number
   error?: string
+  code?: string
 }
 
 interface VocabularyResponse {
@@ -864,7 +866,7 @@ function killWorkerTree(): void {
  * @param {Uint8Array} audioBuffer - Audio data as Uint8Array (WAV format)
  * @returns {Promise<TranscribeResponse>} Transcription result with text, confidence, or error
  */
-async function handleTranscribe(event: IpcMainInvokeEvent, audioBuffer: Uint8Array): Promise<TranscribeResponse> {
+async function handleTranscribe(event: IpcMainInvokeEvent, audioBuffer: Uint8Array): Promise<TranscriptionResponse> {
   // Check for backpressure limit
   if (inFlightCount >= MAX_IN_FLIGHT) {
     console.log(`[Main] Queue overflow: inFlightCount (${inFlightCount}) >= MAX_IN_FLIGHT (${MAX_IN_FLIGHT})`);
@@ -915,7 +917,7 @@ async function handleTranscribe(event: IpcMainInvokeEvent, audioBuffer: Uint8Arr
   if (!existsSync(tempDir)) mkdirSync(tempDir, { recursive: true })
   
   // Generate safe temp filename using UUID to prevent path traversal
-  const tempFileName = `omsat_${uuidv4()}.wav`
+  const tempFileName = `omsat_${randomUUID()}.wav`
   const tempFile = join(tempDir, tempFileName)
   
   // Validate that the temp file path is within the expected temp directory to prevent path traversal
@@ -988,7 +990,7 @@ async function handleTranscribe(event: IpcMainInvokeEvent, audioBuffer: Uint8Arr
         const lines = str.split('\n').filter(line => line.trim())
         for (const line of lines) {
           try {
-            const result = JSON.parse(line)
+            const result = JSON.parse(line) as TranscriptionResponse
             // Validate response structure
             if (typeof result.text === 'string' || typeof result.error === 'string') {
               pythonWorker?.stdout?.off('data', onData)
