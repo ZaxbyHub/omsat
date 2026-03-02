@@ -1,0 +1,362 @@
+# Installation Guide
+
+This guide covers installing OMSAT-C for clinical use.
+
+## Quick Start
+
+### For End Users
+
+1. Download `OMSAT-C-1.0.15-setup.exe`
+2. Double-click to run
+3. Follow installation wizard
+4. Wait for completion (5-15 minutes)
+5. Launch OMSAT-C from desktop
+
+### For IT Administrators
+
+```powershell
+# Silent installation
+.\OMSAT-C-1.0.15-setup.exe /S
+
+# Verify installation
+Test-Path "$env:LOCALAPPDATA\Programs\OMSAT-C\OMSAT-C.exe"
+```
+
+See [Air-Gapped Deployment](AIR_GAPPED_DEPLOYMENT.md) for enterprise deployment.
+
+## System Requirements
+
+### Minimum Requirements
+
+| Component | Specification |
+|-----------|---------------|
+| Operating System | Windows 10 64-bit (1903+) |
+| Processor | Intel/AMD x64, 2+ cores |
+| Memory | 4 GB RAM |
+| Storage | 2 GB free space |
+| Display | 1280x720 resolution |
+| Audio | Working microphone |
+
+### Recommended Specifications
+
+| Component | Specification |
+|-----------|---------------|
+| Operating System | Windows 11 64-bit |
+| Processor | Intel 10th-gen i5 or better (4+ cores) |
+| Memory | 8 GB RAM |
+| Storage | 5 GB free space (SSD preferred) |
+| Display | 1920x1080 resolution |
+| Audio | Quality external microphone |
+
+### Not Supported
+
+- Windows 7/8/8.1
+- 32-bit Windows
+- macOS
+- Linux (see future roadmap)
+- ARM processors (Surface Pro X, etc.)
+
+## Download
+
+### Official Distribution
+
+Obtain the installer from your organization's software repository or authorized distributor.
+
+**File:** `OMSAT-C-1.0.15-setup.exe`  
+**Size:** ~1.5 GB  
+**SHA256:** See `INSTALLER_MANIFEST.md`
+
+### Verify Download
+
+Before installing, verify the file integrity:
+
+**PowerShell:**
+```powershell
+$expectedHash = "YOUR_SHA256_HASH_HERE"
+$actualHash = (Get-FileHash OMSAT-C-1.0.15-setup.exe -Algorithm SHA256).Hash
+
+if ($actualHash -eq $expectedHash) {
+    Write-Host "✓ File verified" -ForegroundColor Green
+} else {
+    Write-Host "✗ Hash mismatch!" -ForegroundColor Red
+}
+```
+
+**Command Prompt:**
+```cmd
+certutil -hashfile OMSAT-C-1.0.15-setup.exe SHA256
+```
+
+## Installation Methods
+
+### Method 1: Interactive Installation (Recommended for Individuals)
+
+1. **Launch Installer**
+   - Double-click `OMSAT-C-1.0.15-setup.exe`
+   - If Windows SmartScreen appears, click "More info" → "Run anyway"
+
+2. **License Agreement**
+   - Read the license agreement
+   - Check "I accept the agreement"
+   - Click "Next"
+
+3. **Select Destination**
+   - Default: `%LOCALAPPDATA%\Programs\OMSAT-C`
+   - Choose different location if needed
+   - Click "Next"
+
+4. **Ready to Install**
+   - Review the "Ready to Install" page
+   - **Note:** Installation takes 5-15 minutes
+   - Click "Install"
+
+5. **Wait for Installation**
+   - Progress bar shows extraction progress
+   - Do not close or cancel
+   - Large files are being extracted
+
+6. **Completion**
+   - Check "Launch OMSAT-C" (optional)
+   - Click "Finish"
+
+### Method 2: Silent Installation (Recommended for IT Departments)
+
+**Command:**
+```powershell
+OMSAT-C-1.0.15-setup.exe /S
+```
+
+**Options:**
+```powershell
+# Silent install with custom directory
+OMSAT-C-1.0.15-setup.exe /S /D=C:\Custom\Path
+
+# Silent install and create log
+OMSAT-C-1.0.15-setup.exe /S /LOG="C:\install.log"
+```
+
+**Verification:**
+```powershell
+# Check if installed
+if (Test-Path "$env:LOCALAPPDATA\Programs\OMSAT-C\OMSAT-C.exe") {
+    Write-Host "Installation successful"
+}
+```
+
+### Method 3: Network Deployment
+
+**Group Policy / SCCM:**
+
+```powershell
+# Detection method script
+$installPath = "$env:LOCALAPPDATA\Programs\OMSAT-C\OMSAT-C.exe"
+if (Test-Path $installPath) {
+    $version = (Get-Item $installPath).VersionInfo.FileVersion
+    if ($version -eq "1.0.15") {
+        exit 0  # Installed
+    }
+}
+exit 1  # Not installed
+```
+
+**Installation command:**
+```
+OMSAT-C-1.0.15-setup.exe /S
+```
+
+## Post-Installation
+
+### First Launch
+
+1. **Initial Startup** (5-10 minutes on first run)
+   - Application initializes Python runtime
+   - OpenVINO compiles the AI model
+   - Progress shown in status bar
+   - Wait for "READY" status
+
+2. **Audio Setup**
+   - Settings → Audio → Input Device
+   - Select your microphone
+   - Click "Test Microphone"
+   - Adjust input levels if needed
+
+3. **Vocabulary Setup** (Optional)
+   - Settings → Vocabulary
+   - Add specialty-specific terms
+   - Import custom vocabularies
+
+### Verifying Installation
+
+**Check all components:**
+
+```powershell
+# Check executable
+Test-Path "$env:LOCALAPPDATA\Programs\OMSAT-C\OMSAT-C.exe"
+
+# Check Python runtime
+Test-Path "$env:LOCALAPPDATA\Programs\OMSAT-C\resources\app\python-runtime\python.exe"
+
+# Check AI model
+Test-Path "$env:LOCALAPPDATA\Programs\OMSAT-C\resources\app\data\models\medasr-openvino\openvino_model.xml"
+
+# Check vocabulary
+Test-Path "$env:LOCALAPPDATA\Programs\OMSAT-C\resources\app\data\vocabulary\radlex-core.json"
+```
+
+**Run automated test:**
+```powershell
+# From project root (for IT validation)
+.\scripts\test_install.ps1 -InstallerPath ".\OMSAT-C-1.0.15-setup.exe" -SkipLaunchTest
+```
+
+## Uninstallation
+
+### Standard Uninstall
+
+**Via Settings:**
+1. Windows Settings → Apps → Installed apps
+2. Find "OMSAT-C"
+3. Click "..." → Uninstall
+4. Follow prompts
+
+**Via Control Panel:**
+1. Control Panel → Programs → Programs and Features
+2. Select "OMSAT-C"
+3. Click "Uninstall"
+4. Follow prompts
+
+### Silent Uninstall
+
+```powershell
+# Silent uninstall
+"$env:LOCALAPPDATA\Programs\OMSAT-C\Uninstall OMSAT-C.exe" /S
+```
+
+### Complete Removal (Including User Data)
+
+```powershell
+# Run uninstaller
+"$env:LOCALAPPDATA\Programs\OMSAT-C\Uninstall OMSAT-C.exe" /S
+
+# Wait for completion
+Start-Sleep -Seconds 10
+
+# Remove remaining user data (optional)
+Remove-Item "$env:APPDATA\OMSAT-C" -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item "$env:LOCALAPPDATA\OMSAT-C" -Recurse -Force -ErrorAction SilentlyContinue
+```
+
+### Preserve User Data
+
+User data is stored separately and optionally preserved:
+
+| Data Type | Location | Preserved by Default |
+|-----------|----------|---------------------|
+| Settings | `%APPDATA%\OMSAT-C\config.json` | ✅ Yes |
+| Vocabularies | `%APPDATA%\OMSAT-C\vocabularies\` | ✅ Yes |
+| Cache | `%APPDATA%\OMSAT-C\cache\` | ✅ Yes |
+| Transcripts | User-defined location | ✅ Yes |
+
+To preserve during uninstall: **Uncheck** "Also delete all user data and settings"
+
+## Troubleshooting Installation
+
+### "Windows protected your PC" (SmartScreen)
+
+**Cause:** Installer is not code-signed  
+**Solution:**
+1. Click "More info"
+2. Click "Run anyway"
+3. Verify SHA256 hash matches expected value
+
+### Installation Takes Too Long
+
+**Expected:** 5-15 minutes  
+**If stuck >20 minutes:**
+1. Check disk space (need 2 GB)
+2. Check Task Manager for activity
+3. Cancel and retry
+4. Restart computer and retry
+
+### "Installation Failed" Error
+
+**Check:**
+1. Sufficient disk space
+2. Administrator privileges
+3. Antivirus not blocking installer
+4. No conflicting installations
+
+**Logs:**
+```
+%TEMP%\omsat-install-log.txt
+%TEMP%\omsat-install-error.txt
+```
+
+### Post-Install: Application Won't Start
+
+**Checks:**
+```powershell
+# Check if files exist
+Get-ChildItem "$env:LOCALAPPDATA\Programs\OMSAT-C" -Recurse | 
+    Select-Object Name, Length | 
+    Format-Table -AutoSize
+
+# Check Event Viewer
+Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=(Get-Date).AddMinutes(-10)} |
+    Where-Object { $_.Message -like "*OMSAT*" -or $_.Message -like "*omsat*" }
+```
+
+## Advanced Topics
+
+### Custom Installation Directory
+
+**Interactive:** Select custom path during installation  
+**Silent:** Use `/D` parameter (must be last parameter)
+
+```powershell
+OMSAT-C-1.0.15-setup.exe /S /D=C:\OMSAT
+```
+
+### Registry Entries
+
+Installation creates registry entries at:
+```
+HKEY_CURRENT_USER\Software\OMSAT-C
+HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Uninstall\OMSAT-C
+```
+
+### Firewall Rules
+
+OMSAT-C does not require network access. No firewall rules needed.
+
+### Antivirus Exclusions
+
+If antivirus interferes:
+- Exclude: `%LOCALAPPDATA%\Programs\OMSAT-C\`
+- Exclude: `%APPDATA%\OMSAT-C\`
+
+## Getting Help
+
+### Documentation
+
+- Installation: This document
+- User Guide: `docs/USER_GUIDE.md`
+- Air-Gapped Deployment: `docs/AIR_GAPPED_DEPLOYMENT.md`
+- Upgrade Guide: `docs/UPGRADE_GUIDE.md`
+
+### Support Resources
+
+1. Check documentation
+2. Review troubleshooting section
+3. Check logs: `%APPDATA%\OMSAT-C\logs\`
+4. Contact IT support with logs
+
+## Version History
+
+See `CHANGELOG.md` for detailed version history.
+
+---
+
+**Version:** 1.0.15  
+**Last Updated:** 2026-03-01  
+**Document:** docs/INSTALLATION.md
