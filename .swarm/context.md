@@ -5,12 +5,15 @@ Identity: lowtier_architect
 ## Summary
 OMSAT-C is an Electron-based medical speech-to-text application using OpenVINO + Whisper for inference via a Python worker process. Fully air-gapped — bundles a portable Python runtime with all ML dependencies, zero internet required.
 
-**Current Focus: Phase 5 Performance Optimization (10th-gen i5 / 16 GB / no GPU/NPU)**
-- Phase 5.1 (caching & warmup): COMPLETE - QA gates passed, reviewer approved
-- Phase 5.2 (buffer pool & decoder): COMPLETE - QA gates passed, reviewer approved, tests passing
-- Phase 5.3 (OV profiling & tuning): COMPLETE - QA gates passed, lowtier_reviewer approved (LOW risk), all tests passing
-- Phase 5.4 (UI responsiveness): COMPLETE - QA gates passed, lowtier_reviewer approved (LOW risk), all tests passing
-- Phase 5.5-5.6 remaining, then Phase 6 deployment
+**Current Focus: Phase 6 Deployment & Distribution (Windows NSIS Installer)**
+- Phase 5: ✅ COMPLETE - All 6 tasks finished, version 1.0.15 released
+  - 5.1: Caching & warmup
+  - 5.2: Buffer pool & decoder  
+  - 5.3: OV profiling & tuning
+  - 5.4: UI responsiveness
+  - 5.5: Benchmark suite
+  - 5.6: Version bump to 1.0.15
+- Phase 6: IN PROGRESS - Windows installer, air-gapped deployment
 
 ## Status
 - Phase 4 tasks are committed; the plan now shows Phase 5 → Phase 6 as the next workstream, and the opencode todo list should reflect that updated status.
@@ -141,18 +144,20 @@ OMSAT-C is an Electron-based medical speech-to-text application using OpenVINO +
 
 | Tool | Calls | Success | Failed | Avg Duration |
 |------|-------|---------|--------|--------------|
-| read | 107 | 107 | 0 | 6ms |
-| bash | 104 | 104 | 0 | 939ms |
-| edit | 89 | 89 | 0 | 669ms |
-| grep | 24 | 24 | 0 | 1773ms |
-| task | 22 | 22 | 0 | 122061ms |
+| bash | 158 | 158 | 0 | 748ms |
+| read | 144 | 144 | 0 | 6ms |
+| edit | 109 | 109 | 0 | 665ms |
+| grep | 32 | 32 | 0 | 1346ms |
+| task | 28 | 28 | 0 | 128957ms |
+| glob | 11 | 11 | 0 | 24ms |
+| retrieve_summary | 11 | 11 | 0 | 4ms |
 | todowrite | 11 | 11 | 0 | 2ms |
-| glob | 9 | 9 | 0 | 25ms |
-| lint | 9 | 9 | 0 | 2909ms |
-| retrieve_summary | 9 | 9 | 0 | 4ms |
-| write | 5 | 5 | 0 | 1823ms |
-| test_runner | 4 | 4 | 0 | 675ms |
+| lint | 10 | 10 | 0 | 2888ms |
+| write | 9 | 9 | 0 | 1341ms |
+| test_runner | 8 | 8 | 0 | 844ms |
 | pre_check_batch | 4 | 4 | 0 | 1883ms |
 | save_plan | 1 | 1 | 0 | 8ms |
 | diff | 1 | 1 | 0 | 36ms |
 | invalid | 1 | 1 | 0 | 5ms |
+| mystatus | 1 | 1 | 0 | 1222ms |
+| phase_complete | 1 | 1 | 0 | 2ms |
