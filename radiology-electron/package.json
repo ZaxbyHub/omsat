@@ -12,6 +12,7 @@
     "verify-assets": "node scripts/verify-backend-assets.js",
     "prebuild": "npm run verify-assets",
     "build:win": "npm run verify-assets && npm run build && electron-builder --win",
+    "build:installer": "npm run verify-assets && npm run build && electron-builder --win",
     "build:mac": "npm run verify-assets && npm run build && electron-builder --mac",
     "build:linux": "npm run verify-assets && npm run build && electron-builder --linux",
     "bundle-python": "node scripts/bundle-python.js"

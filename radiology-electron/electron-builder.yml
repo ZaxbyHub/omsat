@@ -67,7 +67,7 @@
         ]
       }
     ],
-    "artifactName": "${productName}-Windows-${version}-Setup.${ext}"
+    "artifactName": "${productName}-${version}-setup.${ext}"
   },
   "linux": {
     "target": [
