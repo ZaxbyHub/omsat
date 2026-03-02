@@ -9,7 +9,8 @@ OMSAT-C is an Electron-based medical speech-to-text application using OpenVINO +
 - Phase 5.1 (caching & warmup): COMPLETE - QA gates passed, reviewer approved
 - Phase 5.2 (buffer pool & decoder): COMPLETE - QA gates passed, reviewer approved, tests passing
 - Phase 5.3 (OV profiling & tuning): COMPLETE - QA gates passed, lowtier_reviewer approved (LOW risk), all tests passing
-- Phase 5.4-5.6 remaining, then Phase 6 deployment
+- Phase 5.4 (UI responsiveness): COMPLETE - QA gates passed, lowtier_reviewer approved (LOW risk), all tests passing
+- Phase 5.5-5.6 remaining, then Phase 6 deployment
 
 ## Status
 - Phase 4 tasks are committed; the plan now shows Phase 5 → Phase 6 as the next workstream, and the opencode todo list should reflect that updated status.
@@ -140,18 +141,18 @@ OMSAT-C is an Electron-based medical speech-to-text application using OpenVINO +
 
 | Tool | Calls | Success | Failed | Avg Duration |
 |------|-------|---------|--------|--------------|
-| read | 84 | 84 | 0 | 6ms |
-| edit | 62 | 62 | 0 | 709ms |
-| bash | 53 | 53 | 0 | 283ms |
-| task | 16 | 16 | 0 | 59617ms |
-| grep | 14 | 14 | 0 | 2992ms |
-| todowrite | 8 | 8 | 0 | 2ms |
-| lint | 6 | 6 | 0 | 2970ms |
-| retrieve_summary | 5 | 5 | 0 | 4ms |
-| glob | 3 | 3 | 0 | 29ms |
-| pre_check_batch | 3 | 3 | 0 | 1542ms |
-| test_runner | 2 | 2 | 0 | 650ms |
+| read | 107 | 107 | 0 | 6ms |
+| bash | 104 | 104 | 0 | 939ms |
+| edit | 89 | 89 | 0 | 669ms |
+| grep | 24 | 24 | 0 | 1773ms |
+| task | 22 | 22 | 0 | 122061ms |
+| todowrite | 11 | 11 | 0 | 2ms |
+| glob | 9 | 9 | 0 | 25ms |
+| lint | 9 | 9 | 0 | 2909ms |
+| retrieve_summary | 9 | 9 | 0 | 4ms |
+| write | 5 | 5 | 0 | 1823ms |
+| test_runner | 4 | 4 | 0 | 675ms |
+| pre_check_batch | 4 | 4 | 0 | 1883ms |
 | save_plan | 1 | 1 | 0 | 8ms |
 | diff | 1 | 1 | 0 | 36ms |
 | invalid | 1 | 1 | 0 | 5ms |
-| write | 1 | 1 | 0 | 3145ms |
