@@ -775,9 +775,22 @@ async function probePythonExecutable(
 		const timeout = setTimeout(() => {
 			if (!resolved) {
 				resolved = true;
+				const pid = child.pid;
 				try {
 					child.kill();
 				} catch {}
+				// On Windows, child.kill() only signals the direct PID; use taskkill
+				// to ensure the entire probe process tree is cleaned up if it spawned children
+				if (process.platform === "win32" && pid) {
+					try {
+						execSync(`taskkill /F /T /PID ${pid}`, {
+							windowsHide: true,
+							stdio: "ignore",
+						});
+					} catch {
+						/* already dead — ignore */
+					}
+				}
 				resolve({
 					valid: false,
 					reason: `Timeout after ${PROBE_TIMEOUT_MS}ms - process hung or unresponsive`,
