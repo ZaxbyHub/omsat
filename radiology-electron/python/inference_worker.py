@@ -3033,6 +3033,21 @@ def main() -> None:
 
     # Pre-flight dependency check
     dep_failures = _check_dependencies()
+    # Graceful backend fallback: if sherpa_onnx is the ONLY missing package,
+    # auto-switch to openvino instead of crashing the worker.
+    # This lets the app run on systems where sherpa-onnx is not yet installed
+    # while the model bundle is being deployed.
+    if dep_failures and INFERENCE_BACKEND == 'sherpa':
+        global INFERENCE_BACKEND
+        failed_names = {n for n, _ in dep_failures}
+        if failed_names == {'sherpa_onnx'}:
+            logger.warning(
+                "sherpa_onnx not installed — automatically falling back to openvino "
+                "backend. Install sherpa-onnx>=1.12.21 into the python-runtime to "
+                "activate the sherpa backend."
+            )
+            INFERENCE_BACKEND = 'openvino'
+            dep_failures = _check_dependencies()  # re-check with openvino deps
     if dep_failures:
         error_msg = "Missing required dependencies:\n"
         for name, err in dep_failures:
@@ -3048,16 +3063,32 @@ def main() -> None:
         sys.exit(1)
     logger.info("All required dependencies verified")
     # Load model first
+    _model_load_error: Optional[str] = None
     try:
         load_model()
     except Exception as e:
         logger.error(f"Model loading failed: {e}")
+        _model_load_error = str(e)
     # Initial warmup
     try:
         warmup()
     except Exception as e:
         logger.error(f"Startup warmup failed: {e}")
-    logger.info("Worker ready - waiting for input...")
+    # Log ready state — only emit "Worker ready" (which Electron listens for on
+    # stderr) when the model is actually loaded.  A false positive here causes
+    # the UI to show a "ready" state while every transcription request fails.
+    _model_is_loaded = (_recognizer is not None) if INFERENCE_BACKEND == 'sherpa' else (_model is not None)
+    if _model_is_loaded:
+        logger.info("Worker ready - waiting for input...")
+    else:
+        # Emit a structured error on stdout so Electron can surface it quickly
+        # without waiting for the full startup timeout (35 min on first run).
+        print(json.dumps({
+            "type": "STARTUP_ERROR",
+            "error": _model_load_error or "Model failed to load at startup",
+            "code": "MODEL_LOAD_FAILED",
+        }), flush=True)
+        logger.warning("Worker running but model not loaded — transcription will fail until model is available")
     logger.info("=" * 60)
     # Main message loop
     for line in sys.stdin:
@@ -3066,15 +3097,17 @@ def main() -> None:
             continue
         try:
             request = json.loads(line)
-            # Validate request schema
-            try:
-                validate_transcription_request(request)
-            except ValueError as e:
-                logger.warning(f"Request validation failed: {e}")
-                response = {"error": f"Invalid request format: {e}", "code": "INVALID_REQUEST_FORMAT"}
-                print(json.dumps(response), flush=True)
-                continue
             action = request.get("action", "transcribe")
+            # Only validate schema for transcribe requests (ping/status/reload_vocab
+            # don't carry audio_path and would be falsely rejected)
+            if action == "transcribe":
+                try:
+                    validate_transcription_request(request)
+                except ValueError as e:
+                    logger.warning(f"Request validation failed: {e}")
+                    response = {"error": f"Invalid request format: {e}", "code": "INVALID_REQUEST_FORMAT"}
+                    print(json.dumps(response), flush=True)
+                    continue
             # Dispatch to appropriate handler
             if action == "transcribe":
                 response = handle_transcribe_request(request)

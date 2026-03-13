@@ -74,7 +74,7 @@ function validateIpcNamespace(channel: string): boolean {
 // (Windows git autocrlf produces CRLF on checkout; we normalize before hashing)
 const _PYTHON_WORKER_HASH = "SHA256_HASH_PLACEHOLDER";
 const EXPECTED_PYTHON_WORKER_HASH =
-	"742089d4695cd20d62cccb68825db6fb666dc595691c801603fd37dafa802049";
+	"1b0d679d0ee8ec1430971eb427eb5f0103ada91fc310148a00309484646aba75";
 
 // Helper function to verify Python worker script integrity
 async function verifyWorkerScriptIntegrity(
@@ -1017,6 +1017,7 @@ async function spawnPythonWorker(): Promise<void> {
 		env: {
 			...process.env,
 			PYTHONUNBUFFERED: "1", // belt-and-suspenders with -u flag
+			PYTHONUTF8: "1", // Force UTF-8 file I/O on Windows (fixes charmap error reading tokenizer.json)
 			OMP_NUM_THREADS: "2", // OpenMP thread pool (numpy, scipy)
 			MKL_NUM_THREADS: "2", // Intel MKL thread pool
 			TBB_NUM_THREADS: "2", // Intel TBB — controls OpenVINO JIT worker count
@@ -1112,7 +1113,7 @@ async function spawnPythonWorker(): Promise<void> {
 				}
 			}
 
-			// Try to parse JSON for ready signal (only before backend is ready)
+			// Try to parse JSON for ready/error signals (only before backend is ready)
 			if (!backendReady) {
 				try {
 					const json = JSON.parse(line);
@@ -1129,6 +1130,18 @@ async function spawnPythonWorker(): Promise<void> {
 						mainWindow?.webContents.send("backend-status", {
 							status: "ready",
 							message: "Ready",
+						});
+					} else if (json.type === "STARTUP_ERROR") {
+						// Model failed to load — surface the error immediately instead of
+						// waiting up to 35 minutes for the first-run startup timeout.
+						console.error("[Main] Worker startup error:", json.error);
+						if (workerStartupTimeout) {
+							clearTimeout(workerStartupTimeout);
+							workerStartupTimeout = null;
+						}
+						mainWindow?.webContents.send("backend-status", {
+							status: "error",
+							message: `AI engine failed to start: ${json.error}`,
 						});
 					}
 				} catch {
