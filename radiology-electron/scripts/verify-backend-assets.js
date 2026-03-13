@@ -39,10 +39,12 @@ const colors = {
 const MIN_FILE_SIZES = {
   model_bin: 100 * 1024,      // 100 KB minimum for model binaries
   model_xml: 1024,             // 1 KB minimum for model XML files
+  model_onnx: 1024 * 1024,    // 1 MB minimum for ONNX model files (INT8 CTC models are 20-150 MB)
   json: 10,                    // 10 bytes minimum for JSON files
   python: 100,                 // 100 bytes minimum for Python scripts
   python_exe: 100 * 1024,       // 100 KB minimum for Python venv launcher executable
   text: 5,                     // 5 bytes minimum for text files
+  tokens_file: 100,            // 100 bytes minimum for sherpa-onnx tokens.txt
   requirements: 50             // 50 bytes minimum for requirements.txt
 };
 
@@ -70,8 +72,16 @@ const ASSET_CATEGORIES = {
     ],
     critical: false
   },
+  models_sherpa_critical: {
+    name: 'sherpa-onnx MedASR Model (primary backend)',
+    files: [
+      { path: 'data/models/medasr-onnx/model.int8.onnx', type: 'model_onnx' },
+      { path: 'data/models/medasr-onnx/tokens.txt', type: 'tokens_file' }
+    ],
+    critical: true
+  },
   models_critical: {
-    name: 'OpenVINO Model Artifacts',
+    name: 'OpenVINO Model Artifacts (fallback backend)',
     patterns: [
       { path: 'data/models/medasr-openvino/openvino_model.bin', type: 'model_bin' },
       { path: 'data/models/medasr-openvino/openvino_model.xml', type: 'model_xml' },
@@ -330,7 +340,11 @@ function verifyFile(fileSpec, category) {
       typeCheck = validateTextFile(filePath);
       break;
     case 'model_bin':
-      // For binary files, size check is sufficient
+    case 'model_onnx':
+      // For binary model files, size check is sufficient
+      break;
+    case 'tokens_file':
+      typeCheck = validateTextFile(filePath);
       break;
     default:
       // Unknown type, just check size

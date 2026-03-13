@@ -293,19 +293,21 @@ try {
   }
   
   // Validate the venv by importing core modules
+  // sherpa_onnx is the primary backend; openvino/torch/transformers are the fallback.
+  // Both sets must be importable in the bundled runtime for fully offline operation.
   logHeader('Validating Python environment');
-  const validationCommand = `"${venvPython}" -c "import openvino; import numpy; import scipy; import soundfile; import torch; import transformers; print('ALL_IMPORTS_OK')"`
-  
+  const validationCommand = `"${venvPython}" -c "import sherpa_onnx; import openvino; import numpy; import scipy; import soundfile; import torch; import transformers; print('ALL_IMPORTS_OK')"`
+
   try {
-    const validationOutput = execSync(validationCommand, { 
+    const validationOutput = execSync(validationCommand, {
       encoding: 'utf8',
       timeout: 30000 // 30 second timeout for validation
     });
-    
+
     if (!validationOutput.includes('ALL_IMPORTS_OK')) {
       throw new Error(`Validation failed - expected 'ALL_IMPORTS_OK' in output`);
     }
-    
+
     logSuccess('All imports successful');
   } catch (err) {
     throw new Error(`Validation failed: ${err.message}`);
