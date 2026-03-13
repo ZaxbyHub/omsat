@@ -7,8 +7,9 @@ export interface TranscriptionRequest {
 
 export interface TranscriptionResponse {
   text?: string
-  confidence?: number
+  confidence?: number | null
   latency_ms?: number
+  backend?: string
   error?: string
   code?: string
 }
@@ -27,7 +28,8 @@ export function isValidTranscriptionResponse(obj: unknown): obj is Transcription
   const hasText = typeof response.text === 'string'
   const hasError = typeof response.error === 'string'
   const hasCode = response.code === undefined || typeof response.code === 'string'
-  const hasConfidence = response.confidence === undefined || typeof response.confidence === 'number'
+  const hasConfidence = response.confidence === undefined || response.confidence === null || typeof response.confidence === 'number'
   const hasLatency = response.latency_ms === undefined || typeof response.latency_ms === 'number'
-  return (hasError || hasText) && hasCode && hasConfidence && hasLatency
+  const hasBackend = response.backend === undefined || typeof response.backend === 'string'
+  return (hasError || hasText) && hasCode && hasConfidence && hasLatency && hasBackend
 }

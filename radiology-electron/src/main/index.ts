@@ -74,7 +74,7 @@ function validateIpcNamespace(channel: string): boolean {
 // (Windows git autocrlf produces CRLF on checkout; we normalize before hashing)
 const _PYTHON_WORKER_HASH = "SHA256_HASH_PLACEHOLDER";
 const EXPECTED_PYTHON_WORKER_HASH =
-	"9b48861e17fbaeb7cf6304b931c045c72727fa228ad1a7e161e82e9c5a89d6a9";
+	"1b0d679d0ee8ec1430971eb427eb5f0103ada91fc310148a00309484646aba75";
 
 // Helper function to verify Python worker script integrity
 async function verifyWorkerScriptIntegrity(
@@ -262,8 +262,9 @@ function loadVocabularyCache(): void {
 const _TranscriptionResponseSchema = z
 	.object({
 		text: z.string().optional(),
-		confidence: z.number().optional(),
+		confidence: z.number().nullable().optional(),
 		latency_ms: z.number().optional(),
+		backend: z.string().optional(),
 		error: z.string().optional(),
 		code: z.string().optional(),
 	})
@@ -404,19 +405,23 @@ function isFirstRun(): boolean {
 	// Check 3: Flag must be newer than model files (detects stale state)
 	// This aligns with Python-side logic that re-runs warmup when models update
 	try {
+		const activeBackend = process.env.INFERENCE_BACKEND ?? "openvino";
+		const modelDirName = activeBackend === "sherpa" ? "medasr-onnx" : "medasr-openvino";
 		const modelDir = is.dev
-			? join(process.cwd(), "data", "models", "medasr-openvino")
-			: join(process.resourcesPath, "data", "models", "medasr-openvino");
+			? join(process.cwd(), "data", "models", modelDirName)
+			: join(process.resourcesPath, "data", "models", modelDirName);
+		const backendModelFiles = activeBackend === "sherpa"
+			? ["model.int8.onnx", "tokens.txt"]
+			: ["openvino_model.xml", "openvino_model.bin"];
 
 		if (existsSync(modelDir)) {
 			const flagStat = statSync(flagFile);
 			const flagMtime = flagStat.mtimeMs;
 
 			// Find the newest model file
-			const modelFiles = ["openvino_model.xml", "openvino_model.bin"];
 			let newestModelMtime = 0;
 
-			for (const modelFile of modelFiles) {
+			for (const modelFile of backendModelFiles) {
 				const modelPath = join(modelDir, modelFile);
 				if (existsSync(modelPath)) {
 					const modelStat = statSync(modelPath);
@@ -775,9 +780,22 @@ async function probePythonExecutable(
 		const timeout = setTimeout(() => {
 			if (!resolved) {
 				resolved = true;
+				const pid = child.pid;
 				try {
 					child.kill();
 				} catch {}
+				// On Windows, child.kill() only signals the direct PID; use taskkill
+				// to ensure the entire probe process tree is cleaned up if it spawned children
+				if (process.platform === "win32" && pid) {
+					try {
+						execSync(`taskkill /F /T /PID ${pid}`, {
+							windowsHide: true,
+							stdio: "ignore",
+						});
+					} catch {
+						/* already dead — ignore */
+					}
+				}
 				resolve({
 					valid: false,
 					reason: `Timeout after ${PROBE_TIMEOUT_MS}ms - process hung or unresponsive`,
@@ -927,6 +945,10 @@ async function spawnPythonWorker(): Promise<void> {
 
 	shouldRestartWorker = true;
 	backendReady = false;
+	mainWindow?.webContents.send("backend-status", {
+		status: "loading",
+		message: "Locating Python runtime...",
+	});
 	const scriptPath = getPythonScriptPath();
 	const pythonExeResult = await getPythonExecutable();
 
@@ -995,6 +1017,7 @@ async function spawnPythonWorker(): Promise<void> {
 		env: {
 			...process.env,
 			PYTHONUNBUFFERED: "1", // belt-and-suspenders with -u flag
+			PYTHONUTF8: "1", // Force UTF-8 file I/O on Windows (fixes charmap error reading tokenizer.json)
 			OMP_NUM_THREADS: "2", // OpenMP thread pool (numpy, scipy)
 			MKL_NUM_THREADS: "2", // Intel MKL thread pool
 			TBB_NUM_THREADS: "2", // Intel TBB — controls OpenVINO JIT worker count
@@ -1002,6 +1025,13 @@ async function spawnPythonWorker(): Promise<void> {
 			INTRA_OP_NUM_THREADS: "2", // ONNX Runtime intra-op threads
 			INTER_OP_NUM_THREADS: "1", // ONNX Runtime inter-op threads
 			ELECTRON_USER_DATA_PATH: app.getPath("userData"),
+			// Backend selection: "sherpa" (default) or "openvino"
+			// Set INFERENCE_BACKEND=openvino in the environment to revert to
+			// the OpenVINO LASR-CTC backend. Both backends remain installed;
+			// only the active one loads its model at startup.
+			INFERENCE_BACKEND: process.env.INFERENCE_BACKEND ?? "sherpa",
+			// sherpa-onnx thread count (default 2 — conservative for 4C/8T mobile i5)
+			SHERPA_NUM_THREADS: process.env.SHERPA_NUM_THREADS ?? "2",
 		},
 	});
 
@@ -1083,7 +1113,7 @@ async function spawnPythonWorker(): Promise<void> {
 				}
 			}
 
-			// Try to parse JSON for ready signal (only before backend is ready)
+			// Try to parse JSON for ready/error signals (only before backend is ready)
 			if (!backendReady) {
 				try {
 					const json = JSON.parse(line);
@@ -1100,6 +1130,18 @@ async function spawnPythonWorker(): Promise<void> {
 						mainWindow?.webContents.send("backend-status", {
 							status: "ready",
 							message: "Ready",
+						});
+					} else if (json.type === "STARTUP_ERROR") {
+						// Model failed to load — surface the error immediately instead of
+						// waiting up to 35 minutes for the first-run startup timeout.
+						console.error("[Main] Worker startup error:", json.error);
+						if (workerStartupTimeout) {
+							clearTimeout(workerStartupTimeout);
+							workerStartupTimeout = null;
+						}
+						mainWindow?.webContents.send("backend-status", {
+							status: "error",
+							message: `AI engine failed to start: ${json.error}`,
 						});
 					}
 				} catch {
@@ -2157,9 +2199,12 @@ app.whenReady().then(async () => {
 // Quit when all windows are closed, except on macOS. There, it's common
 // for applications and their menu bar to stay active until the user quits
 // explicitly with Cmd + Q.
-app.on("window-all-closed", () => {
+app.on("before-quit", () => {
 	stopWorkerHealthCheck();
-	stopPythonWorker();
+	killWorkerTree();
+});
+
+app.on("window-all-closed", () => {
 	if (process.platform !== "darwin") {
 		app.quit();
 	}

@@ -30,6 +30,12 @@ os.environ.setdefault('INTER_OP_NUM_THREADS', '1')
 os.environ.setdefault('KMP_DUPLICATE_LIB_OK', 'TRUE')
 os.environ.setdefault('TRANSFORMERS_OFFLINE', '1')
 os.environ.setdefault('HF_HUB_OFFLINE', '1')
+# ── Backend selection ─────────────────────────────────────────────────────────
+# "sherpa"   (default) uses the sherpa-onnx MedASR INT8 CTC path (backend B).
+# "openvino"            uses the OpenVINO LASR-CTC path (backend A).
+# Set INFERENCE_BACKEND=openvino in the environment to revert to backend A.
+# Passed from Electron main process via the worker spawn env.
+INFERENCE_BACKEND = os.getenv('INFERENCE_BACKEND', 'sherpa').lower()
 # ── Heavy ML imports (after thread pool caps are applied) ─────────────────────
 import numpy as np
 _sys.stderr.write("DIAG: numpy imported\n"); _sys.stderr.flush()
@@ -1297,11 +1303,14 @@ OV_CONFIG_BASELINE = {
 # Constants
 MODEL_ID = "medasr-openvino"
 MODEL_DIR = Path(__file__).parent.parent / "data" / "models" / "medasr-openvino"
+SHERPA_MODEL_DIR = Path(__file__).parent.parent / "data" / "models" / "medasr-onnx"
 ABBREV_PATH = Path(__file__).parent.parent / "data" / "abbreviations.json"
-# LASR-CTC model globals
+# LASR-CTC model globals (OpenVINO backend)
 _tokenizer = None
 _mel_filter_bank = None
 _stft_window = None
+# sherpa-onnx recognizer global (sherpa backend)
+_recognizer = None
 _model_needs_attention_mask = False
 # Security limits for user vocabulary
 MAX_TERM_LENGTH = 80
@@ -1379,14 +1388,17 @@ class RequestTracer:
     _max_requests_to_store = 1000
 
     @classmethod
-    def start_request(cls, request_id: str, action: str = "transcribe") -> str:
+    def start_request(cls, request_id: Optional[str] = None, action: str = "transcribe") -> str:
         """Start tracing a request.
         Args:
-            request_id: Unique request identifier
+            request_id: Unique request identifier (auto-generated if not provided)
             action: Type of action (e.g., "transcribe", "ping", "status")
         Returns:
             Request ID for tracking
         """
+        if request_id is None:
+            import uuid
+            request_id = str(uuid.uuid4())
         start_time = time.time()
         cls._request_count += 1
         request_info = {
@@ -1803,7 +1815,7 @@ def validate_model_files(model_dir: Path) -> None:
     logger.info(f"Tokenizer file found: {tokenizer_path}")
     # Verify tokenizer.json is valid JSON
     try:
-        with open(tokenizer_path, 'r') as f:
+        with open(tokenizer_path, 'r', encoding='utf-8') as f:
             json.load(f)
         logger.info(f"Tokenizer file validated: {tokenizer_path}")
     except (json.JSONDecodeError, OSError) as e:
@@ -1830,6 +1842,32 @@ def _validate_model_size(model_dir: Path) -> None:
             f"openvino_model.xml ({xml_size} bytes), openvino_model.bin ({bin_size} bytes). "
             f"Re-download the model bundle."
         )
+
+
+def validate_sherpa_model_files(model_dir: Path) -> None:
+    """Validate required sherpa-onnx model files exist and are non-empty.
+    Args:
+        model_dir: Path to the medasr-onnx model directory.
+    Raises:
+        RuntimeError: If model.int8.onnx or tokens.txt are missing or empty.
+    """
+    logger.info("Validating sherpa-onnx model files...")
+    onnx_path = model_dir / "model.int8.onnx"
+    if not onnx_path.is_file() or onnx_path.stat().st_size == 0:
+        raise RuntimeError(
+            f"sherpa-onnx model file not found or empty at {onnx_path}. "
+            f"Download the MedASR ONNX bundle and extract model.int8.onnx "
+            f"into {model_dir}."
+        )
+    logger.info(f"sherpa-onnx model file validated: {onnx_path} ({onnx_path.stat().st_size} bytes)")
+    tokens_path = model_dir / "tokens.txt"
+    if not tokens_path.is_file() or tokens_path.stat().st_size == 0:
+        raise RuntimeError(
+            f"sherpa-onnx tokens file not found or empty at {tokens_path}. "
+            f"Download the MedASR ONNX bundle and extract tokens.txt "
+            f"into {model_dir}."
+        )
+    logger.info(f"sherpa-onnx tokens file validated: {tokens_path} ({tokens_path.stat().st_size} bytes)")
 
 
 def _write_warmup_flag() -> None:
@@ -1913,6 +1951,47 @@ def compile_model(model_dir: Path, ov_config: dict, start_time: float) -> None:
     # Write warmup flag now so it survives even if the process is killed
     # immediately after emitting READY.  warmup() will see the flag and skip
     # re-running inference on the next call.
+    _write_warmup_flag()
+    ready_msg = {"type": "READY", "timestamp": time.time()}
+    print(json.dumps(ready_msg), flush=True)
+
+
+def _load_sherpa_model() -> None:
+    """Load the sherpa-onnx MedASR CTC INT8 model.
+    Initialises _recognizer and emits {"type": "READY"} on success.
+    Raises:
+        RuntimeError: If model files are missing or sherpa-onnx fails to load.
+    """
+    global _recognizer
+    if _recognizer is not None:
+        return
+    logger.info("=" * 60)
+    logger.info("PROGRESS: 0|Loading sherpa-onnx MedASR model...")
+    logger.info("PROGRESS: 10|Initializing sherpa-onnx engine...")
+    logger.info(f"Loading sherpa-onnx MedASR model from: {SHERPA_MODEL_DIR}")
+    start = time.time()
+    validate_sherpa_model_files(SHERPA_MODEL_DIR)
+    logger.info("PROGRESS: 30|Model files validated — importing sherpa_onnx...")
+    try:
+        import sherpa_onnx  # type: ignore[import]
+    except ImportError as e:
+        raise RuntimeError(
+            f"sherpa-onnx package not installed: {e}. "
+            f"Run: pip install sherpa-onnx>=1.12.21"
+        ) from e
+    num_threads = int(os.getenv('SHERPA_NUM_THREADS', '2'))
+    logger.info(f"PROGRESS: 50|Building recognizer (num_threads={num_threads})...")
+    _recognizer = sherpa_onnx.OfflineRecognizer.from_medasr_ctc(
+        model=str(SHERPA_MODEL_DIR / "model.int8.onnx"),
+        tokens=str(SHERPA_MODEL_DIR / "tokens.txt"),
+        num_threads=num_threads,
+        decoding_method="greedy_search",
+        provider="cpu",
+        debug=False,
+    )
+    elapsed = time.time() - start
+    logger.info(f"PROGRESS: 90|sherpa-onnx recognizer ready in {elapsed:.2f}s")
+    logger.info(f"System — backend: sherpa-onnx | num_threads: {num_threads}")
     _write_warmup_flag()
     ready_msg = {"type": "READY", "timestamp": time.time()}
     print(json.dumps(ready_msg), flush=True)
@@ -2015,10 +2094,12 @@ def manage_model_cache(hf_home: str) -> dict:
     """
     ov_cache_dir = os.path.join(hf_home, 'ov_cache')
     ov_config = {}
-    # Validate cache directory exists
+    # Create cache directory on first run so OpenVINO can cache compiled kernels
+    # immediately, reducing the number of live compilation processes and making
+    # interrupted first-run compilations resumable on the next launch.
     if not os.path.exists(ov_cache_dir):
-        logger.info(f"OpenVINO cache directory does not exist: {ov_cache_dir}")
-        return ov_config
+        logger.info(f"OpenVINO cache directory does not exist, creating: {ov_cache_dir}")
+        return _setup_cache_directory(hf_home, ov_config)
     # Check for corrupted files
     if _has_corrupted_cache(ov_cache_dir):
         logger.warning(f"OpenVINO cache is corrupted: {ov_cache_dir}")
@@ -2055,7 +2136,12 @@ def _has_corrupted_cache(ov_cache_dir: str) -> bool:
 
 
 def load_model() -> None:
-    """Load the OpenVINO-optimized LASR-CTC model into memory.
+    """Load the inference model for the active backend.
+    Dispatches to _load_sherpa_model() when INFERENCE_BACKEND="sherpa",
+    otherwise loads the OpenVINO-optimized LASR-CTC model.
+
+    Original OpenVINO docstring follows for backend A:
+    Load the OpenVINO-optimized LASR-CTC model into memory.
     This function initializes the medical transcription model using OpenVINO for
     optimized CPU inference. The model is loaded from a local directory to ensure
     offline operation and prevent runtime downloads.
@@ -2078,6 +2164,10 @@ def load_model() -> None:
         RuntimeError: If model loading fails or required files are missing.
     """
     global _model, _tokenizer
+    # Dispatch to sherpa backend if requested
+    if INFERENCE_BACKEND == 'sherpa':
+        _load_sherpa_model()
+        return
     if _model is not None and _tokenizer is not None:
         return
     # Cache validation at startup
@@ -2519,6 +2609,40 @@ def preprocess_audio(audio_path: Optional[str] = None, pcm_data: Optional[bytes]
     return audio
 
 
+def _run_sherpa_inference(audio: np.ndarray) -> Dict[str, Any]:
+    """Run inference using the sherpa-onnx MedASR backend.
+    Args:
+        audio: Preprocessed audio array (float32, mono, 16 kHz)
+    Returns:
+        Dict with text, confidence (always None), latency_ms
+    """
+    start_time = time.time()
+    try:
+        if audio is None or len(audio) == 0:
+            raise ValueError("Audio array is empty or None")
+        # Enforce float32
+        audio = audio.astype(np.float32)
+        # Enforce mono
+        if audio.ndim > 1:
+            audio = np.mean(audio, axis=1).astype(np.float32)
+        # Normalize amplitude to [-1, 1] — required by sherpa-onnx accept_waveform
+        max_val = np.abs(audio).max()
+        if max_val > 0.0:
+            audio = audio / max_val
+        stream = _recognizer.create_stream()
+        stream.accept_waveform(16000, audio)
+        _recognizer.decode_streams([stream])
+        text = stream.result.text
+        latency_ms = int((time.time() - start_time) * 1000)
+        MetricsCollector.record_inference(latency_ms, success=True)
+        return {"text": text, "confidence": None, "latency_ms": latency_ms}
+    except Exception as e:
+        MetricsCollector.record_inference(0, success=False)
+        ErrorTracker.record_error("INFERENCE", str(e), "INFERENCE_FAILED")
+        logger.error(f"sherpa inference failed: {e}")
+        return {"error": str(e), "code": "INFERENCE_FAILED"}
+
+
 def run_inference(audio: np.ndarray) -> Dict[str, Any]:
     """Run inference pipeline.
     Args:
@@ -2528,6 +2652,9 @@ def run_inference(audio: np.ndarray) -> Dict[str, Any]:
     Raises:
         RuntimeError: If model is not loaded or inference fails
     """
+    # Dispatch to sherpa backend
+    if INFERENCE_BACKEND == 'sherpa':
+        return _run_sherpa_inference(audio)
     start_time = time.time()
     success = False
     try:
@@ -2612,11 +2739,12 @@ def transcribe(audio_path: Optional[str] = None, pcm_data: Optional[bytes] = Non
     # Load model (lazy)
     try:
         load_model()
-        if _tokenizer is None or _model is None:
+        _model_ready = (_recognizer is not None) if INFERENCE_BACKEND == 'sherpa' else (_tokenizer is not None and _model is not None)
+        if not _model_ready:
             RequestTracer.end_request(request_id, 0, success=False,
-                                      error="Model or tokenizer not loaded")
+                                      error="Model not loaded")
             return create_error_response(
-                "Model or tokenizer not loaded",
+                "Model not loaded",
                 error_type="MODEL_LOAD",
                 code="MODEL_LOAD_FAILED"
             )
@@ -2682,7 +2810,7 @@ def transcribe(audio_path: Optional[str] = None, pcm_data: Optional[bytes] = Non
     request_latency_ms = int((time.time() - start) * 1000)
     RequestTracer.end_request(request_id, request_latency_ms, success=True)
 
-    return {"text": final_text, "confidence": confidence, "latency_ms": request_latency_ms}
+    return {"text": final_text, "confidence": confidence, "latency_ms": request_latency_ms, "backend": INFERENCE_BACKEND}
 def warmup() -> None:
     """Warm up the model with a dummy inference on a zero tensor.
     Skips warmup if already completed successfully in a previous run
@@ -2702,12 +2830,15 @@ def warmup() -> None:
             logger.info("Migrated warmup flag from old filename to new format")
         except Exception as e:
             logger.warning(f"Failed to migrate warmup flag: {e}")
-    # Check if warmup was already completed successfully in a previous run
     warmup_flag_path = os.path.join(app_data_dir, 'warmup-complete')
-    model_xml = next(MODEL_DIR.glob('*.xml'), None)
-    if os.path.exists(warmup_flag_path) and model_xml:
+    # Determine reference model file for staleness check based on active backend
+    if INFERENCE_BACKEND == 'sherpa':
+        _model_file_for_staleness = next(SHERPA_MODEL_DIR.glob('*.onnx'), None)
+    else:
+        _model_file_for_staleness = next(MODEL_DIR.glob('*.xml'), None)
+    if os.path.exists(warmup_flag_path) and _model_file_for_staleness:
         flag_mtime = os.path.getmtime(warmup_flag_path)
-        model_mtime = os.path.getmtime(str(model_xml))
+        model_mtime = os.path.getmtime(str(_model_file_for_staleness))
         if flag_mtime > model_mtime:
             logger.info("Warmup already completed in previous run, skipping (model unchanged)")
             logger.info("PROGRESS: 100|Ready")
@@ -2716,33 +2847,40 @@ def warmup() -> None:
             logger.info("Model files updated since last warmup — re-running warmup")
             try: os.unlink(warmup_flag_path)
             except: pass
-    # Skip warmup if model is not loaded
-    if _model is None:
-        logger.info("Skipping warmup: model not loaded")
-        return
-    
+    # Skip warmup if the active backend's model is not loaded
+    if INFERENCE_BACKEND == 'sherpa':
+        if _recognizer is None:
+            logger.info("Skipping warmup: sherpa recognizer not loaded")
+            return
+    else:
+        if _model is None:
+            logger.info("Skipping warmup: model not loaded")
+            return
+
     # Retry configuration
     max_retries = 3
     base_delay = 1.0  # seconds
-    
+
     logger.info("PROGRESS: 80|Warming up engine...")
     logger.debug("Warming up...")
     logger.info('PROGRESS: 90|Warming up inference engine...')
-    
+
     # Attempt warmup with retry logic
     warmup_success = False
     last_error = None
-    
+
     for attempt in range(1, max_retries + 1):
         start_time = time.time()
         try:
-            # Create a dummy zero tensor for warmup inference (shape matching expected input)
             dummy_audio = np.zeros(16000, dtype=np.float32)
-            # Perform dummy inference on zero tensor - mimicking the actual transcribe workflow
-            # but using direct model inference instead of file I/O
-            mel_features = extract_mel_features(dummy_audio)
-            # Run inference on the dummy features
-            result = _model(mel_features)
+            if INFERENCE_BACKEND == 'sherpa':
+                # sherpa warmup: run a silent dummy audio clip through the recognizer
+                result = _run_sherpa_inference(dummy_audio)
+                if 'error' in result:
+                    raise RuntimeError(result['error'])
+            else:
+                mel_features = extract_mel_features(dummy_audio)
+                result = _model(mel_features)
             warmup_ms = int((time.time() - start_time) * 1000)
             logger.info(f"WARMUP_MS={warmup_ms}")
             warmup_success = True
@@ -2756,7 +2894,7 @@ def warmup() -> None:
                 time.sleep(delay)
             else:
                 logger.warning(f"Warmup failed after {max_retries} attempts (non-fatal): {e}")
-    
+
     # Save flag only on success
     if warmup_success:
         try:
@@ -2770,7 +2908,7 @@ def warmup() -> None:
         logger.warning(f"Warmup failed (non-fatal): {last_error}")
         logger.info('PROGRESS: 95|Warmup failed - continuing without warmup')
         logger.info("PROGRESS: 100|Warmup failed - continuing")
-    
+
     # Only show success messages if warmup actually succeeded
     if warmup_success:
         logger.info('PROGRESS: 95|Warmup complete')
@@ -2786,10 +2924,13 @@ def _check_dependencies() -> List[Tuple[str, str]]:
         A list of (module_name, error_message) tuples for failed imports.
         An empty list means all dependencies are available.
     """
-    required = [
-        "numpy", "scipy", "soundfile", "torch",
-        "transformers", "optimum", "optimum.intel", "openvino"
-    ]
+    if INFERENCE_BACKEND == 'sherpa':
+        required = ["numpy", "soundfile", "sherpa_onnx"]
+    else:
+        required = [
+            "numpy", "scipy", "soundfile", "torch",
+            "transformers", "optimum", "optimum.intel", "openvino"
+        ]
     failures: List[Tuple[str, str]] = []
     for mod_name in required:
         try:
@@ -2849,9 +2990,14 @@ def handle_status_request() -> Dict:
     """
     uptime = int(time.time() - _worker_start_time) if _worker_start_time else 0
     vocab = load_user_vocab()
+    if INFERENCE_BACKEND == 'sherpa':
+        model_loaded = _recognizer is not None
+    else:
+        model_loaded = _model is not None
     return {
         "status": "ok",
-        "model_loaded": _model is not None,
+        "model_loaded": model_loaded,
+        "backend": INFERENCE_BACKEND,
         "uptime_seconds": uptime,
         "vocab_count": len(vocab)
     }
@@ -2887,6 +3033,21 @@ def main() -> None:
 
     # Pre-flight dependency check
     dep_failures = _check_dependencies()
+    # Graceful backend fallback: if sherpa_onnx is the ONLY missing package,
+    # auto-switch to openvino instead of crashing the worker.
+    # This lets the app run on systems where sherpa-onnx is not yet installed
+    # while the model bundle is being deployed.
+    if dep_failures and INFERENCE_BACKEND == 'sherpa':
+        global INFERENCE_BACKEND
+        failed_names = {n for n, _ in dep_failures}
+        if failed_names == {'sherpa_onnx'}:
+            logger.warning(
+                "sherpa_onnx not installed — automatically falling back to openvino "
+                "backend. Install sherpa-onnx>=1.12.21 into the python-runtime to "
+                "activate the sherpa backend."
+            )
+            INFERENCE_BACKEND = 'openvino'
+            dep_failures = _check_dependencies()  # re-check with openvino deps
     if dep_failures:
         error_msg = "Missing required dependencies:\n"
         for name, err in dep_failures:
@@ -2902,16 +3063,32 @@ def main() -> None:
         sys.exit(1)
     logger.info("All required dependencies verified")
     # Load model first
+    _model_load_error: Optional[str] = None
     try:
         load_model()
     except Exception as e:
         logger.error(f"Model loading failed: {e}")
+        _model_load_error = str(e)
     # Initial warmup
     try:
         warmup()
     except Exception as e:
         logger.error(f"Startup warmup failed: {e}")
-    logger.info("Worker ready - waiting for input...")
+    # Log ready state — only emit "Worker ready" (which Electron listens for on
+    # stderr) when the model is actually loaded.  A false positive here causes
+    # the UI to show a "ready" state while every transcription request fails.
+    _model_is_loaded = (_recognizer is not None) if INFERENCE_BACKEND == 'sherpa' else (_model is not None)
+    if _model_is_loaded:
+        logger.info("Worker ready - waiting for input...")
+    else:
+        # Emit a structured error on stdout so Electron can surface it quickly
+        # without waiting for the full startup timeout (35 min on first run).
+        print(json.dumps({
+            "type": "STARTUP_ERROR",
+            "error": _model_load_error or "Model failed to load at startup",
+            "code": "MODEL_LOAD_FAILED",
+        }), flush=True)
+        logger.warning("Worker running but model not loaded — transcription will fail until model is available")
     logger.info("=" * 60)
     # Main message loop
     for line in sys.stdin:
@@ -2920,15 +3097,17 @@ def main() -> None:
             continue
         try:
             request = json.loads(line)
-            # Validate request schema
-            try:
-                validate_transcription_request(request)
-            except ValueError as e:
-                logger.warning(f"Request validation failed: {e}")
-                response = {"error": f"Invalid request format: {e}", "code": "INVALID_REQUEST_FORMAT"}
-                print(json.dumps(response), flush=True)
-                continue
             action = request.get("action", "transcribe")
+            # Only validate schema for transcribe requests (ping/status/reload_vocab
+            # don't carry audio_path and would be falsely rejected)
+            if action == "transcribe":
+                try:
+                    validate_transcription_request(request)
+                except ValueError as e:
+                    logger.warning(f"Request validation failed: {e}")
+                    response = {"error": f"Invalid request format: {e}", "code": "INVALID_REQUEST_FORMAT"}
+                    print(json.dumps(response), flush=True)
+                    continue
             # Dispatch to appropriate handler
             if action == "transcribe":
                 response = handle_transcribe_request(request)
