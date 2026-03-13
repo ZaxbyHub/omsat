@@ -1,3 +1,10 @@
+# ── Early diagnostic output ───────────────────────────────────────────────────
+# Written before any import so a DLL-load hang in numpy/scipy is visible in
+# the Electron stderr handler even before logging is initialised.
+import sys as _sys
+_sys.stderr.write("DIAG: Python worker process started (pre-import)\n")
+_sys.stderr.flush()
+# ─────────────────────────────────────────────────────────────────────────────
 import os
 import sys
 import json
@@ -11,8 +18,6 @@ from pathlib import Path
 from typing import Dict, Any, List, Tuple, Optional, Callable
 from functools import wraps
 import platform
-import numpy as np
-import scipy.signal as _sps
 # ── Thread pool limits ────────────────────────────────────────────────────────
 # MUST be set before importing numpy, torch, openvino, or transformers.
 # Libraries read these at import time to size their thread pools.
@@ -25,6 +30,11 @@ os.environ.setdefault('INTER_OP_NUM_THREADS', '1')
 os.environ.setdefault('KMP_DUPLICATE_LIB_OK', 'TRUE')
 os.environ.setdefault('TRANSFORMERS_OFFLINE', '1')
 os.environ.setdefault('HF_HUB_OFFLINE', '1')
+# ── Heavy ML imports (after thread pool caps are applied) ─────────────────────
+import numpy as np
+_sys.stderr.write("DIAG: numpy imported\n"); _sys.stderr.flush()
+import scipy.signal as _sps
+_sys.stderr.write("DIAG: scipy imported\n"); _sys.stderr.flush()
 # ─────────────────────────────────────────────────────────────────────────────
 # ── Task 3.2: SHA256 Verification Utility ────────────────────────────────────
 def compute_file_sha256(file_path: Path, chunk_size: int = 8192) -> str:
@@ -632,20 +642,40 @@ def _validate_user_data_path(path: Optional[str]) -> Optional[str]:
         return None
 
 
+def _resolve_app_data_dir(electron_path: Optional[str] = None,
+                          appdata: Optional[str] = None,
+                          home: Optional[str] = None) -> str:
+    """Resolve the application data directory using the same priority chain
+    as the module-level code, but as a pure function for testability.
+
+    Priority:
+    1. Validated ELECTRON_USER_DATA_PATH (unified userData from Electron)
+    2. APPDATA\\radiology-electron (Windows fallback)
+    3. ~/.config/radiology-electron (POSIX fallback)
+
+    Args:
+        electron_path: Value of ELECTRON_USER_DATA_PATH env var (or override).
+        appdata: Value of APPDATA env var (or override).
+        home: Override for os.path.expanduser('~') expansion.
+
+    Returns:
+        Resolved absolute directory path string.
+    """
+    validated = _validate_user_data_path(electron_path)
+    if validated:
+        return validated
+    if appdata:
+        return os.path.join(appdata, 'radiology-electron')
+    base = home if home is not None else os.path.expanduser('~')
+    return os.path.join(base, '.config', 'radiology-electron')
+
+
 # Validate Electron-provided path before use
 electron_user_data = os.getenv('ELECTRON_USER_DATA_PATH')
-validated_path = _validate_user_data_path(electron_user_data)
-if validated_path:
-    app_data_dir = validated_path
-else:
-    if electron_user_data:
-        # Log that we're ignoring the unsafe path (but logger not yet initialized)
-        pass
-    appdata = os.getenv('APPDATA')
-    if appdata:
-        app_data_dir = os.path.join(appdata, 'radiology-electron')
-    else:
-        app_data_dir = os.path.join(os.path.expanduser('~'), '.config', 'radiology-electron')
+app_data_dir = _resolve_app_data_dir(
+    electron_path=electron_user_data,
+    appdata=os.getenv('APPDATA'),
+)
 # Set up HF_HOME to prevent permission errors when installed in C:\Program Files
 hf_home = os.path.join(app_data_dir, 'hf_cache')
 try:
@@ -678,6 +708,7 @@ logging.basicConfig(
     handlers=log_handlers
 )
 logger = logging.getLogger("inference_worker")
+logger.info("DIAG: logging infrastructure initialized, app_data_dir=%s", app_data_dir)
 
 # ── Phase 1: Legacy Startup State Migration ───────────────────────────────────
 def _get_legacy_app_data_dir() -> str:
@@ -1801,6 +1832,27 @@ def _validate_model_size(model_dir: Path) -> None:
         )
 
 
+def _write_warmup_flag() -> None:
+    """Write the warmup-complete flag to app_data_dir using an atomic rename.
+
+    Called from compile_model() immediately after successful warmup inference
+    so the flag is on disk before the READY signal is emitted.  warmup() checks
+    this flag and skips re-running inference when it is already present.
+    """
+    try:
+        warmup_flag_path = os.path.join(app_data_dir, 'warmup-complete')
+        os.makedirs(app_data_dir, mode=0o700, exist_ok=True)
+        temp_path = warmup_flag_path + '.tmp'
+        with open(temp_path, 'w', encoding='utf-8') as f:
+            f.write(f"completed at {time.strftime('%Y-%m-%d %H:%M:%S')}")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temp_path, warmup_flag_path)
+        logger.info("Warmup completion flag written to %s", warmup_flag_path)
+    except Exception as e:
+        logger.warning("Could not write warmup flag (non-fatal): %s", e)
+
+
 def compile_model(model_dir: Path, ov_config: dict, start_time: float) -> None:
     """Load and compile the OpenVINO model with CPU optimization.
     Args:
@@ -1858,8 +1910,12 @@ def compile_model(model_dir: Path, ov_config: dict, start_time: float) -> None:
     elapsed = time.time() - start_time
     logger.info(f"Model loaded successfully in {elapsed:.2f}s")
     logger.info("=" * 60)
+    # Write warmup flag now so it survives even if the process is killed
+    # immediately after emitting READY.  warmup() will see the flag and skip
+    # re-running inference on the next call.
+    _write_warmup_flag()
     ready_msg = {"type": "READY", "timestamp": time.time()}
-    print(json.dumps(ready_msg))
+    print(json.dumps(ready_msg), flush=True)
 
 
 def _load_tokenizer(model_dir: Path) -> None:

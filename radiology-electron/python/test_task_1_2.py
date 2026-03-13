@@ -147,56 +147,56 @@ class TestUserDataPathValidation(unittest.TestCase):
 
 
 class TestAppDataDirFallback(unittest.TestCase):
-    """Test cases for app_data_dir fallback logic."""
+    """Test cases for app_data_dir fallback logic.
 
-    @patch.dict(os.environ, {'ELECTRON_USER_DATA_PATH': r'C:\Valid\Electron\Path'}, clear=True)
-    @patch('inference_worker._validate_user_data_path')
-    def test_uses_electron_path_when_valid(self, mock_validate):
-        """Test that valid ELECTRON_USER_DATA_PATH is used."""
-        mock_validate.return_value = r'C:\Valid\Electron\Path'
-        
-        # Reload to trigger the module-level code
-        import importlib
-        import inference_worker
-        importlib.reload(inference_worker)
-        
-        self.assertEqual(inference_worker.app_data_dir, r'C:\Valid\Electron\Path')
+    Tests call _resolve_app_data_dir() directly so there are no module-level
+    reload side-effects (os.makedirs, logging.basicConfig, migration) and the
+    tests are platform-independent.
+    """
 
-    @patch.dict(os.environ, {'ELECTRON_USER_DATA_PATH': r'..\Invalid\Path', 'APPDATA': r'C:\Users\Test\AppData\Roaming'}, clear=True)
+    def test_uses_electron_path_when_valid(self):
+        """Test that a valid ELECTRON_USER_DATA_PATH is used."""
+        from inference_worker import _resolve_app_data_dir
+
+        valid_dir = tempfile.mkdtemp()
+        try:
+            result = _resolve_app_data_dir(electron_path=valid_dir)
+            self.assertEqual(result, valid_dir)
+        finally:
+            shutil.rmtree(valid_dir, ignore_errors=True)
+
     def test_fallback_to_appdata_when_electron_invalid(self):
-        """Test fallback to APPDATA when ELECTRON_USER_DATA_PATH is invalid."""
-        # Reload to trigger the module-level code
-        import importlib
-        import inference_worker
-        importlib.reload(inference_worker)
-        
-        expected = os.path.join(r'C:\Users\Test\AppData\Roaming', 'radiology-electron')
-        self.assertEqual(inference_worker.app_data_dir, expected)
+        """Test fallback to appdata when ELECTRON_USER_DATA_PATH is invalid."""
+        from inference_worker import _resolve_app_data_dir
 
-    @patch.dict(os.environ, {'APPDATA': r'C:\Users\Test\AppData\Roaming'}, clear=True)
+        fake_appdata = '/fake/appdata'
+        result = _resolve_app_data_dir(
+            electron_path='../relative/invalid',
+            appdata=fake_appdata,
+        )
+        expected = os.path.join(fake_appdata, 'radiology-electron')
+        self.assertEqual(result, expected)
+
     def test_fallback_to_appdata_when_electron_not_set(self):
-        """Test fallback to APPDATA when ELECTRON_USER_DATA_PATH is not set."""
-        # Reload to trigger the module-level code
-        import importlib
-        import inference_worker
-        importlib.reload(inference_worker)
-        
-        expected = os.path.join(r'C:\Users\Test\AppData\Roaming', 'radiology-electron')
-        self.assertEqual(inference_worker.app_data_dir, expected)
+        """Test fallback to appdata when ELECTRON_USER_DATA_PATH is not set."""
+        from inference_worker import _resolve_app_data_dir
 
-    @patch.dict(os.environ, {}, clear=True)
-    @patch('os.path.expanduser')
-    def test_fallback_to_home_config(self, mock_expanduser):
+        fake_appdata = '/fake/appdata'
+        result = _resolve_app_data_dir(electron_path=None, appdata=fake_appdata)
+        expected = os.path.join(fake_appdata, 'radiology-electron')
+        self.assertEqual(result, expected)
+
+    def test_fallback_to_home_config(self):
         """Test fallback to ~/.config when APPDATA is not set."""
-        mock_expanduser.return_value = '/home/testuser'
-        
-        # Reload to trigger the module-level code
-        import importlib
-        import inference_worker
-        importlib.reload(inference_worker)
-        
+        from inference_worker import _resolve_app_data_dir
+
+        result = _resolve_app_data_dir(
+            electron_path=None,
+            appdata=None,
+            home='/home/testuser',
+        )
         expected = os.path.join('/home/testuser', '.config', 'radiology-electron')
-        self.assertEqual(inference_worker.app_data_dir, expected)
+        self.assertEqual(result, expected)
 
 
 class TestSecurityBoundaries(unittest.TestCase):
@@ -205,15 +205,22 @@ class TestSecurityBoundaries(unittest.TestCase):
     def test_exactly_4096_chars_is_accepted(self):
         """Test that exactly 4096 character path is accepted."""
         from inference_worker import _validate_user_data_path
-        
-        # Create a path that is exactly 4096 characters
-        base = "C:\\" + "a" * 4090  # "C:\\" is 3 chars, so 4090 + 3 = 4093... adjust
-        # Actually let's calculate: we need total length of 4096
-        base = "C:\\" + "a" * (4096 - 3)  # 3 for "C:\\"
-        self.assertEqual(len(base), 4096)
-        
-        result = _validate_user_data_path(base)
-        self.assertIsNotNone(result)
+
+        temp_dir = tempfile.mkdtemp()
+        try:
+            # Build a platform-native absolute path whose total length is exactly
+            # 4096 chars.  temp_dir is guaranteed to exist so parent.exists() passes.
+            prefix = temp_dir + os.sep
+            pad = 4096 - len(prefix)
+            if pad <= 0:
+                self.skipTest("temp_dir path too long to construct a 4096-char test path")
+            path_4096 = prefix + "a" * pad
+            self.assertEqual(len(path_4096), 4096)
+
+            result = _validate_user_data_path(path_4096)
+            self.assertIsNotNone(result)
+        finally:
+            shutil.rmtree(temp_dir, ignore_errors=True)
 
     def test_4097_chars_is_rejected(self):
         """Test that 4097 character path is rejected."""
