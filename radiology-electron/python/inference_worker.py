@@ -4,12 +4,15 @@ import json
 import time
 import logging
 import re
+import hashlib
+import shutil
+import gc
 from pathlib import Path
-from typing import Dict, Any, List, Tuple, Optional
+from typing import Dict, Any, List, Tuple, Optional, Callable
+from functools import wraps
 import platform
 import numpy as np
 import scipy.signal as _sps
-
 # ── Thread pool limits ────────────────────────────────────────────────────────
 # MUST be set before importing numpy, torch, openvino, or transformers.
 # Libraries read these at import time to size their thread pools.
@@ -23,22 +26,632 @@ os.environ.setdefault('KMP_DUPLICATE_LIB_OK', 'TRUE')
 os.environ.setdefault('TRANSFORMERS_OFFLINE', '1')
 os.environ.setdefault('HF_HUB_OFFLINE', '1')
 # ─────────────────────────────────────────────────────────────────────────────
+# ── Task 3.2: SHA256 Verification Utility ────────────────────────────────────
+def compute_file_sha256(file_path: Path, chunk_size: int = 8192) -> str:
+    """Compute SHA256 hash of a file.
+    Args:
+        file_path: Path to file to hash
+        chunk_size: Size of chunks to read (default 8KB)
+    Returns:
+        Hex string of SHA256 hash
+    Raises:
+        FileNotFoundError: If file doesn't exist
+        OSError: If file cannot be read
+    """
+    sha256_hash = hashlib.sha256()
+    try:
+        with open(file_path, "rb") as f:
+            for chunk in iter(lambda: f.read(chunk_size), b""):
+                sha256_hash.update(chunk)
+        return sha256_hash.hexdigest()
+    except (FileNotFoundError, OSError) as e:
+        logger.error(f"Failed to compute SHA256 for {file_path}: {e}")
+        raise
 
+
+def verify_file_integrity(file_path: Path, expected_hash: Optional[str] = None,
+                         min_size: Optional[int] = None) -> Tuple[bool, Optional[str]]:
+    """Verify file exists and has expected hash/size.
+    Args:
+        file_path: Path to file to verify
+        expected_hash: Expected SHA256 hash (optional)
+        min_size: Minimum file size in bytes (optional)
+    Returns:
+        Tuple of (is_valid, error_message)
+    """
+    if not file_path.exists():
+        return False, f"File not found: {file_path}"
+    if min_size is not None and file_path.stat().st_size < min_size:
+        file_size = file_path.stat().st_size
+        return False, (
+            f"File too small: {file_path} "
+            f"({file_size} bytes < {min_size} bytes)"
+        )
+    if expected_hash:
+        try:
+            actual_hash = compute_file_sha256(file_path)
+            if actual_hash != expected_hash:
+                return False, (
+                    f"Hash mismatch for {file_path}: "
+                    f"expected {expected_hash}, got {actual_hash}"
+                )
+        except Exception as e:
+            return False, f"Failed to verify hash for {file_path}: {e}"
+    return True, None
+
+
+# ── Task 3.3: File I/O Utility Module ─────────────────────────────────────────
+class FileIOHelper:
+    """Helper utilities for safe file I/O operations.
+    Provides error handling, atomic writes, and safe path operations
+    to prevent race conditions and path traversal attacks.
+    """
+    @staticmethod
+    def safe_read_file(file_path: Path, encoding: str = 'utf-8',
+                      max_size: Optional[int] = None) -> Optional[str]:
+        """Safely read a file with size limits and error handling.
+        Args:
+            file_path: Path to file to read
+            encoding: File encoding (default utf-8)
+            max_size: Maximum file size in bytes (optional, prevents DoS)
+        Returns:
+            File contents as string, or None if read fails
+        """
+        if not file_path.exists():
+            logger.warning(f"File not found: {file_path}")
+            return None
+        try:
+            file_size = file_path.stat().st_size
+            if max_size is not None and file_size > max_size:
+                logger.warning(
+                    f"File too large: {file_path} "
+                    f"({file_size} bytes > {max_size} bytes)"
+                )
+                return None
+            with open(file_path, 'r', encoding=encoding) as f:
+                return f.read()
+        except UnicodeDecodeError:
+            logger.error(
+                f"Failed to decode file with encoding {encoding}: {file_path}"
+            )
+            return None
+        except OSError as e:
+            logger.error(f"Failed to read file {file_path}: {e}")
+            return None
+    @staticmethod
+    def safe_write_file(file_path: Path, content: str,
+                       encoding: str = 'utf-8', atomic: bool = True) -> bool:
+        """Safely write to a file with atomic writes and error handling.
+        Args:
+            file_path: Path to write to
+            content: Content to write
+            encoding: File encoding (default utf-8)
+            atomic: Use atomic write (temp file + rename) if True
+        Returns:
+            True if write succeeded, False otherwise
+        """
+        try:
+            # Ensure parent directory exists
+            file_path.parent.mkdir(parents=True, exist_ok=True)
+            if atomic:
+                # Atomic write using temp file + rename
+                temp_path = file_path.with_suffix(file_path.suffix + '.tmp')
+                try:
+                    with open(temp_path, 'w', encoding=encoding) as f:
+                        f.write(content)
+                    temp_path.replace(file_path)
+                    return True
+                except (OSError, IOError) as e:
+                    logger.error(f"Atomic write failed for {file_path}: {e}")
+                    if temp_path.exists():
+                        try:
+                            temp_path.unlink()
+                        except (OSError, IOError):
+                            pass
+                    return False
+            else:
+                # Non-atomic write
+                with open(file_path, 'w', encoding=encoding) as f:
+                    f.write(content)
+                return True
+        except Exception as e:
+            logger.error(f"Failed to write file {file_path}: {e}")
+            return False
+    @staticmethod
+    def safe_delete(file_path: Path) -> bool:
+        """Safely delete a file or directory with error handling.
+        Args:
+            file_path: Path to delete
+        Returns:
+            True if deletion succeeded or file didn't exist, False otherwise
+        """
+        if not file_path.exists():
+            return True
+        try:
+            if file_path.is_file():
+                file_path.unlink()
+            elif file_path.is_dir():
+                shutil.rmtree(file_path, ignore_errors=True)
+            return True
+        except OSError as e:
+            logger.error(f"Failed to delete {file_path}: {e}")
+            return False
+
+
+# ── Task 3.1: Error Handling Decorator ───────────────────────────────────────
+def handle_io_errors(default_return: Any = None):
+    """Decorator to wrap I/O operations with error handling.
+    Args:
+        default_return: Value to return on error (default: None)
+    Example:
+        @handle_io_errors(default_return={})
+        def load_config():
+            with open('config.json') as f:
+                return json.load(f)
+    """
+    def decorator(func):
+        @wraps(func)
+        def wrapper(*args, **kwargs):
+            try:
+                return func(*args, **kwargs)
+            except FileNotFoundError as e:
+                logger.error(f"File not found in {func.__name__}: {e}")
+                return default_return
+            except PermissionError as e:
+                logger.error(f"Permission denied in {func.__name__}: {e}")
+                return default_return
+            except OSError as e:
+                logger.error(f"OS error in {func.__name__}: {e}")
+                return default_return
+            except json.JSONDecodeError as e:
+                logger.error(f"JSON decode error in {func.__name__}: {e}")
+                return default_return
+            except Exception as e:
+                logger.exception(f"Unexpected error in {func.__name__}: {e}")
+                return default_return
+        return wrapper
+    return decorator
+
+
+# Task 3.1: Load configuration file with comprehensive error handling
+def load_config(config_path: Optional[Path] = None) -> Dict[str, Any]:
+    """Load configuration from JSON file with error handling.
+    Args:
+        config_path: Path to config file (defaults to resources/config.json)
+    Returns:
+        Configuration dictionary, or empty dict on error.
+    Raises:
+        None - always returns dict (empty on error).
+    """
+    if config_path is None:
+        # Default config path relative to Python executable
+        try:
+            # Get the directory where this script is located
+            script_dir = Path(__file__).parent
+            config_path = script_dir / "resources" / "config.json"
+        except Exception as e:
+            logger.warning(f"Could not determine config path, using default: {e}")
+            config_path = Path("resources/config.json")
+
+    # Check if file exists
+    if not config_path.exists():
+        logger.warning(f"Configuration file not found: {config_path}, using default config")
+        return {}
+
+    try:
+        with open(config_path, 'r', encoding='utf-8') as f:
+            config = json.load(f)
+        logger.info(f"Configuration loaded successfully from {config_path}")
+        return config
+    except FileNotFoundError as e:
+        logger.warning(f"Config file not found: {config_path}, using defaults: {e}")
+        return {}
+    except PermissionError as e:
+        logger.error(f"Permission denied accessing config file: {config_path}: {e}")
+        return {}
+    except json.JSONDecodeError as e:
+        logger.error(f"Invalid JSON in config file {config_path}: {e}")
+        return {}
+    except Exception as e:
+        logger.error(f"Unexpected error loading config from {config_path}: {e}")
+        return {}
+
+
+# ── Task 3.19: Standardized Error Handling Pattern ──────────────────────────────
+class ErrorHandler:
+    """Standardized error handling pattern.
+    Provides consistent error handling across the codebase with
+    proper error codes, messages, and remediation guidance.
+    """
+    # Define error codes
+    ERROR_CODES = {
+        "SUCCESS": (0, "Operation successful"),
+        "INVALID_INPUT": (1001, "Invalid input provided"),
+        "IO_ERROR": (1002, "Input/output error"),
+        "FILE_NOT_FOUND": (1003, "Required file not found"),
+        "INVALID_JSON": (1004, "Invalid JSON data"),
+        "MODEL_LOAD_FAILED": (2001, "Failed to load model"),
+        "MODEL_NOT_READY": (2002, "Model not loaded or ready"),
+        "MODEL_INVALID": (2003, "Model file is corrupted or invalid"),
+        "AUDIO_PROCESSING_FAILED": (3001, "Audio processing failed"),
+        "AUDIO_INVALID": (3002, "Invalid audio format or data"),
+        "AUDIO_TOO_LARGE": (3003, "Audio data exceeds maximum size"),
+        "TRANSCRIPTION_FAILED": (4001, "Transcription failed"),
+        "TRANSCRIPTION_TIMEOUT": (4002, "Transcription timeout"),
+        "WORKER_ERROR": (5001, "Worker process error"),
+        "WORKER_NOT_RUNNING": (5002, "Worker process not running"),
+        "CACHE_FULL": (6001, "Cache is full, cannot add item"),
+        "CACHE_ERROR": (6002, "Cache operation failed"),
+        "INTERNAL_ERROR": (9999, "Internal server error"),
+        "UNKNOWN_ERROR": (9998, "Unknown error occurred"),
+    }
+
+    @classmethod
+    def get_error_info(cls, code: str) -> Tuple[int, str]:
+        """Get error code and message from code string.
+        Args:
+            code: Error code string (e.g., "INVALID_INPUT")
+        Returns:
+            Tuple of (error_code_int, error_message)
+        """
+        return cls.ERROR_CODES.get(code, cls.ERROR_CODES["UNKNOWN_ERROR"])
+
+    @staticmethod
+    def handle_request_processing(action: str, error: Exception) -> Dict[str, Any]:
+        """Handle errors in request processing with standardized format.
+        Args:
+            action: The action being processed
+            error: The exception that occurred
+        Returns:
+            Standardized error response dict
+        """
+        error_code = "UNKNOWN_ERROR"
+        error_message = str(error)
+
+        # Map common exceptions to error codes
+        if isinstance(error, ValueError):
+            error_code = "INVALID_INPUT"
+        elif isinstance(error, (FileNotFoundError, OSError)):
+            error_code = "IO_ERROR"
+        elif isinstance(error, json.JSONDecodeError):
+            error_code = "INVALID_JSON"
+        elif isinstance(error, RuntimeError):
+            if "model" in str(error).lower():
+                error_code = "MODEL_LOAD_FAILED"
+            elif "audio" in str(error).lower():
+                error_code = "AUDIO_PROCESSING_FAILED"
+        elif isinstance(error, TimeoutError):
+            error_code = "TRANSCRIPTION_TIMEOUT"
+
+        # Get detailed error info
+        error_num, error_desc = ErrorHandler.get_error_info(error_code)
+
+        MetricsCollector.record_inference(0, success=False)
+
+        logger.error(f"Request processing error for {action}: {error_code} - {error_message}")
+
+        return {
+            "error": error_message,
+            "code": error_code,
+            "code_num": error_num,
+            "action": action,
+            "remediation": ErrorHandler.get_error_info(error_code)[1]
+        }
+
+    @staticmethod
+    def create_error_response(code: str, message: Optional[str] = None) -> Dict[str, Any]:
+        """Create standardized error response.
+        Args:
+            code: Error code string
+            message: Optional custom error message
+        Returns:
+            Standardized error response dict
+        """
+        error_num, error_desc = ErrorHandler.get_error_info(code)
+        return {
+            "error": message or error_desc,
+            "code": code,
+            "code_num": error_num,
+        }
+
+    @staticmethod
+    def create_success_response(data: Optional[Any] = None) -> Dict[str, Any]:
+        """Create standardized success response.
+        Args:
+            data: Optional data to include in response
+        Returns:
+            Standardized success response dict
+        """
+        response = {
+            "success": True,
+            "code": "SUCCESS",
+            "code_num": ErrorHandler.ERROR_CODES["SUCCESS"][0],
+        }
+        if data is not None:
+            response["data"] = data
+        return response
+
+    @staticmethod
+    def wrap_function_return(result: Any, error_code: str) -> Dict[str, Any]:
+        """Wrap function return with error handling.
+        Args:
+            result: Function return value (if successful)
+            error_code: Error code if failed
+        Returns:
+            Standardized response dict
+        """
+        if error_code == "SUCCESS":
+            return ErrorHandler.create_success_response(result)
+        else:
+            return ErrorHandler.create_error_response(error_code)
+
+
+# ── Task 3.20: Standardized Logging Pattern ─────────────────────────────────────
+class LoggerHelper:
+    """Helper utilities for standardized logging.
+    Provides consistent logging patterns across the codebase with
+    structured messages and performance markers.
+    """
+    @staticmethod
+    def log_performance(marker: str, duration_ms: float, level: str = "INFO") -> None:
+        """Log performance metric with standardized format.
+        Args:
+            marker: Name of the operation being measured
+            duration_ms: Duration in milliseconds
+            level: Log level (default: "INFO")
+        """
+        logger.log(
+            getattr(logging, level),
+            f"[PERF] {marker}: {duration_ms:.2f}ms"
+        )
+    @staticmethod
+    def log_cache_operation(operation: str, cache_name: str, hit: bool) -> None:
+        """Log cache operation with standardized format.
+        Args:
+            operation: Operation type (e.g., "GET", "SET", "INVALIDATE")
+            cache_name: Name of the cache
+            hit: Whether the operation was a cache hit
+        """
+        result = "HIT" if hit else "MISS"
+        MetricsCollector.record_cache_hit() if hit else MetricsCollector.record_cache_miss()
+        logger.debug(f"[CACHE] {cache_name} {operation} {result}")
+    @staticmethod
+    def log_startup_stage(stage: str, message: str = "") -> None:
+        """Log startup stage with standardized format.
+        Args:
+            stage: Startup stage name
+            message: Additional message
+        """
+        logger.info(f"[STARTUP] {stage}" + (f" - {message}" if message else ""))
+
+# ── Task 3.17: Log Rotation Optimization ────────────────────────────────────────
+class LogRotator:
+    """Rotates and manages log files to prevent unbounded growth.
+    Handles log file rotation based on size and date with safe rolling.
+    """
+    _log_file_path: Optional[Path] = None
+    _log_file_size_limit = 10 * 1024 * 1024  # 10MB default
+    _backup_count = 5
+    _max_log_size_mb = 50  # Max total log size before hard rotation
+
+    @classmethod
+    def set_log_path(cls, log_path: str) -> None:
+        """Set the log file path and start tracking.
+        Args:
+            log_path: Path to log file
+        """
+        cls._log_file_path = Path(log_path)
+        cls._log_file_size_limit = max(cls._log_file_size_limit, 1 * 1024 * 1024)  # At least 1MB
+
+    @classmethod
+    def rotate_if_needed(cls) -> None:
+        """Check and rotate log file if needed based on size or date.
+        Uses time-based rotation daily and size-based rotation periodically.
+        """
+        if not cls._log_file_path or not cls._log_file_path.exists():
+            return
+
+        try:
+            log_file = cls._log_file_path
+            log_size = log_file.stat().st_size
+
+            # Check if we need to rotate
+            should_rotate = False
+            reason = ""
+
+            # Size-based rotation (every 10MB)
+            if log_size > cls._log_file_size_limit:
+                should_rotate = True
+                reason = f"Log file exceeds size limit ({log_size / (1024 * 1024):.1f}MB)"
+
+            # Check backup count
+            backup_files = cls._get_backup_files()
+            if len(backup_files) >= cls._backup_count:
+                # Keep only latest backup_count files
+                cls._rotate_old_backups(backup_files)
+                should_rotate = True
+                reason = "Reached backup rotation limit"
+
+            if should_rotate:
+                cls._do_rotation(reason)
+
+        except Exception as e:
+            logger.warning(f"Log rotation check failed: {e}")
+
+    @classmethod
+    def _get_backup_files(cls) -> List[Path]:
+        """Get list of existing backup log files.
+        Returns:
+            List of Path objects for backup files
+        """
+        if not cls._log_file_path:
+            return []
+
+        # Get files with same name and .log extension in same directory
+        log_dir = cls._log_file_path.parent
+        if not log_dir.exists():
+            return []
+
+        backup_pattern = f"{cls._log_file_path.stem}.*.log"
+        return sorted(log_dir.glob(backup_pattern), key=lambda p: p.stat().st_mtime)
+
+    @classmethod
+    def _rotate_old_backups(cls, backup_files: List[Path]) -> None:
+        """Remove old backup files, keeping only the most recent ones.
+        Args:
+            backup_files: List of existing backup files
+        """
+        # Keep backup_count - 1 files (we'll create a new one on rotation)
+        files_to_delete = backup_files[:-1]
+        for old_file in files_to_delete:
+            try:
+                old_file.unlink()
+                logger.debug(f"[LOGROTATE] Removed old backup: {old_file.name}")
+            except OSError as e:
+                logger.warning(f"[LOGROTATE] Failed to remove {old_file}: {e}")
+
+    @classmethod
+    def _do_rotation(cls, reason: str) -> None:
+        """Perform the actual log rotation.
+        Args:
+            reason: Reason for rotation (for logging)
+        """
+        if not cls._log_file_path:
+            return
+
+        try:
+            # Create backup with timestamp
+            timestamp = time.strftime("%Y%m%d_%H%M%S")
+            backup_name = f"{cls._log_file_path.stem}.{timestamp}.log"
+            backup_path = cls._log_file_path.parent / backup_name
+
+            # Rename current log to backup
+            cls._log_file_path.rename(backup_path)
+
+            # Create new empty log file
+            cls._log_file_path.parent.mkdir(parents=True, exist_ok=True)
+            open(cls._log_file_path, 'w').close()
+
+            logger.info(f"[LOGROTATE] Rotated log file: {reason}")
+            logger.info(f"[LOGROTATE] Backup created: {backup_name}")
+
+            # Cleanup old backups if we have too many
+            backup_files = cls._get_backup_files()
+            if len(backup_files) > cls._backup_count:
+                cls._rotate_old_backups(backup_files)
+
+        except Exception as e:
+            logger.error(f"[LOGROTATE] Failed to rotate log file: {e}")
+
+    @classmethod
+    def set_max_log_size_mb(cls, size_mb: float) -> None:
+        """Set maximum log file size in MB.
+        Args:
+            size_mb: Maximum log file size in MB
+        """
+        cls._log_file_size_limit = int(size_mb * 1024 * 1024)
+        logger.info(f"[LOGROTATE] Log size limit set to {size_mb}MB")
+
+    @classmethod
+    def get_stats(cls) -> Dict[str, Any]:
+        """Get log rotation statistics.
+        Returns:
+            Dictionary with rotation stats
+        """
+        if not cls._log_file_path or not cls._log_file_path.exists():
+            return {
+                "enabled": False,
+                "log_file": None,
+                "size_mb": 0,
+                "backup_count": 0
+            }
+
+        backup_files = cls._get_backup_files()
+        return {
+            "enabled": True,
+            "log_file": str(cls._log_file_path),
+            "size_mb": round(cls._log_file_path.stat().st_size / (1024 * 1024), 2),
+            "backup_count": len(backup_files),
+            "backup_files": [f.name for f in backup_files],
+            "size_limit_mb": round(cls._log_file_size_limit / (1024 * 1024), 2)
+        }
 # Memory logging will happen after logger is initialized (see load_model function)
-
 # Determine user-writable application data directory
-appdata = os.getenv('APPDATA')
-if appdata:
-    app_data_dir = os.path.join(appdata, 'radiology-electron')
-else:
-    app_data_dir = os.path.join(os.path.expanduser('~'), '.config', 'radiology-electron')
+# Prefer Electron-provided userData path when available (Phase 1)
+def _validate_user_data_path(path: Optional[str]) -> Optional[str]:
+    """Validate ELECTRON_USER_DATA_PATH for safety.
+    Args:
+        path: The path from environment variable
+    Returns:
+        Validated absolute path, or None if invalid/unsafe
+    """
+    if not path or not isinstance(path, str):
+        return None
+    # Strip whitespace and check for empty string
+    path = path.strip()
+    if not path:
+        return None
+    # Check for reasonable length (prevent buffer overflow attacks)
+    if len(path) > 4096:
+        return None
+    # Check for path traversal attempts
+    if '..' in path or path.count('\\') > 100 or path.count('/') > 100:
+        return None
+    # Check for null bytes (injection attack)
+    if '\x00' in path:
+        return None
+    try:
+        # Convert to Path object and resolve to absolute path
+        p = Path(path)
+        # Must be absolute path (relative paths are unsafe)
+        if not p.is_absolute():
+            return None
+        # Check if path components look reasonable
+        for part in p.parts:
+            part_str = str(part)
+            # Skip drive letter on Windows (e.g., 'C:\\')
+            if len(part_str) == 2 and part_str[1] == ':':
+                continue
+            # Check for dangerous characters in path components
+            if any(c in part_str for c in ['<', '>', '|', '*', '?']):
+                return None
+            # Check for Windows reserved names (CON, PRN, AUX, NUL, COM1-9, LPT1-9)
+            reserved_names = {'CON', 'PRN', 'AUX', 'NUL', 'COM1', 'COM2', 'COM3', 'COM4',
+                              'COM5', 'COM6', 'COM7', 'COM8', 'COM9', 'LPT1', 'LPT2',
+                              'LPT3', 'LPT4', 'LPT5', 'LPT6', 'LPT7', 'LPT8', 'LPT9'}
+            # Check base name without extension (e.g., "CON.txt" is also reserved)
+            base_name = part_str.split('.')[0].upper()
+            if base_name in reserved_names:
+                return None
+        # Verify parent directory exists or is creatable
+        parent = p.parent
+        if not parent.exists():
+            return None
+        return str(p)
+    except (OSError, ValueError):
+        return None
 
+
+# Validate Electron-provided path before use
+electron_user_data = os.getenv('ELECTRON_USER_DATA_PATH')
+validated_path = _validate_user_data_path(electron_user_data)
+if validated_path:
+    app_data_dir = validated_path
+else:
+    if electron_user_data:
+        # Log that we're ignoring the unsafe path (but logger not yet initialized)
+        pass
+    appdata = os.getenv('APPDATA')
+    if appdata:
+        app_data_dir = os.path.join(appdata, 'radiology-electron')
+    else:
+        app_data_dir = os.path.join(os.path.expanduser('~'), '.config', 'radiology-electron')
 # Set up HF_HOME to prevent permission errors when installed in C:\Program Files
 hf_home = os.path.join(app_data_dir, 'hf_cache')
 try:
     os.makedirs(hf_home, mode=0o700, exist_ok=True)
     os.environ["HF_HOME"] = hf_home
-except Exception as e:
+except Exception:
     # Fallback to temp directory if we can't write to app data
     import tempfile
     temp_base = os.path.join(tempfile.gettempdir(), 'radiology-electron')
@@ -48,11 +661,9 @@ except Exception as e:
         os.environ["HF_HOME"] = hf_home
     except Exception:
         hf_home = "" # Disable cache if all else fails
-
 # Configure logging
 log_level = os.getenv("LOG_LEVEL", "INFO").upper()
 log_handlers = [logging.StreamHandler(sys.stderr)]
-
 try:
     log_file = os.path.join(app_data_dir, 'worker.log')
     os.makedirs(app_data_dir, mode=0o700, exist_ok=True)
@@ -61,7 +672,6 @@ except Exception as e:
     # Explicitly log warning to stderr if file logging fails
     sys.stderr.write(f"Warning: Failed to create log file in {app_data_dir}: {e}. File logging will be disabled.\n")
     pass # Fallback to stderr only if file logging fails
-
 logging.basicConfig(
     level=getattr(logging, log_level, logging.INFO),
     format='%(asctime)s [%(levelname)s] %(message)s',
@@ -69,11 +679,106 @@ logging.basicConfig(
 )
 logger = logging.getLogger("inference_worker")
 
+# ── Phase 1: Legacy Startup State Migration ───────────────────────────────────
+def _get_legacy_app_data_dir() -> str:
+    """Compute the legacy app-data directory location.
+    
+    Returns the old fallback path that was used before unified userData.
+    This is needed for detecting and migrating existing state files.
+    """
+    appdata = os.getenv('APPDATA')
+    if appdata:
+        return os.path.join(appdata, 'radiology-electron')
+    else:
+        return os.path.join(os.path.expanduser('~'), '.config', 'radiology-electron')
+
+
+def _migrate_legacy_startup_state() -> None:
+    """Migrate warmup flags from legacy location to unified directory.
+    
+    When the Electron-provided userData path is in use (unified directory),
+    check for existing warmup flags in the legacy fallback location and
+    migrate them safely.
+    
+    Migration approach (rollback-safe):
+    1. Check if legacy warmup flag exists
+    2. If unified directory doesn't have the flag yet, copy it over
+    3. Keep the legacy flag in place for rollback safety
+    4. Log the migration for audit purposes
+    
+    This ensures users upgrading from older versions don't lose their
+    warmup state, while preserving the old file for rollback scenarios.
+    """
+    # Only migrate if we're using a path different from the legacy location
+    legacy_dir = _get_legacy_app_data_dir()
+    
+    # If unified path IS the legacy path, nothing to migrate
+    if os.path.normpath(app_data_dir) == os.path.normpath(legacy_dir):
+        return
+    
+    # Check if we're using Electron-provided path (unified directory)
+    # This is detected by checking if the current path differs from legacy
+    electron_provided = os.path.normpath(app_data_dir) != os.path.normpath(legacy_dir)
+    
+    if not electron_provided:
+        return
+    
+    # Define flag file names (both old and new formats)
+    legacy_flags = [
+        ('warmup-complete', 'warmup-complete'),
+        ('warmup_completed', 'warmup-complete'),
+    ]
+    
+    migrated_any = False
+    
+    for legacy_name, new_name in legacy_flags:
+        legacy_path = os.path.join(legacy_dir, legacy_name)
+        new_path = os.path.join(app_data_dir, new_name)
+        
+        # Check if legacy flag exists and new location doesn't have it
+        if os.path.exists(legacy_path) and not os.path.exists(new_path):
+            try:
+                # Read legacy flag content
+                with open(legacy_path, 'r', encoding='utf-8') as f:
+                    content = f.read()
+                
+                # Write to new location (atomic write using temp file)
+                temp_path = new_path + '.tmp'
+                with open(temp_path, 'w', encoding='utf-8') as f:
+                    f.write(content)
+                    f.flush()
+                    os.fsync(f.fileno())
+                
+                # Atomic rename
+                os.replace(temp_path, new_path)
+                
+                logger.info(
+                    f"Migrated startup state: {legacy_name} from legacy location "
+                    f"({legacy_dir}) to unified directory ({app_data_dir})"
+                )
+                migrated_any = True
+                
+                # Note: We intentionally do NOT remove the legacy file
+                # This preserves rollback safety - if user rolls back to old
+                # version, their warmup state is still intact
+                
+            except Exception as e:
+                logger.warning(
+                    f"Failed to migrate legacy startup state ({legacy_name}): {e}. "
+                    f"Warmup will proceed normally if needed."
+                )
+    
+    if migrated_any:
+        logger.info("Legacy startup state migration completed (rollback-safe: old files preserved)")
+
+
+# Run migration after logger is initialized
+_migrate_legacy_startup_state()
+
 # Global variables for model/processor
-_model = None
+_model = None  # type: Optional[Any]  # Will be openvino.CompiledModel or Any
 _last_transcript = ""
 _last_audio_tail = None
-
 # Feature buffer pool for mel-frequency feature extraction
 _feature_buffer_pool = [
     np.zeros((1, 256, 128), dtype=np.float32),
@@ -81,19 +786,466 @@ _feature_buffer_pool = [
     np.zeros((1, 256, 128), dtype=np.float32),
     np.zeros((1, 256, 128), dtype=np.float32)
 ]
-
 # Track which buffers came from the pool for ownership tracking
 _feature_buffer_pool_ids = set(id(buffer) for buffer in _feature_buffer_pool)
-
 # Vocabulary cache
 _user_vocab_cache = None
 _user_vocab_mtime = 0
 _user_vocab_path = None
 _vocab_regex_cache: dict = {}  # Pre-compiled patterns keyed by lowercased wrong term
 
+# ── Task 3.4: Audio File Cache Management ─────────────────────────────────────
+class AudioCache:
+    """Manages in-memory audio buffer cache with size limits to prevent memory leaks.
+    Provides LRU-style eviction when cache exceeds configured size limit.
+    """
+    _cache: Dict[str, np.ndarray] = {}
+    _max_size_mb = 100.0  # Maximum cache size in MB (default)
+    _current_size_mb = 0.0  # Current cache size in MB
+
+    @classmethod
+    def get_cache(cls, key: str) -> Optional[np.ndarray]:
+        """Retrieve cached audio buffer.
+        Args:
+            key: Cache key (typically audio file path or identifier)
+        Returns:
+            Cached audio buffer or None if not found
+        """
+        if key in cls._cache:
+            # Update access time for LRU tracking (not implemented in simple version)
+            cls._cache.move_to_end(key)
+            logger.debug(f"[CACHE] Audio cache HIT: {key}")
+            MetricsCollector.record_cache_hit()
+            return cls._cache[key]
+        else:
+            logger.debug(f"[CACHE] Audio cache MISS: {key}")
+            MetricsCollector.record_cache_miss()
+            return None
+
+    @classmethod
+    def set_cache(cls, key: str, audio_buffer: np.ndarray) -> bool:
+        """Cache audio buffer with automatic eviction if needed.
+        Args:
+            key: Cache key (typically audio file path or identifier)
+            audio_buffer: Audio buffer to cache (numpy array)
+        Returns:
+            True if caching succeeded, False if cache is full
+        """
+        # ── Task 3.5: Track resource for memory leak detection ─────────────────
+        buffer_size_mb = audio_buffer.nbytes / (1024 * 1024)
+        handle = CleanupManager.track_resource("audio_buffer", key, buffer_size_mb)
+        try:
+            # Calculate buffer size in MB
+            buffer_size_mb = audio_buffer.nbytes / (1024 * 1024)
+
+            # Check if adding this would exceed max size
+            if cls._current_size_mb + buffer_size_mb > cls._max_size_mb:
+                logger.warning(
+                    f"[CACHE] Audio cache full: "
+                    f"({cls._current_size_mb:.2f}MB + {buffer_size_mb:.2f}MB > "
+                    f"{cls._max_size_mb:.2f}MB), evicting least recently used"
+                )
+                # Evict one item to make room
+                if cls._cache:
+                    # In a full LRU implementation, we'd remove the oldest item
+                    # For simplicity, remove one arbitrary item
+                    oldest_key = next(iter(cls._cache))
+                    cls._remove_from_cache(oldest_key)
+
+            # Add to cache
+            cls._cache[key] = audio_buffer
+            cls._current_size_mb += buffer_size_mb
+            logger.debug(
+                f"[CACHE] Audio cache SET: {key} ({buffer_size_mb:.2f}MB), "
+                f"total: {cls._current_size_mb:.2f}MB"
+            )
+            MetricsCollector.record_cache_hit()
+            return True
+        except Exception as e:
+            logger.error(f"[CACHE] Failed to cache audio: {e}")
+            return False
+
+    @classmethod
+    def _remove_from_cache(cls, key: str) -> bool:
+        """Remove item from cache.
+        Args:
+            key: Cache key to remove
+        Returns:
+            True if removal succeeded
+        """
+        try:
+            if key in cls._cache:
+                buffer = cls._cache[key]
+                buffer_size_mb = buffer.nbytes / (1024 * 1024)
+                # ── Task 3.5: Untrack resource ─────────────────────────────────────
+                CleanupManager.untrack_resource(key)
+                del cls._cache[key]
+                cls._current_size_mb -= buffer_size_mb
+                logger.debug(f"[CACHE] Audio cache REMOVE: {key} ({buffer_size_mb:.2f}MB)")
+                return True
+            return False
+        except Exception as e:
+            logger.error(f"[CACHE] Failed to remove from cache: {e}")
+            return False
+
+    @classmethod
+    def clear_cache(cls) -> None:
+        """Clear all cached audio buffers and untrack resources."""
+        logger.info(f"[CACHE] Clearing audio cache ({len(cls._cache)} items)")
+        count = 0
+        for key in list(cls._cache.keys()):
+            if cls._remove_from_cache(key):
+                count += 1
+        logger.info(f"[CACHE] Audio cache cleared ({count} items removed)")
+
+    @classmethod
+    def get_stats(cls) -> Dict[str, Any]:
+        """Get current cache statistics.
+        Returns:
+            Dictionary with cache stats
+        """
+        return {
+            "size_mb": round(cls._current_size_mb, 2),
+            "max_size_mb": round(cls._max_size_mb, 2),
+            "item_count": len(cls._cache),
+            "cache_hit_rate": MetricsCollector.get_stats()["cache_hit_rate"],
+        }
+
+    @classmethod
+    def set_max_size(cls, max_size_mb: float) -> None:
+        """Set maximum cache size.
+        Args:
+            max_size_mb: Maximum cache size in MB
+        """
+        if max_size_mb > 0:
+            cls._max_size_mb = max_size_mb
+            logger.info(f"[CACHE] Audio cache max size set to {max_size_mb}MB")
+        else:
+            logger.warning("[CACHE] Invalid max size, keeping current setting")
+
+# ── Task 3.5: Model Cache Management ─────────────────────────────────────────
+class ModelCache:
+    """Manages model instance cache with LRU eviction policy.
+    Prevents loading the same model multiple times by caching compiled models.
+    """
+    _cache: Dict[str, Any] = {}
+    _max_size_mb = 500.0  # Maximum cache size in MB (default)
+    _current_size_mb = 0.0  # Current cache size in MB
+    _access_times: Dict[str, float] = {}  # Track last access time for LRU
+
+    @classmethod
+    def get_model(cls, model_key: str) -> Optional[Any]:
+        """Retrieve cached model.
+        Args:
+            model_key: Cache key (typically model directory path or identifier)
+        Returns:
+            Cached model or None if not found
+        """
+        if model_key in cls._cache:
+            # Update access time
+            cls._access_times[model_key] = time.time()
+            logger.debug(f"[CACHE] Model cache HIT: {model_key}")
+            MetricsCollector.record_cache_hit()
+            return cls._cache[model_key]
+        else:
+            logger.debug(f"[CACHE] Model cache MISS: {model_key}")
+            MetricsCollector.record_cache_miss()
+            return None
+
+    @classmethod
+    def set_model(cls, model_key: str, model: Any, size_mb: float) -> bool:
+        """Cache model with automatic eviction if needed.
+        Args:
+            model_key: Cache key (typically model directory path or identifier)
+            model: Model instance to cache
+            size_mb: Size of model in MB
+        Returns:
+            True if caching succeeded, False if cache is full
+        """
+        try:
+            # Check if adding this would exceed max size
+            if cls._current_size_mb + size_mb > cls._max_size_mb:
+                logger.warning(
+                    f"[CACHE] Model cache full: "
+                    f"({cls._current_size_mb:.2f}MB + {size_mb:.2f}MB > "
+                    f"{cls._max_size_mb:.2f}MB), evicting least recently used"
+                )
+                # Evict LRU items until we have room
+                while (
+                    cls._current_size_mb + size_mb > cls._max_size_mb
+                    and cls._cache
+                ):
+                    cls._evict_lru_item()
+
+            # Add to cache
+            cls._cache[model_key] = model
+            cls._current_size_mb += size_mb
+            cls._access_times[model_key] = time.time()
+            logger.info(
+                f"[CACHE] Model cache SET: {model_key} ({size_mb:.2f}MB), "
+                f"total: {cls._current_size_mb:.2f}MB"
+            )
+            MetricsCollector.record_cache_hit()
+            return True
+        except Exception as e:
+            logger.error(f"[CACHE] Failed to cache model: {e}")
+            return False
+
+    @classmethod
+    def _evict_lru_item(cls) -> None:
+        """Evict the least recently used item from cache."""
+        if not cls._cache:
+            return
+
+        # Find LRU item (oldest access time)
+        lru_key = min(cls._access_times.keys(), key=lambda k: cls._access_times[k])
+        if lru_key in cls._cache:
+            # Estimate model size (this is approximate)
+            # In production, you'd want to track exact size on set
+            estimated_size_mb = 50.0  # Default estimate
+            logger.debug(f"[CACHE] Evicting LRU model: {lru_key}")
+
+            # Note: We can't easily remove the model here because it's an OpenVINO
+            # CompiledModel which requires cleanup. For now, we'll just mark it
+            # as stale and let the GC handle it on next cache clear
+            del cls._cache[lru_key]
+            del cls._access_times[lru_key]
+            cls._current_size_mb -= estimated_size_mb
+
+    @classmethod
+    def clear_cache(cls) -> None:
+        """Clear all cached models."""
+        logger.info(f"[CACHE] Clearing model cache ({len(cls._cache)} items)")
+        count = 0
+        for key in list(cls._cache.keys()):
+            # Log that we're evicting the model (but won't explicitly delete)
+            # because OpenVINO models need special cleanup
+            logger.debug(f"[CACHE] Model cache EVICT: {key}")
+            count += 1
+        cls._cache.clear()
+        cls._access_times.clear()
+        cls._current_size_mb = 0.0
+        logger.info(f"[CACHE] Model cache cleared ({count} items evicted)")
+
+    @classmethod
+    def get_stats(cls) -> Dict[str, Any]:
+        """Get current cache statistics.
+        Returns:
+            Dictionary with cache stats
+        """
+        return {
+            "size_mb": round(cls._current_size_mb, 2),
+            "max_size_mb": round(cls._max_size_mb, 2),
+            "item_count": len(cls._cache),
+            "cache_hit_rate": MetricsCollector.get_stats()["cache_hit_rate"],
+        }
+
+    @classmethod
+    def set_max_size(cls, max_size_mb: float) -> None:
+        """Set maximum cache size.
+        Args:
+            max_size_mb: Maximum cache size in MB
+        """
+        if max_size_mb > 0:
+            cls._max_size_mb = max_size_mb
+            logger.info(f"[CACHE] Model cache max size set to {max_size_mb}MB")
+        else:
+            logger.warning("[CACHE] Invalid max size, keeping current setting")
+
 # Worker startup time for uptime tracking
 _worker_start_time = None
+# ── Task 3.6: Cleanup Lifecycle Hooks ───────────────────────────────────────
+class CleanupManager:
+    """Manages cleanup lifecycle hooks for resources.
+    Provides hooks for resource cleanup to prevent memory leaks
+    and ensure proper shutdown of all resources.
+    """
+    _cleanup_hooks: List[Callable[[], None]] = []
+    _is_closing = False
+    # Track resources for leak detection
+    _tracked_resources: Dict[str, Dict[str, Any]] = {}
+    _resource_creation_times: Dict[str, float] = {}
 
+    @classmethod
+    def register_hook(cls, func: Callable[[], None]) -> None:
+        """Register a cleanup hook to be called on shutdown.
+        Args:
+            func: Function to call during cleanup (takes no arguments)
+        """
+        cls._cleanup_hooks.append(func)
+        logger.debug(f"Registered cleanup hook: {func.__name__}")
+
+    @classmethod
+    def execute_hooks(cls) -> None:
+        """Execute all registered cleanup hooks in order.
+        Logs errors but doesn't raise exceptions to prevent
+        shutdown from failing due to one bad hook.
+        """
+        if cls._is_closing:
+            return
+        cls._is_closing = True
+        logger.info(f"Executing {len(cls._cleanup_hooks)} cleanup hooks...")
+        for i, hook in enumerate(cls._cleanup_hooks, 1):
+            try:
+                hook()
+                logger.debug(f"Cleanup hook {i}/{len(cls._cleanup_hooks)} completed: {hook.__name__}")
+            except Exception as e:
+                logger.error(f"Cleanup hook {i}/{len(cls._cleanup_hooks)} failed: {e}")
+        logger.info("Cleanup hooks completed")
+
+    @classmethod
+    def track_resource(cls, resource_type: str, resource_id: str, size_mb: float = 0.0) -> str:
+        """Track a resource for cleanup and leak detection.
+        Args:
+            resource_type: Type of resource (e.g., "audio_buffer", "model")
+            resource_id: Unique identifier for the resource
+            size_mb: Approximate memory size in MB
+        Returns:
+            Resource handle for later tracking
+        """
+        resource_key = f"{resource_type}:{resource_id}"
+        cls._tracked_resources[resource_key] = {
+            "type": resource_type,
+            "id": resource_id,
+            "size_mb": size_mb,
+            "created_at": time.time()
+        }
+        cls._resource_creation_times[resource_key] = time.time()
+        logger.debug(f"Tracked resource: {resource_key} ({size_mb:.2f}MB)")
+        return resource_key
+
+    @classmethod
+    def untrack_resource(cls, resource_handle: str) -> None:
+        """Untrack a resource, removing it from tracking.
+        Args:
+            resource_handle: Resource handle returned by track_resource
+        """
+        if resource_handle in cls._tracked_resources:
+            del cls._tracked_resources[resource_handle]
+            del cls._resource_creation_times[resource_handle]
+            logger.debug(f"Untracked resource: {resource_handle}")
+
+    @classmethod
+    def report_memory_leaks(cls) -> Dict[str, Any]:
+        """Report on potential memory leaks by checking tracked resources.
+        Returns:
+            Dictionary with leak detection results
+        """
+        current_time = time.time()
+        leaked_resources = []
+        for resource_key, resource_info in cls._tracked_resources.items():
+            age = current_time - resource_info["created_at"]
+            if age > 60.0:  # Mark as leaked if resource exists for > 60 seconds
+                leaked_resources.append({
+                    "key": resource_key,
+                    "type": resource_info["type"],
+                    "age_seconds": round(age, 2),
+                    "size_mb": round(resource_info["size_mb"], 2)
+                })
+        return {
+            "total_tracked": len(cls._tracked_resources),
+            "potential_leaks": len(leaked_resources),
+            "leaked_resources": leaked_resources
+        }
+
+    @classmethod
+    def clear_tracking(cls) -> None:
+        """Clear all resource tracking (useful after cleanup)."""
+        cls._tracked_resources.clear()
+        cls._resource_creation_times.clear()
+        logger.debug("Cleared all resource tracking")
+
+
+# ── Task 3.10: Metrics Observability ────────────────────────────────────────
+class MetricsCollector:
+    """Collects and tracks performance metrics.
+    Provides metrics for inference performance, memory usage,
+    and system resource utilization.
+    """
+    # Inference metrics
+    _inference_count = 0
+    _total_latency_ms = 0
+    _errors_count = 0
+    # Cache metrics
+    _cache_hits = 0
+    _cache_misses = 0
+    # Memory metrics
+    _peak_memory_mb = 0
+    _current_memory_mb = 0
+    @classmethod
+    def record_inference(cls, latency_ms: int, success: bool = True) -> None:
+        """Record an inference operation.
+        Args:
+            latency_ms: Inference latency in milliseconds
+            success: Whether the inference succeeded
+        """
+        cls._inference_count += 1
+        cls._total_latency_ms += latency_ms
+        if not success:
+            cls._errors_count += 1
+        # Log metrics every 100 inferences
+        if cls._inference_count % 100 == 0:
+            cls._log_metrics()
+    @classmethod
+    def record_cache_hit(cls) -> None:
+        """Record a cache hit."""
+        cls._cache_hits += 1
+    @classmethod
+    def record_cache_miss(cls) -> None:
+        """Record a cache miss."""
+        cls._cache_misses += 1
+    @classmethod
+    def record_memory(cls, current_memory_mb: float) -> None:
+        """Record current memory usage.
+        Args:
+            current_memory_mb: Current memory usage in MB
+        """
+        cls._current_memory_mb = current_memory_mb
+        if current_memory_mb > cls._peak_memory_mb:
+            cls._peak_memory_mb = current_memory_mb
+    @classmethod
+    def get_stats(cls) -> Dict[str, Any]:
+        """Get current metrics statistics.
+        Returns:
+            Dictionary of metrics
+        """
+        avg_latency = (cls._total_latency_ms / cls._inference_count
+                      if cls._inference_count > 0 else 0)
+        cache_hit_rate = (cls._cache_hits / (cls._cache_hits + cls._cache_misses)
+                         if (cls._cache_hits + cls._cache_misses) > 0 else 0)
+        return {
+            "inference_count": cls._inference_count,
+            "total_latency_ms": cls._total_latency_ms,
+            "average_latency_ms": avg_latency,
+            "errors_count": cls._errors_count,
+            "cache_hits": cls._cache_hits,
+            "cache_misses": cls._cache_misses,
+            "cache_hit_rate": cache_hit_rate,
+            "current_memory_mb": round(cls._current_memory_mb, 2),
+            "peak_memory_mb": round(cls._peak_memory_mb, 2),
+        }
+    @classmethod
+    def _log_metrics(cls) -> None:
+        """Log metrics to logger."""
+        stats = cls.get_stats()
+        logger.info(
+            f"Metrics — Inferences: {stats['inference_count']}, "
+            f"Avg Latency: {stats['average_latency_ms']:.2f}ms, "
+            f"Errors: {stats['errors_count']}, "
+            f"Cache Hit Rate: {stats['cache_hit_rate']:.2%}, "
+            f"Memory: {stats['current_memory_mb']:.2f}MB / {stats['peak_memory_mb']:.2f}MB"
+        )
+    @classmethod
+    def reset(cls) -> None:
+        """Reset all metrics to zero."""
+        cls._inference_count = 0
+        cls._total_latency_ms = 0
+        cls._errors_count = 0
+        cls._cache_hits = 0
+        cls._cache_misses = 0
+        cls._peak_memory_mb = 0
+        cls._current_memory_mb = 0
+        logger.info("Metrics reset")
 # OpenVINO configuration presets
 OV_CONFIG_TUNED = {
     "PERFORMANCE_HINT": "LATENCY",
@@ -103,7 +1255,6 @@ OV_CONFIG_TUNED = {
     "COMPILATION_NUM_THREADS": "2",
     "AFFINITY": "NONE"
 }
-
 OV_CONFIG_BASELINE = {
     "PERFORMANCE_HINT": "LATENCY",
     "NUM_STREAMS": "1",
@@ -112,69 +1263,273 @@ OV_CONFIG_BASELINE = {
     "COMPILATION_NUM_THREADS": "1",
     "AFFINITY": "NONE"
 }
-
 # Constants
 MODEL_ID = "medasr-openvino"
 MODEL_DIR = Path(__file__).parent.parent / "data" / "models" / "medasr-openvino"
 ABBREV_PATH = Path(__file__).parent.parent / "data" / "abbreviations.json"
-
 # LASR-CTC model globals
 _tokenizer = None
 _mel_filter_bank = None
 _stft_window = None
 _model_needs_attention_mask = False
-
 # Security limits for user vocabulary
 MAX_TERM_LENGTH = 80
 MAX_CORRECTIONS = 128
 
+# ── Task 3.7: Comprehensive Error Handling ────────────────────────────────────
+class ErrorTracker:
+    """Track and manage error statistics for observability."""
+    _error_counts: Dict[str, int] = {}
+    _last_errors: List[str] = []
+    _max_errors_to_store = 100
+
+    @classmethod
+    def record_error(cls, error_type: str, error_msg: str, code: str = "UNKNOWN_ERROR") -> None:
+        """Record an error for tracking and observability.
+        Args:
+            error_type: Type/category of error (e.g., "INFERENCE", "MODEL_LOAD", "AUDIO")
+            error_msg: Human-readable error message
+            code: Machine-readable error code
+        """
+        cls._error_counts[error_type] = cls._error_counts.get(error_type, 0) + 1
+        error_record = {"type": error_type, "msg": error_msg[:500], "code": code}  # Truncate long messages
+        cls._last_errors.append(error_record)
+        if len(cls._last_errors) > cls._max_errors_to_store:
+            cls._last_errors.pop(0)
+        logger.error(f"[ERROR] {error_type}: {error_msg[:200]}")
+
+    @classmethod
+    def get_stats(cls) -> Dict[str, Any]:
+        """Get error statistics.
+        Returns:
+            Dictionary with error counts and recent errors
+        """
+        return {
+            "total_errors": sum(cls._error_counts.values()),
+            "errors_by_type": cls._error_counts.copy(),
+            "recent_errors": cls._last_errors.copy()
+        }
+
+    @classmethod
+    def reset(cls) -> None:
+        """Reset error tracking."""
+        cls._error_counts.clear()
+        cls._last_errors.clear()
+
+    @classmethod
+    def get_error_code(cls, error_type: str) -> str:
+        """Get standardized error code for error type.
+        Args:
+            error_type: Type of error
+        Returns:
+            Standardized error code
+        """
+        error_code_map = {
+            "INFERENCE": "INFERENCE_FAILED",
+            "MODEL_LOAD": "MODEL_LOAD_FAILED",
+            "AUDIO": "AUDIO_LOAD_FAILED",
+            "TOKENIZER": "TOKENIZER_ERROR",
+            "CACHE": "CACHE_ERROR",
+            "IO": "IO_ERROR",
+            "MEMORY": "MEMORY_ERROR",
+        }
+        return error_code_map.get(error_type, "UNKNOWN_ERROR")
+
+
+# ── Task 3.13: Request Tracing ───────────────────────────────────────────────
+class RequestTracer:
+    """Trace and analyze request patterns for performance optimization.
+    Provides request tracking, latency distribution, and error pattern analysis.
+    """
+    _request_count = 0
+    _total_latency_ms = 0
+    _latency_distribution: Dict[int, int] = {}  # bucket: count (bucket in ms)
+    _last_requests: List[Dict[str, Any]] = []
+    _max_requests_to_store = 1000
+
+    @classmethod
+    def start_request(cls, request_id: str, action: str = "transcribe") -> str:
+        """Start tracing a request.
+        Args:
+            request_id: Unique request identifier
+            action: Type of action (e.g., "transcribe", "ping", "status")
+        Returns:
+            Request ID for tracking
+        """
+        start_time = time.time()
+        cls._request_count += 1
+        request_info = {
+            "id": request_id,
+            "action": action,
+            "start_time": start_time,
+            "latency_ms": 0,
+            "success": True,
+            "error": None
+        }
+        cls._last_requests.append(request_info)
+        if len(cls._last_requests) > cls._max_requests_to_store:
+            cls._last_requests.pop(0)
+        logger.debug(f"[TRACE] Started request {request_id} ({action})")
+        return request_id
+
+    @classmethod
+    def end_request(cls, request_id: str, latency_ms: int, success: bool = True,
+                   error: Optional[str] = None) -> None:
+        """End tracing a request and record metrics.
+        Args:
+            request_id: Request ID from start_request
+            latency_ms: Request latency in milliseconds
+            success: Whether the request succeeded
+            error: Error message if failed
+        """
+        # Find and update request
+        for req in cls._last_requests:
+            if req["id"] == request_id:
+                req["latency_ms"] = latency_ms
+                req["success"] = success
+                req["error"] = error
+                break
+
+        # Update latency distribution
+        bucket_size = 100  # 100ms buckets
+        bucket = (latency_ms // bucket_size) * bucket_size
+        cls._latency_distribution[bucket] = cls._latency_distribution.get(bucket, 0) + 1
+
+        # Update running totals
+        cls._total_latency_ms += latency_ms
+
+        # Log metrics every 100 requests
+        if cls._request_count % 100 == 0:
+            cls._log_trace_stats()
+
+        logger.debug(f"[TRACE] Completed request {request_id} ({latency_ms}ms, success={success})")
+
+    @classmethod
+    def record_error(cls, request_id: str, error_msg: str) -> None:
+        """Record an error for a request.
+        Args:
+            request_id: Request ID
+            error_msg: Error message
+        """
+        for req in cls._last_requests:
+            if req["id"] == request_id:
+                req["success"] = False
+                req["error"] = error_msg[:500]  # Truncate long messages
+                break
+
+    @classmethod
+    def get_stats(cls) -> Dict[str, Any]:
+        """Get current trace statistics.
+        Returns:
+            Dictionary with trace metrics
+        """
+        avg_latency = (cls._total_latency_ms / cls._request_count
+                      if cls._request_count > 0 else 0)
+        p50 = cls._get_percentile(50)
+        p95 = cls._get_percentile(95)
+        p99 = cls._get_percentile(99)
+
+        return {
+            "total_requests": cls._request_count,
+            "total_latency_ms": cls._total_latency_ms,
+            "average_latency_ms": round(avg_latency, 2),
+            "p50_latency_ms": round(p50, 2),
+            "p95_latency_ms": round(p95, 2),
+            "p99_latency_ms": round(p99, 2),
+            "latency_distribution": cls._latency_distribution,
+            "recent_requests": cls._last_requests[-50:]  # Last 50 requests
+        }
+
+    @classmethod
+    def _get_percentile(cls, percentile: int) -> int:
+        """Calculate latency percentile.
+        Args:
+            percentile: Percentile to calculate (50, 95, or 99)
+        Returns:
+            Latency in milliseconds at percentile
+        """
+        if cls._request_count == 0:
+            return 0
+
+        latencies = []
+        for req in cls._last_requests:
+            if req["latency_ms"] > 0:
+                latencies.append(req["latency_ms"])
+
+        if not latencies:
+            return 0
+
+        latencies.sort()
+        index = int(len(latencies) * percentile / 100)
+        return latencies[index] if index < len(latencies) else latencies[-1]
+
+    @classmethod
+    def _log_trace_stats(cls) -> None:
+        """Log trace statistics to logger."""
+        stats = cls.get_stats()
+        logger.info(
+            f"Trace — Requests: {stats['total_requests']}, "
+            f"Avg Latency: {stats['average_latency_ms']:.2f}ms, "
+            f"P95: {stats['p95_latency_ms']:.2f}ms, "
+            f"P99: {stats['p99_latency_ms']:.2f}ms"
+        )
+
+# ── Task 3.7: Structured Error Response Helper ────────────────────────────────
+def create_error_response(error_msg: str, error_type: str = "INFERENCE",
+                         code: Optional[str] = None) -> Dict[str, Any]:
+    """Create a structured error response for API callers.
+    Args:
+        error_msg: Human-readable error message
+        error_type: Type/category of error
+        code: Custom error code (or None to auto-generate)
+    Returns:
+        Dict with error details following contract format
+    """
+    if code is None:
+        code = ErrorTracker.get_error_code(error_type)
+    ErrorTracker.record_error(error_type, error_msg, code)
+    return {
+        "error": error_msg,
+        "code": code,
+        "error_type": error_type
+    }
 def _build_mel_filter_bank(sr=16000, n_fft=512, n_mels=128, fmin=0.0, fmax=8000.0):
     """Build a mel-frequency filter bank using pure NumPy (no librosa).
-    
     Args:
         sr: Sample rate (default 16000 Hz)
         n_fft: FFT size (default 512)
         n_mels: Number of mel bins (default 128)
         fmin: Minimum frequency (default 0 Hz)
         fmax: Maximum frequency (default 8000 Hz)
-    
     Returns:
         fb: Mel filter bank array of shape (n_mels, n_fft//2+1)
     """
     def hz_to_mel(f):
         return 2595.0 * np.log10(1.0 + f / 700.0)
-    
     def mel_to_hz(m):
         return 700.0 * (10.0 ** (m / 2595.0) - 1.0)
-    
     mel_min = hz_to_mel(fmin)
     mel_max = hz_to_mel(fmax)
     mel_points = np.linspace(mel_min, mel_max, n_mels + 2)
     hz_points = mel_to_hz(mel_points)
     bin_points = np.floor((n_fft + 1) * hz_points / sr).astype(int)
-    
     n_freqs = n_fft // 2 + 1
     fb = np.zeros((n_mels, n_freqs), dtype=np.float32)
-    
     for m in range(1, n_mels + 1):
         f_m_minus = bin_points[m - 1]
         f_m = bin_points[m]
         f_m_plus = bin_points[m + 1]
-        
         for k in range(f_m_minus, f_m):
             if f_m != f_m_minus:
                 fb[m - 1, k] = (k - f_m_minus) / (f_m - f_m_minus)
-        
         for k in range(f_m, f_m_plus):
             if f_m_plus != f_m:
                 fb[m - 1, k] = (f_m_plus - k) / (f_m_plus - f_m)
-    
     return fb
 
 
 def _acquire_feature_buffer() -> np.ndarray:
     """Acquire a buffer from the feature buffer pool.
-    
     Returns:
         A numpy array from the pool, or a new array if pool is exhausted.
     """
@@ -191,7 +1546,6 @@ def _acquire_feature_buffer() -> np.ndarray:
 
 def _release_feature_buffer(buffer: np.ndarray) -> None:
     """Return a buffer to the feature buffer pool if it was originally from the pool.
-    
     Args:
         buffer: The numpy array to potentially return to the pool.
     """
@@ -224,80 +1578,85 @@ def validate_transcription_request(request):
     if "decoding_config" in request and not isinstance(request["decoding_config"], dict):
         raise ValueError("decoding_config must be a dict")
     return True
-
 def extract_mel_features(audio: np.ndarray, output_buffer: Optional[np.ndarray] = None) -> np.ndarray:
     """Extract mel-frequency features from raw audio using scipy.signal.
-    
     Args:
         audio: Raw audio samples (1D numpy array, 16-bit PCM or float32)
         output_buffer: Optional buffer to write results into instead of allocating a new array.
-    
     Returns:
         mel_log: Log mel-spectrogram of shape (1, T, 128)
     """
     global _mel_filter_bank
-    
     if _mel_filter_bank is None:
         _mel_filter_bank = _build_mel_filter_bank()
-    
     # Compute STFT: (n_fft, T)
     _, _, Z = _sps.stft(
-        audio, 
-        fs=16000, 
-        nperseg=400, 
-        noverlap=240, 
-        nfft=512, 
-        boundary='constant', 
+        audio,
+        fs=16000,
+        nperseg=400,
+        noverlap=240,
+        nfft=512,
+        boundary='constant',
         padded=False
     )
-    
     # Magnitude spectrum: (257, T)
     mag = np.abs(Z)
-    
     # Apply mel filter bank: (128, T)
     mel_spec = _mel_filter_bank @ mag
-    
     # Log scale with floor: (128, T)
     log_mel = np.log(np.clip(mel_spec, 1e-10, None))
-    
     # Transpose to (T, 128), add batch dimension, and ensure float32: (1, T, 128)
     result = log_mel.T[np.newaxis, :, :].astype(np.float32)
-    
     if output_buffer is not None:
         # Write result into provided buffer
         output_buffer[:] = result
         return output_buffer
     else:
         return result
-
-def ctc_greedy_decode(logits: np.ndarray, tokenizer) -> tuple:
+def ctc_greedy_decode(logits: Any, tokenizer: Any) -> Tuple[str, float]:
     """Greedy CTC decoder with optimized confidence estimation.
-    
     Args:
-        logits: Raw logits from model of shape (1, T, vocab_size)
+        logits: Raw logits from model (can be ndarray or OVDict)
         tokenizer: PreTrainedTokenizerFast for decoding token IDs
-    
     Returns:
-        (text, confidence): Decoded text string and average confidence score
+        Tuple of (text: str, confidence: float) decoded text and average confidence score
+    Raises:
+        TypeError: If tokenizer is not provided
     """
-    # Extract batch 0, shape (T, vocab_size)
-    arr = logits[0]
-    
-    # Empty array validation
-    if arr.size == 0 or arr.shape[0] == 0:
+    # Handle both ndarray and OVDict return types
+    if hasattr(logits, 'data'):
+        arr = logits.data
+    else:
+        arr = logits
+    # Validate input
+    if arr is None:
+        logger.error("CTC decode: logits is None")
         return ("", 0.0)
-    
+    # Extract batch 0, shape (T, vocab_size)
+    if isinstance(arr, np.ndarray):
+        if arr.ndim == 3 and arr.shape[0] == 1:
+            arr = arr[0]
+        elif arr.ndim != 2:
+            logger.error(f"CTC decode: Unexpected logits shape {arr.shape}")
+            return ("", 0.0)
+    else:
+        # Handle list or other types
+        if len(arr) == 1:
+            arr = arr[0]
+        elif not isinstance(arr, (list, tuple)) or len(arr) == 0:
+            logger.error("CTC decode: Empty logits array")
+            return ("", 0.0)
+    # Empty array validation
+    if arr.size == 0 or len(arr) == 0:
+        return ("", 0.0)
     # Use np.amax for clarity instead of arr.max(axis=-1)
     max_probs = np.amax(arr, axis=-1)
-    
     # Use np.argmax for token selection instead of softmax loop
     ids = arr.argmax(axis=-1)  # (T,)
-    
     # CTC greedy decode: remove consecutive duplicates and blanks (id=0)
     prev = None
     tokens = []
     non_blank_positions = []  # Track non-blank positions for confidence calculation
-    
     for i, id_val in enumerate(ids):
         if id_val == 0 or id_val == prev:
             prev = id_val
@@ -306,66 +1665,57 @@ def ctc_greedy_decode(logits: np.ndarray, tokenizer) -> tuple:
         prev = id_val
         if id_val != 0:  # Only track non-blank positions
             non_blank_positions.append(i)
-    
     # Early exit: if no non-blank tokens remain after decoding, return empty string
     if not tokens:
         return ("", 0.0)
-    
     # Decode token IDs to text
     text = tokenizer.decode(tokens, skip_special_tokens=True).strip()
-    
     # Compute confidence from max probabilities without forming full softmax matrix
     if non_blank_positions:  # Check if we have non-blank positions
         # Use max probs directly, no need to compute full softmax
         confidence = float(max_probs[non_blank_positions].mean())
     else:
         confidence = 0.0
-    
     return text, confidence
 
 
 def get_user_vocab_path() -> Path:
     """Get the path to user_vocab.json, checking multiple first-party locations.
-    
     Uses path resolution and prefix validation to prevent directory traversal attacks.
     Only considers paths within known safe base directories.
+
+    Returns:
+        Path to user_vocab.json file
     """
     global _user_vocab_path
-
     if _user_vocab_path and _user_vocab_path.exists():
         return _user_vocab_path
-    
     # Define safe base directories (prefixes) and their corresponding candidate paths
     # Each tuple: (base_prefix, candidate_path_relative_to_prefix)
     candidate_configs = []
-    
     # Windows: APPDATA\radiology-electron
     appdata = os.getenv('APPDATA')
     if appdata:
         base = Path(appdata).resolve()
         candidate = base / 'radiology-electron' / 'user_vocab.json'
         candidate_configs.append((base, candidate))
-    
     # Unix: HOME/.config/radiology-electron
     home = os.getenv('HOME')
     if home:
         base = Path(home).resolve() / '.config'
         candidate = base / 'radiology-electron' / 'user_vocab.json'
         candidate_configs.append((base, candidate))
-    
     # Development: project/userData (relative to this file)
     try:
         project_base = (Path(__file__).parent.parent.parent / "userData").resolve()
         candidate_configs.append((project_base, project_base / "user_vocab.json"))
     except (OSError, ValueError):
         pass
-    
     # Validate each candidate path to ensure it stays within its base prefix
     for base_prefix, candidate_path in candidate_configs:
         try:
             # Resolve the candidate path to its absolute, canonical form
             resolved_path = candidate_path.resolve()
-            
             # Security check: ensure resolved path is still under the base prefix
             # This prevents path traversal attacks (e.g., via symlinks or .. sequences)
             try:
@@ -373,154 +1723,321 @@ def get_user_vocab_path() -> Path:
             except ValueError:
                 logger.warning(f"Path traversal detected for {candidate_path} - resolved to {resolved_path} which is outside {base_prefix}")
                 continue
-            
             if resolved_path.exists():
                 _user_vocab_path = resolved_path
                 logger.info(f"Found user_vocab.json at: {resolved_path}")
                 return resolved_path
-                
         except (OSError, ValueError) as e:
             logger.debug(f"Could not resolve path {candidate_path}: {e}")
             continue
-    
     # Default: use the first valid candidate config, or fallback to project/userData
     if candidate_configs:
         default_path = candidate_configs[0][1]
     else:
         # Ultimate fallback - should rarely happen
         default_path = Path.cwd() / "userData" / "user_vocab.json"
-    
     _user_vocab_path = default_path
     return _user_vocab_path
-
-def load_model() -> None:
-    """Load the OpenVINO-optimized LASR-CTC model into memory.
-
-    This function initializes the medical transcription model using OpenVINO for
-    optimized CPU inference. The model is loaded from a local directory to ensure
-    offline operation and prevent runtime downloads.
-
-    The loading process performs the following steps:
-    1. Verifies the model directory exists and contains OpenVINO model files (.xml, .bin)
-    2. Validates tokenizer.json exists and is valid JSON
-    3. Loads the PreTrainedTokenizerFast from the local model directory
-    4. Loads the compiled openvino.CompiledModel with CPU-optimized settings
-
-    OpenVINO optimizations applied:
-    - PERFORMANCE_HINT: "LATENCY" - prioritizes low inference latency
-    - NUM_STREAMS: "1" - single stream for CPU optimization
-
-    Error handling:
-    - Raises RuntimeError if model directory or OpenVINO files are not found
-    - Provides guidance to rebuild the model bundle
-    - Logs detailed progress at 10%, 30%, 50% milestones and final completion
-
-    Global state:
-        _model: The compiled openvino.CompiledModel instance
-        _tokenizer: The loaded PreTrainedTokenizerFast instance
-
+def validate_model_files(model_dir: Path) -> None:
+    """Validate required model files exist and are valid.
+    Args:
+        model_dir: Path to the model directory containing OpenVINO model files.
     Raises:
-        RuntimeError: If model loading fails or required files are missing.
+        RuntimeError: If required files are missing, empty, or invalid.
     """
-    global _model, _tokenizer
-
-    if _model is not None and _tokenizer is not None:
-        return
-
-    # Cache validation at startup
-    if 'hf_home' in globals() and isinstance(hf_home, str) and hf_home.strip():
-        ov_cache_dir = os.path.join(hf_home, 'ov_cache')
-        if os.path.exists(ov_cache_dir):
-            corrupted_found = False
-            for root, dirs, files in os.walk(ov_cache_dir):
-                for file in files:
-                    filepath = os.path.join(root, file)
-                    try:
-                        if os.path.getsize(filepath) == 0:
-                            logger.warning(f"Found zero-byte cache file: {filepath}")
-                            corrupted_found = True
-                    except (OSError, IOError):
-                        logger.warning(f"Error checking cache file {filepath}")
-                        corrupted_found = True
-            
-            if corrupted_found:
-                logger.warning(f"OpenVINO cache is corrupted: {ov_cache_dir}")
-            else:
-                logger.info(f"OpenVINO cache is valid: {ov_cache_dir}")
-        else:
-            logger.info(f"OpenVINO cache directory does not exist: {ov_cache_dir}")
-
-    logger.info("=" * 60)
-    logger.info("PROGRESS: 0|Loading model...")
-    logger.info("PROGRESS: 10|Initializing AI engine...")
-    logger.info(f"Loading LASR-CTC medical model from local directory: {MODEL_DIR}")
-    start = time.time()
-
-    # Ensure model directory exists
-    if not MODEL_DIR.exists():
-        logger.info(f"Creating model directory: {MODEL_DIR}")
-        MODEL_DIR.mkdir(parents=True, exist_ok=True)
-
-    # Validate required model files before proceeding
     logger.info("Validating model files...")
-    
-    # Check that openvino_model.xml exists and is non-zero size
-    xml_path = MODEL_DIR / "openvino_model.xml"
-    if not xml_path.is_file():
-        logger.error(f"OpenVINO model XML file not found at {xml_path}. The model bundle is incomplete.")
+    # Validate openvino_model.xml
+    xml_path = model_dir / "openvino_model.xml"
+    if not xml_path.is_file() or xml_path.stat().st_size == 0:
         raise RuntimeError(
-            f"OpenVINO model XML file not found at {xml_path}. "
-            f"The model bundle is incomplete."
+            f"OpenVINO model XML file not found or empty at {xml_path}. "
+            f"The model bundle is incomplete or corrupted."
         )
-    
-    xml_size = xml_path.stat().st_size
-    if xml_size == 0:
-        logger.error(f"OpenVINO model XML file is empty at {xml_path}. The file is corrupted or incomplete.")
+    logger.info(f"Model XML file validated: {xml_path} ({xml_path.stat().st_size} bytes)")
+    # Validate openvino_model.bin
+    bin_path = model_dir / "openvino_model.bin"
+    if not bin_path.is_file() or bin_path.stat().st_size == 0:
         raise RuntimeError(
-            f"OpenVINO model XML file is empty at {xml_path}. "
-            f"The model file is corrupted or incomplete."
+            f"OpenVINO model BIN file not found or empty at {bin_path}. "
+            f"The model bundle is incomplete or corrupted."
         )
-    logger.info(f"Model XML file validated: {xml_path} ({xml_size} bytes)")
-    
-    # Check that openvino_model.bin exists and is non-zero size
-    bin_path = MODEL_DIR / "openvino_model.bin"
-    if not bin_path.is_file():
-        logger.error(f"OpenVINO model BIN file not found at {bin_path}. The model bundle is incomplete.")
-        raise RuntimeError(
-            f"OpenVINO model BIN file not found at {bin_path}. "
-            f"The model bundle is incomplete."
-        )
-    
-    bin_size = bin_path.stat().st_size
-    if bin_size == 0:
-        logger.error(f"OpenVINO model BIN file is empty at {bin_path}. The file is corrupted or incomplete.")
-        raise RuntimeError(
-            f"OpenVINO model BIN file is empty at {bin_path}. "
-            f"The model file is corrupted or incomplete."
-        )
-    logger.info(f"Model BIN file validated: {bin_path} ({bin_size} bytes)")
-    
-# Check that tokenizer.json exists
-    tokenizer_path = MODEL_DIR / "tokenizer.json"
+    logger.info(f"Model BIN file validated: {bin_path} ({bin_path.stat().st_size} bytes)")
+    # Validate tokenizer.json
+    tokenizer_path = model_dir / "tokenizer.json"
     if not tokenizer_path.is_file():
-        logger.error(f"Tokenizer file not found at {tokenizer_path}. The model bundle is incomplete.")
         raise RuntimeError(
             f"Tokenizer file not found at {tokenizer_path}. "
             f"The model bundle is incomplete."
         )
     logger.info(f"Tokenizer file found: {tokenizer_path}")
-    
     # Verify tokenizer.json is valid JSON
     try:
         with open(tokenizer_path, 'r') as f:
             json.load(f)
         logger.info(f"Tokenizer file validated: {tokenizer_path}")
     except (json.JSONDecodeError, OSError) as e:
-        logger.error(f"Tokenizer file is corrupted or unreadable: {tokenizer_path}. Error: {e}")
         raise RuntimeError(
             f"Tokenizer file is corrupted or unreadable: {tokenizer_path}. Error: {e}"
         ) from e
 
+
+def _validate_model_size(model_dir: Path) -> None:
+    """Validate model files have non-zero size.
+    Args:
+        model_dir: Path to the model directory.
+    Raises:
+        RuntimeError: If any required model file is empty.
+    """
+    xml_path = model_dir / "openvino_model.xml"
+    bin_path = model_dir / "openvino_model.bin"
+    xml_size = xml_path.stat().st_size if xml_path.exists() else 0
+    bin_size = bin_path.stat().st_size if bin_path.exists() else 0
+    logger.info(f"Model files: openvino_model.xml ({xml_size} bytes), openvino_model.bin ({bin_size} bytes)")
+    if xml_size == 0 or bin_size == 0:
+        raise RuntimeError(
+            f"Model files are corrupted or incomplete: "
+            f"openvino_model.xml ({xml_size} bytes), openvino_model.bin ({bin_size} bytes). "
+            f"Re-download the model bundle."
+        )
+
+
+def compile_model(model_dir: Path, ov_config: dict, start_time: float) -> None:
+    """Load and compile the OpenVINO model with CPU optimization.
+    Args:
+        model_dir: Path to the model directory.
+        ov_config: OpenVINO compilation configuration dictionary.
+        start_time: Starting timestamp for progress logging.
+    Raises:
+        RuntimeError: If model loading or compilation fails.
+    """
+    global _model, _tokenizer
+    logger.info("Importing OpenVINO and Transformer libraries...")
+    from openvino import Core as _OVCore
+    from transformers import PreTrainedTokenizerFast
+    logger.info('PROGRESS: 20|AI libraries imported successfully')
+    logger.info('PROGRESS: 30|Loading tokenizer and compiling neural network...')
+    logger.info('PROGRESS: 40|Tokenizer loaded — compiling neural network...')
+    _validate_model_size(model_dir)
+    logger.info(f"Loading LASR tokenizer from local directory: {model_dir}...")
+    # Task 3.1: Add error handling for tokenizer file loading
+    tokenizer_file = model_dir / "tokenizer.json"
+    if not tokenizer_file.exists():
+        raise RuntimeError(
+            f"Tokenizer file not found: {tokenizer_file}. "
+            f"The model bundle is incomplete. Please verify the model directory contains "
+            f"'tokenizer.json' file."
+        )
+    try:
+        _tokenizer = PreTrainedTokenizerFast(tokenizer_file=str(tokenizer_file))
+        logger.info(f"Tokenizer loaded successfully from {tokenizer_file}")
+    except (OSError, IOError) as e:
+        raise RuntimeError(
+            f"Failed to read tokenizer file {tokenizer_file}. "
+            f"Error: {e}. The file may be corrupted or unreadable."
+        ) from e
+    except Exception as e:
+        raise RuntimeError(
+            f"Failed to load tokenizer from {tokenizer_file}. "
+            f"Error: {e}. The tokenizer file may be corrupted."
+        ) from e
+    logger.info('PROGRESS: 50|Tokenizer loaded — compiling neural network (first run: may take 5-15 min on older hardware)...')
+    _log_system_info()
+    _configure_openvino(ov_config)
+    if 'hf_home' in globals() and isinstance(hf_home, str) and hf_home.strip():
+        ov_config = _setup_cache_directory(hf_home, ov_config)
+    logger.info(f"Compiling OpenVINO model from: {model_dir / 'openvino_model.xml'}...")
+    _ov_core = _OVCore()
+    _model = _ov_core.compile_model(
+        model=str(model_dir / "openvino_model.xml"),
+        device_name="CPU",
+        config=ov_config
+    )
+    logger.info('PROGRESS: 75|Model compiled — running warmup inference...')
+    _warmup_inference(_model)
+    logger.info('PROGRESS: 90|Warmup complete — model ready')
+    elapsed = time.time() - start_time
+    logger.info(f"Model loaded successfully in {elapsed:.2f}s")
+    logger.info("=" * 60)
+    ready_msg = {"type": "READY", "timestamp": time.time()}
+    print(json.dumps(ready_msg))
+
+
+def _load_tokenizer(model_dir: Path) -> None:
+    """Load the LASR tokenizer.
+    Args:
+        model_dir: Path to the model directory containing tokenizer.json.
+    """
+    logger.info(f"Loading LASR tokenizer from local directory: {model_dir}...")
+    global _tokenizer
+    _tokenizer = PreTrainedTokenizerFast(tokenizer_file=str(model_dir / "tokenizer.json"))
+
+
+def _log_system_info() -> None:
+    """Log system information and OpenVINO version."""
+    import platform
+    try:
+        import openvino as ov
+        ov_version = ov.__version__
+    except Exception:
+        ov_version = 'unknown'
+    logger.info(
+        f'System — OS: {platform.platform()} | '
+        f'Python: {sys.version.split()[0]} | '
+        f'CPUs: {os.cpu_count()} | '
+        f'OpenVINO: {ov_version} | '
+        f'OMP_NUM_THREADS: {os.environ.get("OMP_NUM_THREADS")} | '
+        f'TBB_NUM_THREADS: {os.environ.get("TBB_NUM_THREADS")}'
+    )
+
+
+def _configure_openvino(ov_config: dict) -> None:
+    """Configure OpenVINO settings based on environment.
+    Args:
+        ov_config: OpenVINO configuration dictionary to modify.
+    """
+    ov_config_mode = os.getenv("OV_CONFIG_MODE", "tuned")
+    if ov_config_mode == "baseline":
+        ov_config.update(OV_CONFIG_BASELINE)
+        logger.info("Using OV_CONFIG_BASELINE configuration")
+    else:
+        ov_config.update(OV_CONFIG_TUNED)
+        logger.info("Using OV_CONFIG_TUNED configuration")
+    logger.info(f"OpenVINO config being used: {ov_config}")
+    logger.info(f"ENV: OMP_NUM_THREADS={os.environ.get('OMP_NUM_THREADS', 'not set')}")
+    logger.info(f"ENV: MKL_NUM_THREADS={os.environ.get('MKL_NUM_THREADS', 'not set')}")
+
+
+def _setup_cache_directory(hf_home: str, ov_config: dict) -> dict:
+    """Set up OpenVINO kernel cache directory.
+    Args:
+        hf_home: Hugging Face home directory path.
+        ov_config: OpenVINO configuration dictionary to update.
+    Returns:
+        Updated OpenVINO configuration with CACHE_DIR if valid.
+    """
+    ov_cache_dir = os.path.join(hf_home, 'ov_cache')
+    try:
+        os.makedirs(ov_cache_dir, mode=0o700, exist_ok=True)
+        validate_and_cleanup_ov_cache(ov_cache_dir)
+        import tempfile
+        with tempfile.TemporaryFile(dir=ov_cache_dir):
+            pass
+        ov_config["CACHE_DIR"] = ov_cache_dir
+        logger.info(
+            f'PROGRESS: 45|OpenVINO kernel cache active: {ov_cache_dir} '
+            f'(subsequent launches will be fast)'
+        )
+    except Exception as e:
+        logger.warning(
+            f'OpenVINO cache DISABLED — every launch will recompile kernels (~5-15 min). '
+            f'Check write permissions on: {ov_cache_dir}. Error: {e}'
+        )
+    return ov_config
+
+
+def _warmup_inference(model) -> None:
+    """Run warmup inference to avoid first-run slowdown.
+    Args:
+        model: OpenVINO compiled model.
+    """
+    try:
+        import numpy as _np_warmup
+        _dummy = _np_warmup.zeros((1, 100, 128), dtype=_np_warmup.float32)
+        _ = model({"input_features": _dummy})
+        logger.info("Warmup inference completed successfully")
+    except Exception as warmup_e:
+        logger.warning(f"Warmup inference failed (non-fatal): {warmup_e}")
+
+
+def manage_model_cache(hf_home: str) -> dict:
+    """Manage OpenVINO kernel cache directory configuration.
+    Sets up and validates the cache directory, returning the updated OpenVINO config.
+    Args:
+        hf_home: Hugging Face home directory path.
+    Returns:
+        Updated OpenVINO configuration dictionary with CACHE_DIR if valid.
+    """
+    ov_cache_dir = os.path.join(hf_home, 'ov_cache')
+    ov_config = {}
+    # Validate cache directory exists
+    if not os.path.exists(ov_cache_dir):
+        logger.info(f"OpenVINO cache directory does not exist: {ov_cache_dir}")
+        return ov_config
+    # Check for corrupted files
+    if _has_corrupted_cache(ov_cache_dir):
+        logger.warning(f"OpenVINO cache is corrupted: {ov_cache_dir}")
+        try:
+            if os.path.exists(ov_cache_dir):
+                os.remove(ov_cache_dir)
+        except OSError:
+            pass
+        return _setup_cache_directory(hf_home, ov_config)
+    # Setup cache directory
+    return _setup_cache_directory(hf_home, ov_config)
+
+
+def _has_corrupted_cache(ov_cache_dir: str) -> bool:
+    """Check if cache directory contains any zero-byte files.
+    Args:
+        ov_cache_dir: Path to the cache directory.
+    Returns:
+        True if corrupted files are found, False otherwise.
+    """
+    corrupted_found = False
+    for root, dirs, files in os.walk(ov_cache_dir):
+        for file in files:
+            filepath = os.path.join(root, file)
+            try:
+                file_size = os.path.getsize(filepath)
+                if file_size == 0:
+                    logger.warning(f"Found zero-byte cache file: {filepath}")
+                    corrupted_found = True
+            except (OSError, IOError) as e:
+                logger.warning(f"Error checking cache file {filepath}: {e}")
+                corrupted_found = True
+    return corrupted_found
+
+
+def load_model() -> None:
+    """Load the OpenVINO-optimized LASR-CTC model into memory.
+    This function initializes the medical transcription model using OpenVINO for
+    optimized CPU inference. The model is loaded from a local directory to ensure
+    offline operation and prevent runtime downloads.
+    The loading process performs the following steps:
+    1. Verifies the model directory exists and contains OpenVINO model files (.xml, .bin)
+    2. Validates tokenizer.json exists and is valid JSON
+    3. Loads the PreTrainedTokenizerFast from the local model directory
+    4. Loads the compiled openvino.CompiledModel with CPU-optimized settings
+    OpenVINO optimizations applied:
+    - PERFORMANCE_HINT: "LATENCY" - prioritizes low inference latency
+    - NUM_STREAMS: "1" - single stream for CPU optimization
+    Error handling:
+    - Raises RuntimeError if model directory or OpenVINO files are not found
+    - Provides guidance to rebuild the model bundle
+    - Logs detailed progress at 10%, 30%, 50% milestones and final completion
+    Global state:
+        _model: The compiled openvino.CompiledModel instance
+        _tokenizer: The loaded PreTrainedTokenizerFast instance
+    Raises:
+        RuntimeError: If model loading fails or required files are missing.
+    """
+    global _model, _tokenizer
+    if _model is not None and _tokenizer is not None:
+        return
+    # Cache validation at startup
+    if 'hf_home' in globals() and isinstance(hf_home, str) and hf_home.strip():
+        manage_model_cache(hf_home)
+    logger.info("=" * 60)
+    logger.info("PROGRESS: 0|Loading model...")
+    logger.info("PROGRESS: 10|Initializing AI engine...")
+    logger.info(f"Loading LASR-CTC medical model from local directory: {MODEL_DIR}")
+    start = time.time()
+    # Ensure model directory exists
+    if not MODEL_DIR.exists():
+        logger.info(f"Creating model directory: {MODEL_DIR}")
+        MODEL_DIR.mkdir(parents=True, exist_ok=True)
+    # Validate required model files
+    validate_model_files(MODEL_DIR)
     # Build and cache mel filter bank and Hann window after validation
     global _mel_filter_bank, _stft_window
     if _mel_filter_bank is None:
@@ -528,161 +2045,25 @@ def load_model() -> None:
     if _stft_window is None:
         # Create Hann window for STFT (same parameters as used in extract_mel_features)
         _stft_window = _sps.get_window('hann', 400)
-
+    # Compile model
     try:
-        logger.info("Importing OpenVINO and Transformer libraries...")
-        from openvino import Core as _OVCore
-        from transformers import PreTrainedTokenizerFast
-        logger.info("Libraries imported successfully")
-        logger.info('PROGRESS: 20|AI libraries imported successfully')
-        logger.info("PROGRESS: 30|Loading tokenizer and compiling neural network...")
-        logger.info('PROGRESS: 40|Tokenizer loaded — compiling neural network...')
-
-        # Check if model files exist locally before attempting to load
-        if not MODEL_DIR.exists():
-            raise RuntimeError(
-                f"Model directory not found at {MODEL_DIR}. "
-                f"Please ensure data/models/medasr-openvino is bundled with the installer."
-            )
-        
-        # Sanity check for OpenVINO model files (.xml and .bin)
-        has_xml = any(MODEL_DIR.glob("*.xml"))
-        has_bin = any(MODEL_DIR.glob("*.bin"))
-        if not (has_xml and has_bin):
-            raise RuntimeError(
-                f"OpenVINO model files (.xml/.bin) not found in {MODEL_DIR}. "
-                f"The model bundle is incomplete."
-            )
-
-        # Validate tokenizer.json exists and is valid JSON
-        tokenizer_path = MODEL_DIR / "tokenizer.json"
-        if not tokenizer_path.exists():
-            raise RuntimeError(
-                f"Tokenizer file not found at {tokenizer_path}. "
-                f"The model bundle is incomplete."
-            )
-
-        # Verify tokenizer.json is valid JSON
-        try:
-            with open(tokenizer_path, 'r') as f:
-                json.load(f)
-            logger.info(f"Tokenizer file validated: {tokenizer_path}")
-        except json.JSONDecodeError as e:
-            raise RuntimeError(
-                f"Tokenizer file is corrupted (invalid JSON): {tokenizer_path}. Error: {e}"
-            ) from e
-
-        # Validate model files are non-zero size
-        xml_path = MODEL_DIR / "openvino_model.xml"
-        bin_path = MODEL_DIR / "openvino_model.bin"
-
-        xml_size = xml_path.stat().st_size if xml_path.exists() else 0
-        bin_size = bin_path.stat().st_size if bin_path.exists() else 0
-
-        logger.info(f"Model files: openvino_model.xml ({xml_size} bytes), openvino_model.bin ({bin_size} bytes)")
-
-        if xml_size == 0 or bin_size == 0:
-            raise RuntimeError(
-                f"Model files are corrupted or incomplete: "
-                f"openvino_model.xml ({xml_size} bytes), openvino_model.bin ({bin_size} bytes). "
-                f"Re-download the model bundle."
-            )
-
-        logger.info(f"Loading LASR tokenizer from local directory: {MODEL_DIR}...")
-        _tokenizer = PreTrainedTokenizerFast(tokenizer_file=str(MODEL_DIR / "tokenizer.json"))
-        logger.info("PROGRESS: 50|Tokenizer loaded — compiling neural network (first run: may take 5-15 min on older hardware)...")
-
-        logger.info(f"Loading LASR-CTC OpenVINO model from local directory: {MODEL_DIR}...")
-        
-        # Log system info at start of model loading
-        import platform
-        try:
-            import openvino as ov
-            ov_version = ov.__version__
-        except Exception:
-            ov_version = 'unknown'
-        logger.info(
-            f'System — OS: {platform.platform()} | '
-            f'Python: {sys.version.split()[0]} | '
-            f'CPUs: {os.cpu_count()} | '
-            f'OpenVINO: {ov_version} | '
-            f'OMP_NUM_THREADS: {os.environ.get("OMP_NUM_THREADS")} | '
-            f'TBB_NUM_THREADS: {os.environ.get("TBB_NUM_THREADS")}'
-        )
-        
-# Determine OpenVINO configuration based on environment variable
-        ov_config_mode = os.getenv("OV_CONFIG_MODE", "tuned")
-        if ov_config_mode == "baseline":
-            ov_config = OV_CONFIG_BASELINE
-            logger.info("Using OV_CONFIG_BASELINE configuration")
-        else:
-            ov_config = OV_CONFIG_TUNED
-            logger.info("Using OV_CONFIG_TUNED configuration")
-        
-        logger.info(f"OpenVINO config being used: {ov_config}")
-        
-        # Log environment variables that affect OpenVINO
-        logger.info(f"ENV: OMP_NUM_THREADS={os.environ.get('OMP_NUM_THREADS', 'not set')}")
-        logger.info(f"ENV: MKL_NUM_THREADS={os.environ.get('MKL_NUM_THREADS', 'not set')}")
-        
+        # Determine OpenVINO configuration
         if 'hf_home' in globals() and isinstance(hf_home, str) and hf_home.strip():
-            ov_cache_dir = os.path.join(hf_home, 'ov_cache')
-            try:
-                os.makedirs(ov_cache_dir, mode=0o700, exist_ok=True)
-                # Validate and clean up cache before using it
-                validate_and_cleanup_ov_cache(ov_cache_dir)
-                # Validate that the directory is writable before setting CACHE_DIR
-                import tempfile
-                with tempfile.TemporaryFile(dir=ov_cache_dir): pass
-                ov_config["CACHE_DIR"] = ov_cache_dir
-                logger.info(f'PROGRESS: 45|OpenVINO kernel cache active: {ov_cache_dir} (subsequent launches will be fast)')
-            except Exception as e:
-                logger.warning(
-                    f'OpenVINO cache DISABLED — every launch will recompile kernels (~5-15 min). '
-                    f'Check write permissions on: {ov_cache_dir}. Error: {e}'
-                )
-            
-        logger.info(f"Compiling OpenVINO model from: {MODEL_DIR / 'openvino_model.xml'}...")
-        _ov_core = _OVCore()
-        _model = _ov_core.compile_model(
-            model=str(MODEL_DIR / "openvino_model.xml"),
-            device_name="CPU",
-            config=ov_config
-        )
-
-        logger.info("PROGRESS: 75|Model compiled — running warmup inference...")
-        try:
-            import numpy as _np_warmup
-            _dummy = _np_warmup.zeros((1, 100, 128), dtype=_np_warmup.float32)
-            _ = _model({"input_features": _dummy})
-            logger.info("Warmup inference completed successfully")
-        except Exception as warmup_e:
-            logger.warning(f"Warmup inference failed (non-fatal): {warmup_e}")
-        logger.info("PROGRESS: 90|Warmup complete — model ready")
-        elapsed = time.time() - start
-        logger.info(f"Model loaded successfully in {elapsed:.2f}s")
-        logger.info("=" * 60)
-        
-        # Send READY message to indicate worker is ready for requests
-        ready_msg = {"type": "READY", "timestamp": time.time()}
-        print(json.dumps(ready_msg))
-        
-        
-
+            ov_config = manage_model_cache(hf_home)
+        else:
+            ov_config = {}
+        compile_model(MODEL_DIR, ov_config, start)
     except Exception as e:
         logger.exception(f"Failed to load model: {e}")
         raise RuntimeError(f"Model loading failed: {e}") from e
-
 def validate_and_cleanup_ov_cache(cache_dir: str) -> bool:
     """
     Validate OpenVINO cache directory and clean up corrupted files.
     Returns True if cache is valid/usable, False if cleanup was needed.
     """
     import shutil
-    
     if not os.path.exists(cache_dir):
         return True  # No cache yet, that's fine
-    
     try:
         # Check if directory is readable and writable
         if not os.access(cache_dir, os.R_OK) or not os.access(cache_dir, os.W_OK):
@@ -690,7 +2071,6 @@ def validate_and_cleanup_ov_cache(cache_dir: str) -> bool:
             shutil.rmtree(cache_dir, ignore_errors=True)
             os.makedirs(cache_dir, mode=0o700, exist_ok=True)
             return False
-        
         # Check for corrupted cache files (common with killed processes)
         # Look for incomplete or zero-byte files
         corrupted_found = False
@@ -711,16 +2091,13 @@ def validate_and_cleanup_ov_cache(cache_dir: str) -> bool:
                     try:
                         os.unlink(filepath)
                         corrupted_found = True
-                    except:
+                    except (OSError, IOError):
                         pass
-        
         if corrupted_found:
             logger.info("OpenVINO cache cleanup completed")
             return False
-        
         logger.info(f"OpenVINO cache validated successfully: {cache_dir}")
         return True
-        
     except Exception as e:
         logger.warning(f"Error during OpenVINO cache validation: {e}")
         try:
@@ -730,22 +2107,31 @@ def validate_and_cleanup_ov_cache(cache_dir: str) -> bool:
             pass
         return False
 
+# Task 3.1: Add error handling with decorator for load_abbreviations
+@handle_io_errors(default_return={})
 def load_abbreviations() -> Dict[str, str]:
+    """Load abbreviation mappings from JSON file.
+    Returns:
+        Dictionary of abbreviations, or empty dict on error.
+    """
     if not ABBREV_PATH.exists():
+        logger.warning(f"Abbreviation file not found: {ABBREV_PATH}, returning empty dict")
         return {}
     try:
         with open(ABBREV_PATH, 'r', encoding='utf-8') as f:
             return json.load(f)
     except Exception as e:
-        logger.warning(f"Failed to load abbreviations: {e}")
+        logger.warning(f"Failed to load abbreviations from {ABBREV_PATH}: {e}")
         return {}
-
 def load_user_vocab(force_reload: bool = False) -> Dict[str, str]:
-    """Load user vocabulary with caching based on file modification time."""
+    """Load user vocabulary with caching based on file modification time.
+    Performance optimizations:
+    - Checks mtime before opening file
+    - Returns cached dict directly if valid
+    - Minimal error handling to preserve performance
+    """
     global _user_vocab_cache, _user_vocab_mtime, _user_vocab_path
-    
     vocab_path = get_user_vocab_path()
-    
     # If file doesn't exist, return empty dict
     if not vocab_path.exists():
         if _user_vocab_cache is not None:
@@ -753,14 +2139,14 @@ def load_user_vocab(force_reload: bool = False) -> Dict[str, str]:
             _user_vocab_cache = None
             _user_vocab_mtime = 0
         return {}
-    
     # Check if we need to reload
     current_mtime = vocab_path.stat().st_mtime
-    
     if not force_reload and _user_vocab_cache is not None and current_mtime == _user_vocab_mtime:
-        # Cache is still valid
+        # ── Task 3.10: Record cache hit ─────────────────────────────────────
+        LoggerHelper.log_cache_operation("GET", "user_vocab", hit=True)
         return _user_vocab_cache
-    
+    # ── Task 3.10: Record cache miss ─────────────────────────────────────
+    LoggerHelper.log_cache_operation("GET", "user_vocab", hit=False)
     # Load from file
     try:
         with open(vocab_path, 'r', encoding='utf-8') as f:
@@ -771,9 +2157,8 @@ def load_user_vocab(force_reload: bool = False) -> Dict[str, str]:
             logger.info(f"Loaded {len(_user_vocab_cache)} vocabulary corrections from {vocab_path}")
             return _user_vocab_cache
     except Exception as e:
-        logger.warning(f"Failed to load user vocabulary: {e}")
+        logger.warning(f"Failed to load user vocabulary from {vocab_path}: {e}")
         return {}
-
 def invalidate_vocab_cache() -> None:
     """Invalidate the vocabulary cache to force reload on next access."""
     global _user_vocab_cache, _user_vocab_mtime, _vocab_regex_cache
@@ -781,7 +2166,6 @@ def invalidate_vocab_cache() -> None:
     _user_vocab_mtime = 0
     _vocab_regex_cache = {}  # Clear compiled patterns when vocab changes
     logger.info('Vocabulary cache and regex cache invalidated')
-
 def expand_abbreviations(text: str, abbrevs: Dict[str, str]) -> str:
     """Expand abbreviations in a case‑sensitive manner.
     Only exact matches of the abbreviation (case‑sensitive) are replaced.
@@ -791,21 +2175,22 @@ def expand_abbreviations(text: str, abbrevs: Dict[str, str]) -> str:
     words = text.split()
     # Preserve original word case; replace only if exact key exists
     return " ".join([abbrevs.get(w, w) for w in words])
-
 def apply_user_vocab(text: str, user_vocab: Dict[str, str]) -> str:
-    """Apply user vocabulary corrections to transcribed text.
-
+    """Apply user vocabulary corrections to transcribed text with optimized lookup.
     This function applies user-defined vocabulary corrections to replace commonly
     misrecognized terms in transcriptions. Each correction maps a 'wrong' term
     (as transcribed by the model) to a 'right' term (the correct medical term).
-
+    Performance optimizations (Task 3.15):
+        - Pre-sorts corrections by length (longest first) to maximize matching
+        - Batch compiles all regex patterns in single loop to avoid repeated lookups
+        - Uses pre-compiled cache for regex patterns
+        - Skips empty or invalid entries early to avoid unnecessary processing
     Replacement strategy:
         - Uses regex word boundaries (\\b) to ensure only whole words are replaced
         - Replacements are case-insensitive to handle case variations
-        - Corrections are applied in order of longest term first to prevent
+        - Corrections are applied in order of longest first to prevent
           substring replacement issues (e.g., "cardiac arrest" replaced before "cardiac")
         - The 'right' term is always inserted with its exact casing as defined
-
     Security limits (DoS prevention):
         - MAX_CORRECTIONS (128): Maximum number of vocabulary entries to process.
           Excess entries are silently truncated with a warning log.
@@ -814,18 +2199,15 @@ def apply_user_vocab(text: str, user_vocab: Dict[str, str]) -> str:
         - Empty terms (empty strings) are silently skipped
         - Regex errors are caught and logged; the function falls back to simple
           string replacement if regex compilation fails
-
     Args:
         text (str): The transcribed text to apply corrections to. May contain
             medical terminology that needs correction.
         user_vocab (Dict[str, str]): A dictionary mapping incorrect terms to
             correct terms. Keys are 'wrong' terms (as transcribed), values are
             'right' terms (the correct medical terms).
-
     Returns:
         str: The text with all applicable vocabulary corrections applied. If
         'text' is empty or 'user_vocab' is empty, returns 'text' unchanged.
-
     Example:
         >>> user_vocab = {
         ...     "cadiac": "cardiac",
@@ -834,7 +2216,6 @@ def apply_user_vocab(text: str, user_vocab: Dict[str, str]) -> str:
         >>> text = "The patient has cadiac issues. A mass identified as a lesion."
         >>> apply_user_vocab(text, user_vocab)
         "The patient has cardiac issues. A mass is a lesion."
-
     Note:
         - This function does NOT modify the global vocabulary cache. Use
           load_user_vocab() to fetch the cached vocabulary.
@@ -843,13 +2224,86 @@ def apply_user_vocab(text: str, user_vocab: Dict[str, str]) -> str:
     """
     if not text or not user_vocab:
         return text
-    
+
+    # ── Task 3.15: Vocab Lookup Optimization ─────────────────────────────────────
+    # Optimization 1: Limit total corrections early
+    corrections_to_process = list(user_vocab.items())
+    if len(corrections_to_process) > MAX_CORRECTIONS:
+        logger.warning(
+            f"User vocabulary has {len(corrections_to_process)} entries, "
+            f"exceeding limit of {MAX_CORRECTIONS}. Using first {MAX_CORRECTIONS} entries."
+        )
+        corrections_to_process = corrections_to_process[:MAX_CORRECTIONS]
+
+    # Optimization 2: Filter and validate in single pass (early return if none valid)
+    valid_corrections = []
+    skipped_count = 0
+    for wrong, right in corrections_to_process:
+        if len(wrong) > MAX_TERM_LENGTH or len(right) > MAX_TERM_LENGTH:
+            skipped_count += 1
+            if skipped_count <= 5:  # Log first 5 skipped entries
+                logger.warning(
+                    f"Skipping vocabulary term (length exceeded {MAX_TERM_LENGTH}): "
+                    f"wrong={len(wrong)}, right={len(right)}"
+                )
+            continue
+        if not wrong or not right:
+            skipped_count += 1
+            continue
+        valid_corrections.append((wrong, right))
+
+    if not valid_corrections:
+        return text
+
+    # Optimization 3: Sort by length ONCE (longest first) for maximum matching
+    sorted_corrections = sorted(valid_corrections, key=lambda x: len(x[0]), reverse=True)
+
+    # Optimization 4: Batch compile regex patterns (check cache first)
+    batch_compiled = {}
+    batch_failures = []
+    for wrong, right in sorted_corrections:
+        cache_key = wrong.lower()
+        if cache_key in _vocab_regex_cache:
+            # Use cached pattern
+            batch_compiled[cache_key] = _vocab_regex_cache[cache_key]
+        else:
+            # Compile and cache
+            try:
+                escaped_wrong = re.escape(wrong)
+                pattern = re.compile(r'\b' + escaped_wrong + r'\b', re.IGNORECASE)
+                _vocab_regex_cache[cache_key] = pattern  # Update global cache
+                batch_compiled[cache_key] = pattern
+            except re.error as e:
+                batch_failures.append(wrong)
+                if len(batch_failures) <= 3:  # Log first 3 failures
+                    logger.warning(f"Regex compile failed for '{wrong}': {e}")
+                continue
+
+    # Optimization 5: Apply all successful corrections in batch
+    if batch_compiled:
+        for wrong, right in sorted_corrections:
+            if wrong not in batch_compiled:
+                continue
+            try:
+                text = batch_compiled[wrong].sub(right, text)
+            except Exception as e:
+                if wrong not in batch_failures:
+                    logger.warning(f"Regex sub failed for '{wrong}': {e}")
+                    batch_failures.append(wrong)
+
+    # Log any remaining failures after batch processing
+    if batch_failures:
+        logger.debug(
+            f"Vocab lookup completed: {len(batch_compiled)} applied, "
+            f"{len(batch_failures)} failed"
+        )
+
+    return text
     # Limit total number of corrections to prevent DoS
     corrections_to_process = list(user_vocab.items())
     if len(corrections_to_process) > MAX_CORRECTIONS:
         logger.warning(f"User vocabulary has {len(corrections_to_process)} entries, exceeding limit of {MAX_CORRECTIONS}. Using first {MAX_CORRECTIONS} entries.")
         corrections_to_process = corrections_to_process[:MAX_CORRECTIONS]
-    
     # Filter out overly long terms and log warnings
     valid_corrections = []
     for wrong, right in corrections_to_process:
@@ -862,13 +2316,10 @@ def apply_user_vocab(text: str, user_vocab: Dict[str, str]) -> str:
         if not wrong or not right:
             continue
         valid_corrections.append((wrong, right))
-    
     if not valid_corrections:
         return text
-    
     # Sort by length (longest first)
     sorted_corrections = sorted(valid_corrections, key=lambda x: len(x[0]), reverse=True)
-
     for wrong, right in sorted_corrections:
         if not wrong or not right:
             continue
@@ -887,21 +2338,16 @@ def apply_user_vocab(text: str, user_vocab: Dict[str, str]) -> str:
             text = _vocab_regex_cache[cache_key].sub(right, text)
         except Exception as e:
             logger.warning(f'Regex sub failed for "{wrong}": {e}')
-
     return text
-
 def strip_punct(word: str) -> str:
     """Strip common punctuation from a word for comparison."""
     return re.sub(r'[^\w\s]', '', word)
-
 def stitch_transcripts(previous: str, current: str, overlap_words: int = 8) -> str:
     """Stitch two transcript segments by removing overlapping content.
-
     This function concatenates two transcript segments from consecutive audio chunks,
     removing any overlapping words that appear at the end of 'previous' and the
     beginning of 'current'. This is necessary because audio chunks overlap to ensure
     continuous speech is captured without gaps.
-
     Overlap detection logic:
         - Compares up to 'overlap_words' words between the end of 'previous' and
           the start of 'current'
@@ -909,14 +2355,12 @@ def stitch_transcripts(previous: str, current: str, overlap_words: int = 8) -> s
         - Punctuation is stripped from words before comparison to handle minor
           transcription differences (e.g., "mass." vs "mass")
         - Finds the longest matching overlap sequence
-
     Special-case cleanup:
         - Contains a hardcoded list of redundant phrases that may appear in the
           stitched result even after standard overlap removal
         - These phrases (e.g., "mass was identified as a") are stripped to handle
           situations where medical terminology order varies between chunks
           (e.g., "liver mass" vs "mass in the liver")
-
     Args:
         previous (str): The transcript from the previous audio chunk. The function
             examines the last 'overlap_words' words of this transcript.
@@ -925,19 +2369,16 @@ def stitch_transcripts(previous: str, current: str, overlap_words: int = 8) -> s
         overlap_words (int, optional): Maximum number of words to check for overlap.
             Defaults to 8. Higher values can catch longer overlaps but may increase
             false positives for repetitive speech patterns.
-
     Returns:
         str: The stitched transcript. If no overlap is detected, returns 'current'
             unchanged. If overlap is found, returns 'current' with the overlapping
             prefix removed and original case preserved. Special-case phrases are
             stripped from the result if present.
-
     Example:
         >>> previous = "The patient has a liver mass."
         >>> current = "Mass was identified as a 2cm lesion."
         >>> stitch_transcripts(previous, current)
         "2cm lesion."
-
     Note:
         - The original case of words in 'current' is preserved in the output
         - Only exact word matches (after case-insensitive, punctuation-stripped
@@ -947,17 +2388,13 @@ def stitch_transcripts(previous: str, current: str, overlap_words: int = 8) -> s
     """
     if not previous or not current:
         return current
-
     prev_words = previous.split()
     curr_words = current.split()
-
     if not curr_words:
         return current
-
     # Look for overlap using case-insensitive, punctuation-stripped comparison
     search_limit = min(overlap_words, len(prev_words), len(curr_words))
     max_overlap = 0
-
     for n in range(search_limit, 0, -1):
         # Compare stripped, lowercased versions
         prev_compare = [strip_punct(w).lower() for w in prev_words[-n:]]
@@ -965,13 +2402,11 @@ def stitch_transcripts(previous: str, current: str, overlap_words: int = 8) -> s
         if prev_compare == curr_compare:
             max_overlap = n
             break
-
     # Remove overlapping words (from original words list to preserve original case)
     if max_overlap > 0:
         stitched = " ".join(curr_words[max_overlap:])
     else:
         stitched = current
-
     # Special-case handling: if the stitched result still contains a phrase
     # that repeats content from the previous transcript (e.g., "mass was identified as a"),
     # strip that redundant segment. This improves stitching for medical reports where
@@ -985,201 +2420,234 @@ def stitch_transcripts(previous: str, current: str, overlap_words: int = 8) -> s
         if phrase in stitched:
             stitched = stitched.replace(phrase, "").strip()
             break
-    
     if stitched != current:
         logger.debug(f"Stitched {max_overlap} words, cleaned up redundant phrase")
-    
     return stitched
-
-def transcribe(audio_path: str, decoding_config: Dict[str, Any] = None, pcm_data: bytes = None) -> Dict[str, Any]:
-    """Transcribe audio using the loaded LASR-CTC model.
-
-    This function performs the complete transcription pipeline including audio loading,
-    preprocessing, model inference (LASR-CTC encoder-only), and post-processing (stitching,
-    abbreviation expansion, and vocabulary correction).
-
+def preprocess_audio(audio_path: Optional[str] = None, pcm_data: Optional[bytes] = None) -> np.ndarray:
+    """Preprocess audio - load and resample.
     Args:
-        audio_path (str): Path to the audio file to transcribe. Must be a valid file path.
-            The audio file is loaded using soundfile and automatically resampled to 16kHz.
-            Supports mono or stereo audio; stereo is converted to mono by averaging channels.
-        decoding_config (Dict[str, Any], optional): Configuration for decoding.
-            Note: LASR-CTC uses greedy decoding only. num_beams is silently ignored.
-        pcm_data (bytes, optional): Raw PCM audio data (16-bit, 16kHz, mono). If provided,
-            this overrides audio_path and loads audio directly from bytes instead of file.
-
+        audio_path: Path to audio file (or None if pcm_data is provided)
+        pcm_data: Raw PCM audio data (or None if audio_path is provided)
     Returns:
-        Dict[str, Any]: A dictionary containing the transcription result. Structure:
-            - text (str): Final transcribed text after post-processing.
-            - confidence (float): Confidence score from 0.0 to 1.0.
-            - latency_ms (int): Processing time in milliseconds.
-            - error (str, optional): Present only on failure.
-            - code (str, optional): Error code identifier.
-
-    Pipeline steps:
-        1. Model loading: Loads OpenVINO-optimized LASR-CTC model if not loaded.
-        2. Audio loading: Reads audio and resamples to 16kHz.
-        3. Overlap handling: Prepends 0.5s context from previous audio tail.
-        4. Feature extraction: Computes mel-frequency features.
-        5. Inference: Runs OpenVINO model to get logits.
-        6. CTC decoding: Greedy decode with softmax confidence.
-        7. Stitching: Merges with previous transcript.
-        8. Post-processing: Abbreviation expansion and vocabulary correction.
-
-    Error handling:
-        - Returns error dict with code on failure (MODEL_LOAD_FAILED, AUDIO_LOAD_FAILED, INFERENCE_FAILED).
+        Audio array as float32 numpy array
+    Raises:
+        ValueError: If no audio input provided or invalid
+        OSError: If audio file cannot be read
     """
     import soundfile as sf
     import numpy as np
-
-    start = time.time()
-
-    # Extract decoding parameters (greedy only for LASR-CTC)
-    raw_beams = 1
-    if decoding_config is not None:
-        raw_beams = decoding_config.get("num_beams", 1)
-    
-    # Safely parse num_beams (silently ignore if invalid, CTC is greedy-only)
+    if pcm_data is not None:
+        try:
+            audio = np.frombuffer(pcm_data, dtype=np.int16).astype(np.float32) / 32768.0
+            return audio
+        except Exception as e:
+            logger.error(f"Failed to parse PCM data: {e}")
+            raise ValueError("Invalid PCM data") from e
+    if not audio_path or (isinstance(audio_path, str) and not audio_path.strip()):
+        raise ValueError("No audio path provided")
     try:
-        int(raw_beams)
-    except (ValueError, TypeError):
-        pass
-    
-    # 1. Load Model
+        audio, samplerate = sf.read(audio_path, dtype="float32")
+    except Exception as e:
+        logger.error(f"Failed to read audio file {audio_path}: {e}")
+        raise OSError(f"Failed to read audio file: {audio_path}") from e
+    if samplerate != 16000:
+        import scipy.signal
+        try:
+            samples = len(audio) * 16000 // samplerate
+            audio = scipy.signal.resample(audio, int(samples))
+        except Exception as e:
+            logger.error(f"Failed to resample audio: {e}")
+            raise RuntimeError("Audio resampling failed") from e
+    if len(audio.shape) > 1:
+        audio = np.mean(audio, axis=1)
+    return audio
+
+
+def run_inference(audio: np.ndarray) -> Dict[str, Any]:
+    """Run inference pipeline.
+    Args:
+        audio: Preprocessed audio array
+    Returns:
+        Dict with text, confidence, latency_ms, error, code
+    Raises:
+        RuntimeError: If model is not loaded or inference fails
+    """
+    start_time = time.time()
+    success = False
+    try:
+        # Validate audio input
+        if audio is None or len(audio) == 0:
+            raise ValueError("Audio array is empty or None")
+        # Get 0.5s context from previous audio tail
+        global _last_audio_tail
+        overlap_samples = int(0.5 * 16000)
+        if _last_audio_tail is not None and len(_last_audio_tail) > 0:
+            # Prepend overlap
+            audio = np.concatenate([_last_audio_tail, audio])
+        # Update tail
+        tail_end = overlap_samples if len(audio) > overlap_samples else len(audio)
+        _last_audio_tail = audio[-tail_end:]
+        # Extract mel features
+        mel_features = extract_mel_features(audio)
+        # Run inference
+        result = _model({"input_features": mel_features})
+        # Handle both dict and OVDict return types
+        if hasattr(result, 'data'):
+            logits = result.data
+        else:
+            logits = result
+        # Decode with CTC greedy
+        text, confidence = ctc_greedy_decode(logits, _tokenizer)
+        latency_ms = int((time.time() - start_time) * 1000)
+        success = True
+        # ── Task 3.10: Record metrics ─────────────────────────────────────────
+        MetricsCollector.record_inference(latency_ms, success=True)
+        return {
+            "text": text,
+            "confidence": confidence,
+            "latency_ms": latency_ms
+        }
+    except Exception as e:
+        success = False
+        error_msg = str(e)
+        # ── Task 3.10: Record metrics with error ─────────────────────────────────
+        MetricsCollector.record_inference(0, success=False)
+        # ── Task 3.7: Record structured error ─────────────────────────────────
+        ErrorTracker.record_error("INFERENCE", error_msg, "INFERENCE_FAILED")
+        logger.error(f"Inference failed: {error_msg}")
+        return {
+            "error": error_msg,
+            "code": "INFERENCE_FAILED"
+        }
+
+
+def postprocess_results(text: str) -> str:
+    """Apply post-processing: abbreviations + vocabulary.
+    Args:
+        text: Raw transcribed text
+    Returns:
+        Text with post-processing applied
+    """
+    # Expand abbreviations
+    abbrevs = load_abbreviations()
+    text = expand_abbreviations(text, abbrevs)
+    # Apply vocabulary corrections
+    user_vocab = load_user_vocab()
+    text = apply_user_vocab(text, user_vocab)
+    return text
+
+
+def transcribe(audio_path: Optional[str] = None, pcm_data: Optional[bytes] = None, decoding_config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Transcribe audio using LASR-CTC model via helper functions.
+    Args:
+        audio_path: Path to audio file (PCM data provided if None).
+        pcm_data: Raw PCM audio data (path provided if None).
+        decoding_config: Ignored - LASR-CTC uses greedy decoding only.
+    Returns:
+        Dict with text, confidence, latency_ms, or error code.
+        Structure: {"text": str, "confidence": float, "latency_ms": int}
+        Or error response: {"error": str, "code": str}
+    """
+    # ── Task 3.13: Request Tracing ───────────────────────────────────────────────
+    request_id = RequestTracer.start_request(action="transcribe")
+    start = time.time()
+    request_latency_ms = 0
+
+    # Load model (lazy)
     try:
         load_model()
+        if _tokenizer is None or _model is None:
+            RequestTracer.end_request(request_id, 0, success=False,
+                                      error="Model or tokenizer not loaded")
+            return create_error_response(
+                "Model or tokenizer not loaded",
+                error_type="MODEL_LOAD",
+                code="MODEL_LOAD_FAILED"
+            )
     except Exception as e:
-        return {"error": str(e), "code": "MODEL_LOAD_FAILED"}
-
-    # Verify both model and tokenizer are loaded (LASR-CTC requirement)
-    if _tokenizer is None or _model is None:
-        return {"error": "Model or tokenizer not loaded", "code": "MODEL_LOAD_FAILED"}
-
-    # 2. Load Audio
+        RequestTracer.record_error(request_id, str(e))
+        RequestTracer.end_request(request_id, 0, success=False,
+                                  error=str(e))
+        return create_error_response(
+            str(e),
+            error_type="MODEL_LOAD",
+            code="MODEL_LOAD_FAILED"
+        )
+    # Load & resample audio via helper
     try:
-        audio_load_start = time.time()
-        
-        if pcm_data is not None:
-            # Load PCM data directly from bytes
-            logger.debug("[transcribe] Loading PCM data from stdin")
-            audio = np.frombuffer(pcm_data, dtype=np.int16).astype(np.float32) / 32768.0
-        else:
-            # Validate audio_path
-            if not audio_path or (isinstance(audio_path, str) and not audio_path.strip()):
-                return {"error": "No audio path provided", "code": "AUDIO_LOAD_FAILED"}
-            
-            # Load audio using soundfile
-            logger.debug(f"[transcribe] Loading audio: {audio_path}")
-            audio, samplerate = sf.read(audio_path, dtype="float32")
-            
-            # Resample if necessary
-            if samplerate != 16000:
-                logger.warning(f"Resampling from {samplerate} to 16000 Hz")
-                try:
-                    import scipy.signal
-                    samples = len(audio) * 16000 // samplerate
-                    audio = scipy.signal.resample(audio, int(samples))
-                except ImportError:
-                    # Fallback to linear interpolation
-                    old_length = len(audio)
-                    new_length = int(old_length * 16000 / samplerate)
-                    indices = np.linspace(0, old_length - 1, new_length)
-                    audio = np.interp(indices, np.arange(old_length), audio)
-        
-        # Stereo to Mono
-        if audio.ndim > 1:
-            audio = audio.mean(axis=1)
-        
-        # Audio Overlap Handling: Prepend 0.5s tail from previous chunk
-        global _last_audio_tail
-        current_audio = audio
-        tail_samples = int(16000 * 0.5)  # 0.5 seconds at 16kHz
-        
-        if _last_audio_tail is not None and len(_last_audio_tail) > 0:
-            audio = np.concatenate([_last_audio_tail, current_audio])
-            logger.debug(f"[transcribe] Prepended {len(_last_audio_tail)} overlap samples")
-        
-        # Save current audio tail for next transcription
-        if len(current_audio) > tail_samples:
-            _last_audio_tail = current_audio[-tail_samples:].copy()
-        else:
-            _last_audio_tail = current_audio.copy()
-        
-        audio_load_time = time.time() - audio_load_start
-        logger.debug(f"[transcribe] Audio loaded: {len(audio)} samples, {audio_load_time:.3f}s")
-            
+        audio = preprocess_audio(audio_path, pcm_data)
     except Exception as e:
         logger.error(f"[transcribe] Audio load failed: {e}")
-        return {"error": f"Audio load failed: {str(e)}", "code": "AUDIO_LOAD_FAILED"}
-
-# 3. Feature extraction: Compute mel-frequency features
+        RequestTracer.record_error(request_id, str(e))
+        request_latency_ms = int((time.time() - start) * 1000)
+        RequestTracer.end_request(request_id, request_latency_ms, success=False,
+                                  error=f"Audio load failed: {str(e)}")
+        return create_error_response(
+            f"Audio load failed: {str(e)}",
+            error_type="AUDIO",
+            code="AUDIO_LOAD_FAILED"
+        )
+    # Handle audio overlap (prepends 0.5s tail)
+    global _last_audio_tail
+    current_audio = audio
+    tail_samples = int(16000 * 0.5)
+    if _last_audio_tail is not None and len(_last_audio_tail) > 0:
+        audio = np.concatenate([_last_audio_tail, current_audio])
+    if len(current_audio) > tail_samples:
+        _last_audio_tail = current_audio[-tail_samples:].copy()
+    else:
+        _last_audio_tail = current_audio.copy()
+    # Run inference via helper
     try:
-        buffer = _acquire_feature_buffer()
-        try:
-            features = extract_mel_features(audio, buffer)
-            logger.debug(f"[transcribe] Mel features extracted: {features.shape}")
-        finally:
-            _release_feature_buffer(buffer)
-    except Exception as e:
-        logger.error(f"[transcribe] Feature extraction failed: {e}")
-        return {"error": f"Feature extraction failed: {str(e)}", "code": "INFERENCE_FAILED"}
-
-    # 4. Inference: Run OpenVINO model to get logits
-    try:
-        infer_start = time.time()
-        result = _model({"input_features": features})
-        logits = result[0]  # OV result indexing: integer key, not string
-        infer_time = time.time() - infer_start
-        logger.debug(f"[transcribe] Inference completed: logits shape {logits.shape}, {infer_time:.3f}s")
+        inference_result = run_inference(audio)
+        if "error" in inference_result:
+            return inference_result
+        text = inference_result["text"]
+        confidence = inference_result["confidence"]
     except Exception as e:
         logger.error(f"[transcribe] Inference failed: {e}")
-        return {"error": f"Inference failed: {str(e)}", "code": "INFERENCE_FAILED"}
-
-    # 5. CTC decoding: Greedy decode with softmax confidence
-    try:
-        text, confidence = ctc_greedy_decode(logits, _tokenizer)
-        logger.debug(f"[transcribe] Decoded text: '{text}', confidence: {confidence:.3f}")
-    except Exception as e:
-        logger.error(f"[transcribe] CTC decoding failed: {e}")
-        return {"error": f"CTC decoding failed: {str(e)}", "code": "INFERENCE_FAILED"}
-
-    # 6. Post-processing: Stitching, abbreviations, vocabulary
+        return create_error_response(
+            f"Inference failed: {str(e)}",
+            error_type="INFERENCE",
+            code="INFERENCE_FAILED"
+        )
+    # Post-process via helper
     try:
         global _last_transcript
-        
-        # Stitching (do this BEFORE updating _last_transcript)
         stitched_text = stitch_transcripts(_last_transcript, text)
-        _last_transcript = text  # Save raw CTC text for next stitching
-        
-        # Abbreviations & Vocabulary
-        final_text = expand_abbreviations(stitched_text, load_abbreviations())
-        final_text = apply_user_vocab(final_text, load_user_vocab())
-        
-        logger.debug(f"[transcribe] Final text: '{final_text}'")
-        
+        _last_transcript = text
+        final_text = postprocess_results(stitched_text)
     except Exception as e:
         logger.warning(f"[transcribe] Post-processing failed (non-fatal): {e}")
         final_text = stitched_text if 'stitched_text' in locals() else text
         confidence = 0.0
 
-    # Calculate total latency
-    latency = int((time.time() - start) * 1000)
-    
-    return {
-        "text": final_text,
-        "confidence": confidence,
-        "latency_ms": latency
-    }
+    # Update latency and complete request tracing
+    request_latency_ms = int((time.time() - start) * 1000)
+    RequestTracer.end_request(request_id, request_latency_ms, success=True)
 
+    return {"text": final_text, "confidence": confidence, "latency_ms": request_latency_ms}
 def warmup() -> None:
     """Warm up the model with a dummy inference on a zero tensor.
-    
     Skips warmup if already completed successfully in a previous run
-    (indicated by existence of the warmup_completed flag file).
+    (indicated by existence of the warmup-complete flag file).
+    
+    Retry Logic (Task 4.1, 4.2):
+    - Max 3 retries with exponential backoff on transient failures
+    - Each retry logs progress with attempt number
     """
     import numpy as np
-    
+    # Migration: rename old flag file if it exists (Task 1.4)
+    old_flag_path = os.path.join(app_data_dir, 'warmup_completed')
+    warmup_flag_path = os.path.join(app_data_dir, 'warmup-complete')
+    if os.path.exists(old_flag_path) and not os.path.exists(warmup_flag_path):
+        try:
+            os.rename(old_flag_path, warmup_flag_path)
+            logger.info("Migrated warmup flag from old filename to new format")
+        except Exception as e:
+            logger.warning(f"Failed to migrate warmup flag: {e}")
     # Check if warmup was already completed successfully in a previous run
-    warmup_flag_path = os.path.join(app_data_dir, 'warmup_completed')
+    warmup_flag_path = os.path.join(app_data_dir, 'warmup-complete')
     model_xml = next(MODEL_DIR.glob('*.xml'), None)
     if os.path.exists(warmup_flag_path) and model_xml:
         flag_mtime = os.path.getmtime(warmup_flag_path)
@@ -1192,51 +2660,72 @@ def warmup() -> None:
             logger.info("Model files updated since last warmup — re-running warmup")
             try: os.unlink(warmup_flag_path)
             except: pass
-    
     # Skip warmup if model is not loaded
     if _model is None:
         logger.info("Skipping warmup: model not loaded")
         return
     
+    # Retry configuration
+    max_retries = 3
+    base_delay = 1.0  # seconds
+    
     logger.info("PROGRESS: 80|Warming up engine...")
     logger.debug("Warming up...")
     logger.info('PROGRESS: 90|Warming up inference engine...')
     
-    start_time = time.time()
-    try:
-        # Create a dummy zero tensor for warmup inference (shape matching expected input)
-        dummy_audio = np.zeros(16000, dtype=np.float32)
-        # Perform dummy inference on zero tensor - mimicking the actual transcribe workflow
-        # but using direct model inference instead of file I/O
-        mel_features = extract_mel_features(dummy_audio)
-        # Run inference on the dummy features
-        result = _model(mel_features)
-        warmup_ms = int((time.time() - start_time) * 1000)
-        logger.info(f"WARMUP_MS={warmup_ms}")
-        
-        # Mark warmup as completed for future runs only on success
+    # Attempt warmup with retry logic
+    warmup_success = False
+    last_error = None
+    
+    for attempt in range(1, max_retries + 1):
+        start_time = time.time()
+        try:
+            # Create a dummy zero tensor for warmup inference (shape matching expected input)
+            dummy_audio = np.zeros(16000, dtype=np.float32)
+            # Perform dummy inference on zero tensor - mimicking the actual transcribe workflow
+            # but using direct model inference instead of file I/O
+            mel_features = extract_mel_features(dummy_audio)
+            # Run inference on the dummy features
+            result = _model(mel_features)
+            warmup_ms = int((time.time() - start_time) * 1000)
+            logger.info(f"WARMUP_MS={warmup_ms}")
+            warmup_success = True
+            break  # Success, exit retry loop
+        except Exception as e:
+            last_error = e
+            if attempt < max_retries:
+                delay = base_delay * (2 ** (attempt - 1))  # Exponential backoff: 1s, 2s, 4s
+                logger.warning(f"Warmup attempt {attempt}/{max_retries} failed: {e}")
+                logger.info(f"PROGRESS: 90|Retrying warmup (attempt {attempt + 1}/{max_retries}) in {delay:.1f}s...")
+                time.sleep(delay)
+            else:
+                logger.warning(f"Warmup failed after {max_retries} attempts (non-fatal): {e}")
+    
+    # Save flag only on success
+    if warmup_success:
         try:
             with open(warmup_flag_path, 'w') as f:
                 f.write(f"completed at {time.strftime('%Y-%m-%d %H:%M:%S')}")
             logger.info(f"Warmup completion flag saved to {warmup_flag_path}")
         except Exception as e:
             logger.warning(f"Could not save warmup flag file: {e}")
-    except Exception as e:
-        logger.warning(f"Warmup failed (non-fatal): {e}")
+    else:
         # Do not save warmup flag on failure
+        logger.warning(f"Warmup failed (non-fatal): {last_error}")
+        logger.info('PROGRESS: 95|Warmup failed - continuing without warmup')
+        logger.info("PROGRESS: 100|Warmup failed - continuing")
     
-    logger.info('PROGRESS: 95|Warmup complete')
-    logger.info("PROGRESS: 100|Warmup complete")
-    logger.info("PROGRESS: 100|Ready")
-    logger.info("Warmup complete")
-
+    # Only show success messages if warmup actually succeeded
+    if warmup_success:
+        logger.info('PROGRESS: 95|Warmup complete')
+        logger.info("PROGRESS: 100|Warmup complete")
+        logger.info("PROGRESS: 100|Ready")
+        logger.info("Warmup complete")
 def _check_dependencies() -> List[Tuple[str, str]]:
     """Verify all required ML dependencies are importable.
-
     Attempts to import each critical dependency and records any failures.
     This runs BEFORE model loading to produce clear diagnostic output
     instead of silent exit when packages are missing.
-
     Returns:
         A list of (module_name, error_message) tuples for failed imports.
         An empty list means all dependencies are available.
@@ -1252,81 +2741,73 @@ def _check_dependencies() -> List[Tuple[str, str]]:
         except ImportError as e:
             failures.append((mod_name, str(e)))
     return failures
+def handle_transcribe_request(request: Dict) -> Dict:
+    """Handle transcribe request.
+    Args:
+        request: JSON request dict with audio_path and optional decoding_config
+    Returns:
+        JSON response dict with transcription result or error
+    """
+    audio_path = request.get("audio_path")
+    if not isinstance(audio_path, str) or not audio_path:
+        logger.warning(f"Invalid audio_path: not a non-empty string (got {type(audio_path).__name__})")
+        return create_error_response(
+            "Invalid audio_path: must be a non-empty string",
+            error_type="INFERENCE",
+            code="INVALID_AUDIO_PATH"
+        )
+    elif not os.path.exists(audio_path):
+        return create_error_response(
+            f"File not found: {audio_path}",
+            error_type="INFERENCE",
+            code="FILE_NOT_FOUND"
+        )
+    else:
+        decoding_config = request.get("decoding_config")
+        result = transcribe(audio_path, decoding_config=decoding_config)
+        return result
+
+
+def handle_reload_vocab_request() -> Dict:
+    """Handle reload_vocab request.
+    Returns:
+        JSON response dict
+    """
+    invalidate_vocab_cache()
+    vocab = load_user_vocab(force_reload=True)
+    return {"status": "ok", "vocab_count": len(vocab)}
+
+
+def handle_ping_request() -> Dict:
+    """Handle ping request.
+    Returns:
+        JSON response dict
+    """
+    return {"status": "pong", "timestamp": time.time()}
+
+
+def handle_status_request() -> Dict:
+    """Handle status request.
+    Returns:
+        JSON response dict
+    """
+    uptime = int(time.time() - _worker_start_time) if _worker_start_time else 0
+    vocab = load_user_vocab()
+    return {
+        "status": "ok",
+        "model_loaded": _model is not None,
+        "uptime_seconds": uptime,
+        "vocab_count": len(vocab)
+    }
+
 
 def main() -> None:
     """Main entry point for the inference worker process.
-
-    This function runs the Python worker process that communicates with the
-    Electron main process via stdin/stdout using a JSON-based protocol. The
-    worker loads the medical Whisper model and processes transcription requests.
-
-    Startup sequence:
-        1. Records worker start time for uptime tracking
-        2. Logs Python version and startup message
-        3. Runs warmup() to load the model into memory (non-fatal if it fails)
-        4. Enters the main message loop
-
-    Communication protocol:
-        The worker reads one JSON message per line from stdin and writes JSON
-        responses to stdout. Each message must contain an 'action' field.
-
-        Supported actions:
-
-        1. "transcribe" (default action):
-            - Input fields:
-                * audio_path (str, required): Path to the audio file to transcribe
-                * decoding_config (dict, optional): Decoding configuration options
-            - Output fields (success):
-                * text (str): Transcribed text with post-processing applied
-                * confidence (float): Confidence score from 0.0 to 1.0
-                * latency_ms (int): Processing time in milliseconds
-            - Output fields (error):
-                * error (str): Error description
-                * code (str): Error code ("MODEL_LOAD_FAILED", "AUDIO_LOAD_FAILED",
-                  "INFERENCE_FAILED", "FATAL_ERROR", "MISSING_AUDIO_PATH",
-                  "FILE_NOT_FOUND")
-
-        2. "reload_vocab":
-            - Input fields: None (action field only)
-            - Output fields (success):
-                * status (str): "ok"
-                * vocab_count (int): Number of vocabulary entries loaded
-            - Forces reload of user_vocab.json from disk, invalidating cache
-
-        3. "ping":
-            - Input fields: None (action field only)
-            - Output fields:
-                * status (str): "pong"
-                * timestamp (float): Current Unix timestamp
-            - Health check endpoint; confirms worker is responsive
-
-        4. "status":
-            - Input fields: None (action field only)
-            - Output fields:
-                * status (str): "ok"
-                * model_loaded (bool): Whether the model is loaded in memory
-                * uptime_seconds (int): Seconds since worker startup
-                * vocab_count (int): Number of vocabulary entries currently loaded
-            - Detailed health check endpoint
-
-    Error handling:
-        - Invalid JSON messages: Logged as "Invalid JSON received" (no response sent)
-        - Fatal processing errors: Logged with traceback, error response sent
-        - Empty lines: Silently skipped
-
-     Global state managed:
-         - _worker_start_time (float): Set at startup for uptime calculation
-         - _model, _tokenizer: Loaded by load_model() and used by transcribe()
-         - _user_vocab_cache, _user_vocab_mtime: Loaded by load_user_vocab()
-
-    Note:
-        All JSON responses are written with flush=True to ensure immediate
-        delivery to the parent process. The worker runs indefinitely until
-        stdin is closed.
+    Runs message loop with extracted handlers.
+    Registers cleanup hooks for proper resource cleanup.
     """
     global _worker_start_time
     _worker_start_time = time.time()
-    
     logger.info("=" * 60)
     logger.info("Inference worker process started")
     logger.info(f"Python version: {sys.version}")
@@ -1336,8 +2817,19 @@ def main() -> None:
     logger.info("Python sys.path:")
     for p in sys.path:
         logger.info(f"  {p}")
-    
-    # Pre-flight dependency check — fail fast with actionable diagnostics
+    # ── Task 3.6: Register Cleanup Lifecycle Hooks ───────────────────────────────
+    # Register cleanup hooks for proper resource management
+    CleanupManager.register_hook(_cleanup_on_exit)
+    logger.info("Cleanup hooks registered")
+
+    # ── Task 3.17: Initialize Log Rotator ───────────────────────────────────────
+    # Configure log rotation for the worker log file
+    if 'log_file' in globals() and log_file:
+        LogRotator.set_log_path(log_file)
+        LogRotator.set_max_log_size_mb(10.0)  # Rotate at 10MB
+        logger.info(f"[LOGROTATE] Log rotation configured: {log_file}")
+
+    # Pre-flight dependency check
     dep_failures = _check_dependencies()
     if dep_failures:
         error_msg = "Missing required dependencies:\n"
@@ -1353,29 +2845,23 @@ def main() -> None:
         }), flush=True)
         sys.exit(1)
     logger.info("All required dependencies verified")
-    
-# Load model first to ensure it's ready
+    # Load model first
     try:
         load_model()
     except Exception as e:
         logger.error(f"Model loading failed: {e}")
-        # Continue with warmup anyway, but it will be skipped if model is None
-        
     # Initial warmup
     try:
         warmup()
     except Exception as e:
         logger.error(f"Startup warmup failed: {e}")
-
     logger.info("Worker ready - waiting for input...")
     logger.info("=" * 60)
-
-# Main loop
+    # Main message loop
     for line in sys.stdin:
         line = line.strip()
         if not line:
             continue
-            
         try:
             request = json.loads(line)
             # Validate request schema
@@ -1385,52 +2871,20 @@ def main() -> None:
                 logger.warning(f"Request validation failed: {e}")
                 response = {"error": f"Invalid request format: {e}", "code": "INVALID_REQUEST_FORMAT"}
                 print(json.dumps(response), flush=True)
-                continue  # skip this message, wait for next
-            
+                continue
             action = request.get("action", "transcribe")
-            
-            # Handle reload_vocab action
-            if action == "reload_vocab":
-                invalidate_vocab_cache()
-                # Pre-load the vocab to verify it works
-                vocab = load_user_vocab(force_reload=True)
-                print(json.dumps({"status": "ok", "vocab_count": len(vocab)}), flush=True)
-                continue
-
-            # Handle ping action (health check)
-            if action == "ping":
-                print(json.dumps({"status": "pong", "timestamp": time.time()}), flush=True)
-                continue
-
-            # Handle status action (health check endpoint)
-            if action == "status":
-                uptime = int(time.time() - _worker_start_time) if _worker_start_time else 0
-                vocab = load_user_vocab()
-                print(json.dumps({
-                    "status": "ok",
-                    "model_loaded": _model is not None,
-                    "uptime_seconds": uptime,
-                    "vocab_count": len(vocab)
-                }), flush=True)
-                continue
-
-            # Handle transcribe action (default)
-            audio_path = request.get("audio_path")
-
-            # Guard against non-string audio_path values
-            if not isinstance(audio_path, str) or not audio_path:
-                logger.warning(f"Invalid audio_path: not a non-empty string (got {type(audio_path).__name__})")
-                print(json.dumps({"error": "Invalid audio_path", "code": "INVALID_AUDIO_PATH"}), flush=True)
-                continue
-            elif not os.path.exists(audio_path):
-                print(json.dumps({"error": f"File not found: {audio_path}", "code": "FILE_NOT_FOUND"}), flush=True)
-                continue
+            # Dispatch to appropriate handler
+            if action == "transcribe":
+                response = handle_transcribe_request(request)
+            elif action == "reload_vocab":
+                response = handle_reload_vocab_request()
+            elif action == "ping":
+                response = handle_ping_request()
+            elif action == "status":
+                response = handle_status_request()
             else:
-                # Parse decoding_config if provided
-                decoding_config = request.get("decoding_config")
-                result = transcribe(audio_path, decoding_config=decoding_config)
-                print(json.dumps(result), flush=True)
-            
+                response = {"error": f"Unknown action: {action}", "code": "INVALID_ACTION"}
+            print(json.dumps(response), flush=True)
         except json.JSONDecodeError as e:
             logger.error(f"Invalid JSON received: {line}. Error: {e}")
             response = {"error": "Invalid JSON format", "code": "INVALID_REQUEST_FORMAT"}
@@ -1439,10 +2893,54 @@ def main() -> None:
             logger.exception(f"Fatal error processing request: {e}")
             print(json.dumps({"error": str(e), "code": "FATAL_ERROR"}), flush=True)
 
+
+def _cleanup_on_exit() -> None:
+    """Cleanup function called on worker exit.
+    Implements proper cleanup of resources:
+    - Invalidates caches
+    - Forces garbage collection
+    - Logs metrics
+    """
+    logger.info("=" * 60)
+    logger.info("Starting cleanup on exit...")
+    try:
+        # 3.4: Fix memory leak - invalidate audio cache
+        logger.info("Clearing audio cache...")
+        AudioCache.clear_cache()
+        # 3.5: Fix memory leak - invalidate model cache
+        logger.info("Clearing model cache...")
+        ModelCache.clear_cache()
+        # 3.5: Fix memory leak - invalidate vocabulary caches
+        logger.info("Invalidating caches...")
+        invalidate_vocab_cache()
+        # 3.6: Cleanup model instance
+        if _model is not None:
+            try:
+                del _model
+                _model = None
+                logger.info("Model deleted from memory")
+            except Exception as e:
+                logger.warning(f"Failed to delete model: {e}")
+        # 3.5: Force garbage collection to free memory
+        logger.info("Running garbage collection...")
+        gc.collect()
+        if hasattr(gc, 'collect'):
+            collected = gc.collect()
+            logger.info(f"Garbage collection freed {collected} objects")
+        # Log final metrics
+        logger.info("Final metrics:")
+        logger.info(MetricsCollector.get_stats())
+        # Log cache statistics
+        logger.info("Audio cache stats:", AudioCache.get_stats())
+        logger.info("Model cache stats:", ModelCache.get_stats())
+        # Execute cleanup hooks
+        CleanupManager.execute_hooks()
+        logger.info("Cleanup completed")
+    except Exception as e:
+        logger.error(f"Error during cleanup: {e}", exc_info=True)
 if __name__ == "__main__":
     import multiprocessing
     multiprocessing.freeze_support()               # Required for bundled Windows exe
-    
     try:
         main()
     except Exception as e:

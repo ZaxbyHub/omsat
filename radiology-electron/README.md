@@ -39,11 +39,23 @@ An offline-capable, secure medical transcription application built with Electron
 - **Worker Health Monitoring**: Automatic restart with exponential backoff
 - **restartBackend API**: Manual worker recovery via IPC
 
+### Startup State Management
+- **Unified Directory**: Electron and Python use the same `app_data_dir` for warmup flags
+- **Phase 1 Migration**: Automatic migration from legacy fallback paths to unified directory
+- **Rollback Safety**: Legacy warmup flags preserved during migration (can roll back safely)
+- **Flag Validation**: Validates flag existence, content, and freshness before treating as ready
+- **Model Change Detection**: Compares warmup flag mtime with model file mtimes to detect stale state
+
 ### Reliability Features
+- **Unified Startup State**: Electron and Python share a single warmup flag directory for packaged builds
+- **Phase 1 Migration**: Automatic migration from legacy startup state to unified directory (rollback-safe)
+- **Startup State Validation**: Backend readiness is based on true warmup completion, not just worker process existence
+- **First-Run Detection**: Validates warmup flag freshness (existence, content, modification time vs model files)
+- **Dynamic Timeout Strategy**: 35 minutes for first-run, 3 minutes for subsequent runs (prevents premature failures)
+- **Model Change Detection**: Automatic warmup recreation when model files are updated (mtime comparison)
+- **Context-Aware Error Messages**: Different guidance for first-run vs recovery scenarios
 - **Process Tree Management**: Comprehensive cleanup of worker and JIT processes
 - **Cross-Session Orphan Cleanup**: Automatic PID-based cleanup between sessions
-- **First-Run Detection**: Dynamic startup timeouts (35 min first run, 3 min subsequent)
-- **Model Change Detection**: Warmup recreation when model files are updated
 - **OpenVINO Cache Management**: Automatic cache validation and cleanup
 - **Thread Pool Throttling**: Set `COMPILATION_NUM_THREADS=2` for JIT compilation and `INFERENCE_NUM_THREADS=4` for inference; device forced to "CPU"; cache validated at startup
 - **Real-Time Progress**: Structured PROGRESS messages at key milestones
@@ -89,6 +101,7 @@ radiology-electron/
 - **npm** 9.0.0 or higher
 - **pip** (Python package manager)
 - **Git** (for cloning the repository)
+- **pytest** (for running Python tests)
 
 ### Hardware Requirements
 
@@ -169,12 +182,35 @@ Use the ping action in the worker:
 ```
 
 **Force Model Reload:**
-Delete the warmup completion flag in development:
+Delete the warmup completion flag from the unified directory:
 ```bash
+# Development (same path for both modes)
 rm userData/warmup-complete
+
+# Production (located in app data directory)
+# Windows: %APPDATA%/radiology-electron/warmup-complete
+# Linux: ~/.config/radiology-electron/warmup-complete
+# macOS: ~/Library/Application Support/radiology-electron/warmup-complete
 ```
 
 Then restart the application to trigger complete model warmup.
+
+**View Warmup Flag Location:**
+The warmup flag is stored in the unified app data directory:
+```bash
+# Development
+cat userData/warmup-complete
+
+# Production
+# Windows
+cat %APPDATA%/radiology-electron/warmup-complete
+
+# Linux
+cat ~/.config/radiology-electron/warmup-complete
+
+# macOS
+cat ~/Library/Application\ Support/radiology-electron/warmup-complete
+```
 
 ### Project Configuration
 
@@ -283,9 +319,14 @@ The application has been enhanced with comprehensive worker process management a
 
 ### Worker Process Management
 
-- **Process Tree Cleanup**: The worker process kills not just the parent Python process but also all child OpenVINO JIT worker processes, ensuring complete cleanup.
+- **Process Tree Cleanup**: The worker process kills not just the parent Python process but also all child OpenVINO JIT processes, ensuring complete cleanup.
 - **Cross-Session Orphan Cleanup**: Automatically detects and terminates any orphaned worker processes from previous sessions using PID tracking in `userData/worker.pid`.
-- **First-Run Detection**: Implements dynamic startup timeouts based on application state:
+- **Unified Startup State**: Electron and Python share a single warmup flag directory for packaged builds, determined by validated `ELECTRON_USER_DATA_PATH` environment variable.
+- **Phase 1 Migration**: Automatic migration from legacy fallback paths (`%APPDATA%/radiology-electron` or `~/.config/radiology-electron`) to unified directory. Legacy warmup flags are preserved (not deleted) for rollback safety.
+- **First-Run Detection**: Validates warmup flag freshness using three checks:
+  1. Flag must exist
+  2. Flag must have non-empty content (protects against partial/corrupted writes)
+  3. Flag must be newer than model files (detects stale warmup state)
   - **First Run**: 35 minutes (allowing JIT compilation and model warmup on first launch)
   - **Subsequent Runs**: 3 minutes (optimistic timeout after initial setup)
 - **Model Change Detection**: Automatically detects when model files are updated (via modification time comparison) and re-runs warmup to ensure optimal performance.
@@ -311,8 +352,38 @@ Structured progress updates at key milestones:
 - 50% - Loading neural network
 - 80% - Warming up engine
 - 90% - Warming up inference engine
-- 95% - Warmup complete
+- 95% - Warmup complete (writes warmup-complete flag)
 - 100% - Ready
+
+### Warmup Flag Testing
+
+Run Python unit tests for warmup flag functionality:
+```bash
+cd python
+pytest test_warmup_flag.py -v
+```
+
+Tests cover:
+- Warmup flag creation on successful warmup
+- Migration from legacy 'warmup_completed' to 'warmup-complete' format
+- Skipping warmup when flag exists and model is unchanged
+- Rerunning warmup when model is updated after flag
+- Retry logic on failure (up to 3 retries)
+- Edge cases (model not loaded, flag path validation, etc.)
+
+Run renderer integration tests:
+```bash
+cd src/renderer
+npm test task-4.2-renderer-integration.test.tsx
+```
+
+Tests cover:
+- Loading screen initial state and DOM visibility
+- Loading screen exit on success (backend-ready event)
+- Loading screen persistence on failure (error state)
+- Loading screen retry button functionality
+- Multiple status transitions (initializing → ready → error → ready)
+- Event handler registration and cleanup
 
 ### OpenVINO Cache Management
 
@@ -335,6 +406,46 @@ Structured progress updates at key milestones:
 - **Structured Logging**: Main process logs to `userData/logs/main.log`, worker process logs to `userData/worker.log`
 - **System Info Logging**: Worker logs detailed system information at startup (OS, Python version, CPU count, OpenVINO version, thread settings)
 - **File-based Logging**: Enhanced error handling with both console and file output for crash diagnostics
+
+### Startup Diagnostics
+
+**Check Warmup Flag Status:**
+```bash
+# Check if warmup flag exists and its content
+cat userData/warmup-complete
+
+# Check flag file modification time
+ls -l userData/warmup-complete
+
+# Compare with model file modification times
+ls -l data/models/medasr-openvino/openvino_model.xml
+ls -l data/models/medasr-openvino/openvino_model.bin
+```
+
+**Validate Migration:**
+Check the main log for migration messages:
+```bash
+grep "migrated" userData/logs/main.log
+grep "migration" userData/logs/main.log
+```
+
+**Common Issues:**
+
+**Stale Warmup Flag:**
+If you see "Model files newer than warmup flag" in logs:
+```bash
+# Delete the warmup flag to trigger fresh warmup
+rm userData/warmup-complete
+# Restart application
+```
+
+**Migration Failure:**
+If migration logs show warnings:
+```bash
+# Check legacy directory for old warmup flags
+# These are preserved for rollback safety
+# If you want to clean them up, manually delete after confirming unified directory has the flag
+```
 
 ### Performance Improvements (v1.0.9)
 
@@ -502,6 +613,9 @@ pip install -r requirements.txt --upgrade
 - First launch may take 10-35 minutes for AI engine compilation (depending on hardware)
 - Subsequent launches are much faster after warmup completes
 - Monitor progress through the Loading Screen
+- **Context-Aware Messages**: If startup exceeds timeout, you'll see different guidance:
+  - First-run: "Close and reopen the app — compilation will resume where it left off"
+  - Recovery: "Close and reopen the app to start fresh"
 
 ### Application Freezes or Hangs
 
@@ -603,7 +717,19 @@ For issues, questions, or contributions:
 
 ## Recent Changes
 
-### v1.0.10 (Current)
+### v1.0.11 (Current)
+**Packaged Startup Reliability**
+- ✨ Unified startup-state directory for warmup flags (Electron and Python share single location)
+- ✨ Phase 1: Automatic migration from legacy startup state to unified directory (rollback-safe)
+- ✨ Backend readiness based on true warmup completion (validation checks: existence, content, freshness)
+- ✨ First-run classification validates warmup flag freshness vs model file modification times
+- ✨ Context-aware timeout/failure messaging (different guidance for first-run vs recovery)
+- ✨ Added Python tests for warmup flag creation/migration/test_warmup_flag.py
+- ✨ Added renderer integration tests for loading-screen transitions (task-4.2-renderer-integration.test.tsx)
+- ✨ Enhanced app_data_dir validation with path traversal and security checks
+- 📝 Documentation updated: unified directory structure, migration behavior, warmup flag debugging
+
+### v1.0.10
 **Reliability & Process Management**
 - ✨ Added worker process tree killing (kills parent + OpenVINO JIT workers)
 - ✨ Implemented cross-session PID cleanup with worker.pid tracking
@@ -645,6 +771,59 @@ The Python worker respects these environment variables:
 ### Electron Main Process Environment Variables
 
 - `LOG_LEVEL` - Same as Python worker (affects both processes)
+
+---
+
+## Documentation Summary
+
+### Key Changes in v1.0.11
+
+**Unified Startup Architecture:**
+- Electron and Python now share a single `warmup-complete` flag directory
+- Flag location is determined by validated `ELECTRON_USER_DATA_PATH` environment variable
+- Automatic migration from legacy paths to unified directory (rollback-safe)
+
+**Enhanced Validation:**
+- Backend readiness requires three validation checks (not just existence)
+- Flag must have non-empty content (protects against corrupted writes)
+- Flag must be newer than model files (detects stale warmup state)
+- First-run vs recovery scenarios receive context-aware error messages
+
+**Testing Coverage:**
+- Python tests: 933 lines covering flag creation, migration, skip logic, retries
+- Renderer tests: 362 lines covering loading screen transitions, event handling
+
+**Migration Safety:**
+- Legacy warmup flags are preserved (not deleted) after migration
+- Allows safe rollback to older versions
+- Migration logs success/failure for audit purposes
+
+### Architecture Updates
+
+**Before:**
+- Separate flag file locations for Electron and Python
+- Reliance on worker process existence to determine readiness
+- Simple existence check for first-run detection
+
+**After:**
+- Single unified directory for all startup state
+- True warmup completion validation (existence + content + freshness)
+- Sophisticated first-run detection with model file mtime comparison
+
+### Performance Impact
+
+**First Launch:**
+- Same behavior as v1.0.10 (35 min timeout, full warmup)
+- No performance regression
+
+**Subsequent Launches:**
+- Same warmup skip behavior (3 min timeout)
+- Faster if flag is valid (backend ready immediately)
+
+**Recovery Scenarios:**
+- More accurate detection of stale warmup state
+- Prevents premature backend failures
+- Better user guidance on recovery
 
 ---
 

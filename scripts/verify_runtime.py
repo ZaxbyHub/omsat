@@ -19,6 +19,7 @@ import sys
 import json
 import hashlib
 import platform
+import subprocess
 from pathlib import Path
 from typing import Dict, List, Tuple, Optional
 
@@ -109,8 +110,13 @@ def verify_python_executable(runtime_dir: Path) -> bool:
 
     # Run python --version to verify it works
     try:
-        result = os.popen(f'"{python_exe}" --version').read()
-        version_info = result.strip()
+        result = subprocess.run(
+            [str(python_exe), "--version"],
+            capture_output=True,
+            text=True,
+            check=False
+        )
+        version_info = result.stdout.strip() or result.stderr.strip()
         print_color(f"  [OK] Version: {version_info}", "GREEN")
     except Exception as e:
         print_color(f"  [X] Failed to run python --version: {e}", "RED")
@@ -207,7 +213,12 @@ def verify_imports(runtime_dir: Path, verbose: bool = False) -> bool:
     for module_name, display_name in packages_to_test:
         print(f"  Testing {display_name}...", end=" ")
         try:
-            result = os.popen(f'"{runtime_dir / "python313.exe"}" -c "import {module_name}; print(\'OK\')"').read()
+            result = subprocess.run(
+                [str(runtime_dir / "python313.exe"), "-c", f"import {module_name}; print('OK')"],
+                capture_output=True,
+                text=True,
+                check=False
+            )
             print_color("OK", "GREEN")
         except Exception as e:
             print_color(f"FAILED ({e})", "RED")
@@ -296,8 +307,13 @@ def generate_manifest(runtime_dir: Path) -> Dict:
 
     # Add Python version
     try:
-        result = os.popen(f'"{runtime_dir / "python313.exe"}" --version').read()
-        manifest["python_version"] = result.strip()
+        result = subprocess.run(
+            [str(runtime_dir / "python313.exe"), "--version"],
+            capture_output=True,
+            text=True,
+            check=False
+        )
+        manifest["python_version"] = (result.stdout.strip() or result.stderr.strip()) or "unknown"
     except:
         pass
 

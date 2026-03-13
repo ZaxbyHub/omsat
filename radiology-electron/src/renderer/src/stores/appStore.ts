@@ -17,7 +17,7 @@ interface AppState {
   decodingMode: 'greedy' | 'beam_search';
   backendInfo: BackendInfo | null;
   backendReady: boolean;
-  backendStatus: string;
+  backendStatus: { state: string; message: string };
   
   // Actions
   setTranscript: (text: string) => void;
@@ -29,7 +29,7 @@ interface AppState {
   setDecodingMode: (mode: 'greedy' | 'beam_search') => void;
   setBackendInfo: (info: BackendInfo | null) => void;
   setBackendReady: (ready: boolean) => void;
-  setBackendStatus: (status: string) => void;
+  setBackendStatus: (status: { state: string; message: string }) => void;
 }
 
 export const useAppStore = create<AppState>()(
@@ -43,7 +43,7 @@ export const useAppStore = create<AppState>()(
       decodingMode: 'greedy',
       backendInfo: null,
       backendReady: false,
-      backendStatus: 'Initializing...',
+      backendStatus: { state: 'initializing', message: 'Initializing...' },
 
       setTranscript: (text) => set({ transcript: text }),
       appendTranscript: (text) => set((state) => ({ transcript: state.transcript + text })),

@@ -43,15 +43,17 @@ function App(): JSX.Element {
     window.electronAPI.getBackendInfo().then((info) => {
       if (info.ready) {
         setBackendReady(true);
-        setBackendStatus('Ready');
+        setBackendStatus({ state: 'ready', message: 'Ready' });
       }
     });
 
     // Listen for status updates
-    const handleStatus = (_event: any, status: { status: string; message: string }) => {
-      console.log('Backend status:', status);
-      setBackendStatus(status.message);
-      if (status.status === 'ready') {
+    const handleStatus = (_event: any, payload: { status: string; message: string }) => {
+      console.log('Backend status:', payload);
+      // Transform main-process shape { status, message } to store shape { state, message }
+      const status = { state: payload.status, message: payload.message };
+      setBackendStatus(status);
+      if (status.state === 'ready') {
         setBackendReady(true);
       } else {
         setBackendReady(false);
@@ -70,7 +72,7 @@ function App(): JSX.Element {
     const handleProgress = (_event: any, progress: { percent: number; message: string }) => {
       console.log('Backend progress:', progress);
       setBackendProgress(progress.percent);
-      setBackendStatus(progress.message);
+      setBackendStatus({ state: 'initializing', message: progress.message });
     };
 
     window.electronAPI.on('backend-progress', handleProgress);
@@ -83,9 +85,9 @@ function App(): JSX.Element {
   return (
     <>
       {!backendReady && (
-        <LoadingScreen 
-          status={backendStatus} 
-          message="Please wait..." 
+        <LoadingScreen
+          status={backendStatus.state}
+          message={backendStatus.message}
           percent={backendProgress > 0 ? backendProgress : undefined}
         />
       )}
