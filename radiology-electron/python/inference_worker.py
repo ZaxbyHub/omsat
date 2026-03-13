@@ -2018,10 +2018,12 @@ def manage_model_cache(hf_home: str) -> dict:
     """
     ov_cache_dir = os.path.join(hf_home, 'ov_cache')
     ov_config = {}
-    # Validate cache directory exists
+    # Create cache directory on first run so OpenVINO can cache compiled kernels
+    # immediately, reducing the number of live compilation processes and making
+    # interrupted first-run compilations resumable on the next launch.
     if not os.path.exists(ov_cache_dir):
-        logger.info(f"OpenVINO cache directory does not exist: {ov_cache_dir}")
-        return ov_config
+        logger.info(f"OpenVINO cache directory does not exist, creating: {ov_cache_dir}")
+        return _setup_cache_directory(hf_home, ov_config)
     # Check for corrupted files
     if _has_corrupted_cache(ov_cache_dir):
         logger.warning(f"OpenVINO cache is corrupted: {ov_cache_dir}")
