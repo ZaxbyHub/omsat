@@ -69,11 +69,12 @@ function validateIpcNamespace(channel: string): boolean {
 }
 
 // CRITICAL: Worker integrity verification (S2-05)
-// Pre-computed SHA-256 hash of the Python worker script
-// This hash must match the actual script to prevent tampering
+// Pre-computed SHA-256 hash of the Python worker script (LF-normalized)
+// Hash is computed over LF-normalized content so it is platform-independent
+// (Windows git autocrlf produces CRLF on checkout; we normalize before hashing)
 const _PYTHON_WORKER_HASH = "SHA256_HASH_PLACEHOLDER";
 const EXPECTED_PYTHON_WORKER_HASH =
-	"72709ace9fd60ca917bafd5ff452bf41f7e1ec056a582b534796045a512ee36b";
+	"9b48861e17fbaeb7cf6304b931c045c72727fa228ad1a7e161e82e9c5a89d6a9";
 
 // Helper function to verify Python worker script integrity
 async function verifyWorkerScriptIntegrity(
@@ -86,7 +87,10 @@ async function verifyWorkerScriptIntegrity(
 		}
 
 		const fileBuffer = readFileSync(scriptPath);
-		const hash = createHash("sha256").update(fileBuffer).digest("hex");
+		// Normalize CRLF -> LF so the hash is identical regardless of whether the
+		// file was checked out on Windows (CRLF) or Linux/Mac (LF).
+		const normalizedContent = fileBuffer.toString("utf8").replace(/\r\n/g, "\n");
+		const hash = createHash("sha256").update(normalizedContent).digest("hex");
 
 		// Only verify if hash is available (set during build process)
 		if (
