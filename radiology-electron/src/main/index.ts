@@ -74,7 +74,7 @@ function validateIpcNamespace(channel: string): boolean {
 // (Windows git autocrlf produces CRLF on checkout; we normalize before hashing)
 const _PYTHON_WORKER_HASH = "SHA256_HASH_PLACEHOLDER";
 const EXPECTED_PYTHON_WORKER_HASH =
-	"b6d859cd6f2906661c9437b41438d907b743de73d98d05d3bb94f91d7782ae75";
+	"742089d4695cd20d62cccb68825db6fb666dc595691c801603fd37dafa802049";
 
 // Helper function to verify Python worker script integrity
 async function verifyWorkerScriptIntegrity(
@@ -1024,11 +1024,11 @@ async function spawnPythonWorker(): Promise<void> {
 			INTRA_OP_NUM_THREADS: "2", // ONNX Runtime intra-op threads
 			INTER_OP_NUM_THREADS: "1", // ONNX Runtime inter-op threads
 			ELECTRON_USER_DATA_PATH: app.getPath("userData"),
-			// Backend selection: "openvino" (default) or "sherpa"
-			// Set INFERENCE_BACKEND=sherpa in the environment to activate the
-			// sherpa-onnx MedASR backend. Both backends remain installed; only
-			// the active one loads its model at startup.
-			INFERENCE_BACKEND: process.env.INFERENCE_BACKEND ?? "openvino",
+			// Backend selection: "sherpa" (default) or "openvino"
+			// Set INFERENCE_BACKEND=openvino in the environment to revert to
+			// the OpenVINO LASR-CTC backend. Both backends remain installed;
+			// only the active one loads its model at startup.
+			INFERENCE_BACKEND: process.env.INFERENCE_BACKEND ?? "sherpa",
 			// sherpa-onnx thread count (default 2 — conservative for 4C/8T mobile i5)
 			SHERPA_NUM_THREADS: process.env.SHERPA_NUM_THREADS ?? "2",
 		},

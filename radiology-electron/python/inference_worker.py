@@ -31,10 +31,11 @@ os.environ.setdefault('KMP_DUPLICATE_LIB_OK', 'TRUE')
 os.environ.setdefault('TRANSFORMERS_OFFLINE', '1')
 os.environ.setdefault('HF_HUB_OFFLINE', '1')
 # ── Backend selection ─────────────────────────────────────────────────────────
-# "openvino" (default) uses the OpenVINO LASR-CTC path (backend A).
-# "sherpa"  uses the sherpa-onnx MedASR INT8 path (backend B).
-# Set via INFERENCE_BACKEND env var — passed from Electron main process.
-INFERENCE_BACKEND = os.getenv('INFERENCE_BACKEND', 'openvino').lower()
+# "sherpa"   (default) uses the sherpa-onnx MedASR INT8 CTC path (backend B).
+# "openvino"            uses the OpenVINO LASR-CTC path (backend A).
+# Set INFERENCE_BACKEND=openvino in the environment to revert to backend A.
+# Passed from Electron main process via the worker spawn env.
+INFERENCE_BACKEND = os.getenv('INFERENCE_BACKEND', 'sherpa').lower()
 # ── Heavy ML imports (after thread pool caps are applied) ─────────────────────
 import numpy as np
 _sys.stderr.write("DIAG: numpy imported\n"); _sys.stderr.flush()
