@@ -1379,14 +1379,17 @@ class RequestTracer:
     _max_requests_to_store = 1000
 
     @classmethod
-    def start_request(cls, request_id: str, action: str = "transcribe") -> str:
+    def start_request(cls, request_id: Optional[str] = None, action: str = "transcribe") -> str:
         """Start tracing a request.
         Args:
-            request_id: Unique request identifier
+            request_id: Unique request identifier (auto-generated if not provided)
             action: Type of action (e.g., "transcribe", "ping", "status")
         Returns:
             Request ID for tracking
         """
+        if request_id is None:
+            import uuid
+            request_id = str(uuid.uuid4())
         start_time = time.time()
         cls._request_count += 1
         request_info = {
@@ -1803,7 +1806,7 @@ def validate_model_files(model_dir: Path) -> None:
     logger.info(f"Tokenizer file found: {tokenizer_path}")
     # Verify tokenizer.json is valid JSON
     try:
-        with open(tokenizer_path, 'r') as f:
+        with open(tokenizer_path, 'r', encoding='utf-8') as f:
             json.load(f)
         logger.info(f"Tokenizer file validated: {tokenizer_path}")
     except (json.JSONDecodeError, OSError) as e:
