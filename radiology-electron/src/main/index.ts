@@ -74,7 +74,7 @@ function validateIpcNamespace(channel: string): boolean {
 // (Windows git autocrlf produces CRLF on checkout; we normalize before hashing)
 const _PYTHON_WORKER_HASH = "SHA256_HASH_PLACEHOLDER";
 const EXPECTED_PYTHON_WORKER_HASH =
-	"9b48861e17fbaeb7cf6304b931c045c72727fa228ad1a7e161e82e9c5a89d6a9";
+	"b6d859cd6f2906661c9437b41438d907b743de73d98d05d3bb94f91d7782ae75";
 
 // Helper function to verify Python worker script integrity
 async function verifyWorkerScriptIntegrity(
@@ -262,8 +262,9 @@ function loadVocabularyCache(): void {
 const _TranscriptionResponseSchema = z
 	.object({
 		text: z.string().optional(),
-		confidence: z.number().optional(),
+		confidence: z.number().nullable().optional(),
 		latency_ms: z.number().optional(),
+		backend: z.string().optional(),
 		error: z.string().optional(),
 		code: z.string().optional(),
 	})
@@ -404,19 +405,23 @@ function isFirstRun(): boolean {
 	// Check 3: Flag must be newer than model files (detects stale state)
 	// This aligns with Python-side logic that re-runs warmup when models update
 	try {
+		const activeBackend = process.env.INFERENCE_BACKEND ?? "openvino";
+		const modelDirName = activeBackend === "sherpa" ? "medasr-onnx" : "medasr-openvino";
 		const modelDir = is.dev
-			? join(process.cwd(), "data", "models", "medasr-openvino")
-			: join(process.resourcesPath, "data", "models", "medasr-openvino");
+			? join(process.cwd(), "data", "models", modelDirName)
+			: join(process.resourcesPath, "data", "models", modelDirName);
+		const backendModelFiles = activeBackend === "sherpa"
+			? ["model.int8.onnx", "tokens.txt"]
+			: ["openvino_model.xml", "openvino_model.bin"];
 
 		if (existsSync(modelDir)) {
 			const flagStat = statSync(flagFile);
 			const flagMtime = flagStat.mtimeMs;
 
 			// Find the newest model file
-			const modelFiles = ["openvino_model.xml", "openvino_model.bin"];
 			let newestModelMtime = 0;
 
-			for (const modelFile of modelFiles) {
+			for (const modelFile of backendModelFiles) {
 				const modelPath = join(modelDir, modelFile);
 				if (existsSync(modelPath)) {
 					const modelStat = statSync(modelPath);
@@ -1019,6 +1024,13 @@ async function spawnPythonWorker(): Promise<void> {
 			INTRA_OP_NUM_THREADS: "2", // ONNX Runtime intra-op threads
 			INTER_OP_NUM_THREADS: "1", // ONNX Runtime inter-op threads
 			ELECTRON_USER_DATA_PATH: app.getPath("userData"),
+			// Backend selection: "openvino" (default) or "sherpa"
+			// Set INFERENCE_BACKEND=sherpa in the environment to activate the
+			// sherpa-onnx MedASR backend. Both backends remain installed; only
+			// the active one loads its model at startup.
+			INFERENCE_BACKEND: process.env.INFERENCE_BACKEND ?? "openvino",
+			// sherpa-onnx thread count (default 2 — conservative for 4C/8T mobile i5)
+			SHERPA_NUM_THREADS: process.env.SHERPA_NUM_THREADS ?? "2",
 		},
 	});
 
