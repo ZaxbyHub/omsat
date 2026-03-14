@@ -50,6 +50,8 @@ const api = {
 
   restartBackend: (): Promise<void> => ipcRenderer.invoke('omsat:restartBackend'),
 
+  setAlwaysOnTop: (enabled: boolean): Promise<void> => ipcRenderer.invoke('omsat:setAlwaysOnTop', enabled),
+
   // Event listeners
   on: (channel: string, callback: (event: IpcRendererEvent, ...args: any[]) => void): void => {
     const validChannels = ['audio-level', 'transcription-chunk', 'recording-state', 'backend-status', 'backend-progress']

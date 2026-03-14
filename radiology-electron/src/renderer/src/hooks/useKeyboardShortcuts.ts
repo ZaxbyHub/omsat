@@ -9,7 +9,9 @@ export function useKeyboardShortcuts() {
     setSettingsOpen,
     settingsOpen,
     setTrainingModeEnabled,
-    trainingModeEnabled
+    trainingModeEnabled,
+    setHelpOpen,
+    helpOpen,
   } = useAppStore();
 
   useEffect(() => {
@@ -62,11 +64,17 @@ export function useKeyboardShortcuts() {
         e.preventDefault();
         setSettingsOpen(!settingsOpen);
       }
+
+      // ?: Toggle keyboard help overlay
+      if (e.code === 'Slash' && e.shiftKey) {
+        e.preventDefault();
+        setHelpOpen(!helpOpen);
+      }
     };
 
     window.addEventListener('keydown', handleKeyDown);
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [isRecording, settingsOpen, trainingModeEnabled]);
+  }, [isRecording, settingsOpen, trainingModeEnabled, helpOpen]);
 }

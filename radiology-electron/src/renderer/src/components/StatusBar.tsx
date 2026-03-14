@@ -2,24 +2,19 @@ import { useState, useEffect } from 'react';
 import { useAppStore } from '../stores/appStore';
 
 export function StatusBar() {
-  const { backendInfo, setBackendInfo } = useAppStore();
+  const { backendInfo, backendReady, setBackendInfo } = useAppStore();
   const [loading, setLoading] = useState(true);
 
+  // Fetch static backend info once on mount (runtime/model/device don't change after startup).
+  // backendReady is kept current by App.tsx via IPC event subscription — no polling needed.
   useEffect(() => {
-    async function fetchInfo() {
-      try {
-        const info = await window.electronAPI.getBackendInfo();
-        setBackendInfo(info);
-      } catch (error) {
-        console.error('Failed to get backend info:', error);
-      } finally {
-        setLoading(false);
-      }
-    }
-
-    fetchInfo();
-    const interval = setInterval(fetchInfo, 5000);
-    return () => clearInterval(interval);
+    window.electronAPI.getBackendInfo().then((info) => {
+      setBackendInfo(info);
+    }).catch((err) => {
+      console.error('Failed to get backend info:', err);
+    }).finally(() => {
+      setLoading(false);
+    });
   }, [setBackendInfo]);
 
   return (
@@ -29,9 +24,9 @@ export function StatusBar() {
         <span className="text-text-secondary">{backendInfo?.model || 'Unknown Model'}</span>
       </div>
       <div className="flex items-center gap-2">
-        <div className={`w-2 h-2 rounded-full ${backendInfo?.ready ? 'bg-accent-success' : 'bg-accent-record animate-pulse'}`} />
-        <span className={backendInfo?.ready ? 'text-accent-success' : 'text-accent-record'}>
-          {loading ? 'Loading...' : backendInfo?.ready ? 'Ready' : 'Not Ready'}
+        <div className={`w-2 h-2 rounded-full ${backendReady ? 'bg-accent-success' : 'bg-accent-record animate-pulse'}`} />
+        <span className={backendReady ? 'text-accent-success' : 'text-accent-record'}>
+          {loading ? 'Loading...' : backendReady ? 'Ready' : 'Not Ready'}
         </span>
       </div>
     </div>

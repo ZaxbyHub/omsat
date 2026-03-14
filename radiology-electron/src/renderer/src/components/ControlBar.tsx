@@ -1,67 +1,77 @@
 import React from 'react';
 import { useAppStore } from '../stores/appStore';
-import { useAudioDevices } from '../hooks/useAudioDevices';
 
 export function ControlBar() {
-  const { selectedDevice, settingsOpen, setSettingsOpen } = useAppStore();
-  const { devices, handleDeviceChange } = useAudioDevices();
+  const { settingsOpen, setSettingsOpen, helpOpen, setHelpOpen, alwaysOnTop, setAlwaysOnTop } = useAppStore();
 
-  const handleDeviceSelect = (e: React.ChangeEvent<HTMLSelectElement>) => {
-    handleDeviceChange(e.target.value || null);
+  const handlePinToggle = () => {
+    const next = !alwaysOnTop;
+    setAlwaysOnTop(next);
+    window.electronAPI.setAlwaysOnTop(next);
   };
 
   return (
     <div className="w-full max-w-4xl mx-auto bg-surface/90 backdrop-blur-sm rounded-xl shadow-header flex items-center justify-between px-6 py-3 z-40 border border-border-color">
-      {/* Left side - Logo/Text */}
+      {/* Left — Logo + name */}
       <div className="flex items-center gap-2">
-        <div className="w-8 h-8 bg-primary rounded-lg flex items-center justify-center">
-          <svg
-            className="w-5 h-5 text-white"
-            fill="none"
-            stroke="currentColor"
-            viewBox="0 0 24 24"
-          >
-            <path
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              strokeWidth={2}
-              d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z"
-            />
+        <div className="w-8 h-8 bg-primary rounded-lg flex items-center justify-center shrink-0">
+          <svg className="w-5 h-5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+              d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z" />
           </svg>
         </div>
-        <div>
-          <h1 className="text-sm font-semibold text-text-primary">OMSAT-C</h1>
-        </div>
+        <h1 className="text-sm font-semibold text-text-primary">OMSAT-C</h1>
       </div>
 
-      {/* Center - Device selector */}
-      <div className="flex items-center gap-2 flex-1 min-w-0 mx-4 justify-center">
-        <span className="text-sm text-text-secondary shrink-0 hidden sm:inline">Device:</span>
-        <select
-          value={selectedDevice || ''}
-          onChange={handleDeviceSelect}
-          className="bg-surface text-text-primary rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary border border-border-color max-w-[200px] truncate"
+      {/* Center — subtitle */}
+      <span className="text-xs text-text-secondary tracking-widest uppercase select-none hidden sm:block">
+        Clinical Dictation
+      </span>
+
+      {/* Right — action buttons */}
+      <div className="flex items-center gap-1">
+        {/* Always-on-top pin */}
+        <button
+          onClick={handlePinToggle}
+          title={alwaysOnTop ? 'Unpin window (currently on top)' : 'Pin window on top'}
+          className={`p-2 rounded-lg transition-colors
+            ${alwaysOnTop
+              ? 'text-primary bg-primary/10 hover:bg-primary/20'
+              : 'text-text-secondary hover:text-text-primary hover:bg-surface'
+            }`}
+          aria-label={alwaysOnTop ? 'Unpin window' : 'Pin window on top'}
         >
-          <option value="">Default Device</option>
-          {devices.map((device) => (
-            <option key={device.deviceId} value={device.deviceId}>
-              {device.label || `Device ${device.deviceId.slice(0, 5)}...`}
-            </option>
-          ))}
-        </select>
-      </div>
+          {/* Pin icon */}
+          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+              d="M5 5a2 2 0 012-2h10a2 2 0 012 2v16l-7-3.5L5 21V5z" />
+          </svg>
+        </button>
 
-      {/* Right side - Settings icon */}
-      <button
-        onClick={() => setSettingsOpen(!settingsOpen)}
-        className="p-2 rounded-lg hover:bg-surface text-text-secondary hover:text-text-primary transition-colors shrink-0"
-        title="Settings"
-      >
-        <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-        </svg>
-      </button>
+        {/* Keyboard help */}
+        <button
+          onClick={() => setHelpOpen(!helpOpen)}
+          title="Keyboard shortcuts (?)"
+          className="p-2 rounded-lg text-text-secondary hover:text-text-primary hover:bg-surface transition-colors"
+          aria-label="Show keyboard shortcuts"
+        >
+          <span className="w-5 h-5 flex items-center justify-center text-sm font-bold leading-none select-none">?</span>
+        </button>
+
+        {/* Settings gear */}
+        <button
+          onClick={() => setSettingsOpen(!settingsOpen)}
+          title="Settings (Ctrl+,)"
+          className="p-2 rounded-lg text-text-secondary hover:text-text-primary hover:bg-surface transition-colors"
+          aria-label="Open settings"
+        >
+          <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+              d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+          </svg>
+        </button>
+      </div>
     </div>
   );
 }

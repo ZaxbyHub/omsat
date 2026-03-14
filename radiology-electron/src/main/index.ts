@@ -317,6 +317,7 @@ const ValidIpcNamespaces = new Set([
 	"omsat:getVocabularyTerms",
 	"omsat:clearTranscript",
 	"omsat:restartBackend",
+	"omsat:setAlwaysOnTop",
 ]);
 
 // Startup Error Type Definition
@@ -1902,8 +1903,10 @@ async function handleVocabulary(
 function createWindow(): void {
 	// Create the browser window.
 	mainWindow = new BrowserWindow({
-		width: 1200,
-		height: 800,
+		width: 900,
+		height: 650,
+		minWidth: 750,
+		minHeight: 550,
 		show: false,
 		autoHideMenuBar: true,
 		...(process.platform === "linux" ? { icon } : {}),
@@ -2175,6 +2178,19 @@ app.whenReady().then(async () => {
 			return { error: "Unauthorized access" };
 		}
 		return await handleRestartBackendWithErrorBoundary(event);
+	});
+
+	// Always-on-top toggle
+	ipcMain.handle("omsat:setAlwaysOnTop", (event, enabled: boolean) => {
+		if (!validateIpcNamespace("omsat:setAlwaysOnTop")) {
+			return { error: "Unauthorized IPC channel" };
+		}
+		if (!validateIpcSender(event)) {
+			console.warn("[Security] Unauthorized setAlwaysOnTop attempt");
+			return { error: "Unauthorized access" };
+		}
+		mainWindow?.setAlwaysOnTop(enabled === true);
+		return { success: true };
 	});
 
 	createWindow();

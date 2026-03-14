@@ -91,6 +91,12 @@ export interface ElectronAPI {
   // --- Backend Control ---
 
   /**
+   * Pin or unpin the window above all other windows
+   * @param enabled - true to keep on top, false to restore normal z-order
+   */
+  setAlwaysOnTop(enabled: boolean): Promise<{ success: boolean }>
+
+  /**
    * Manually restart the Python worker process
    *
    * Use this for:
