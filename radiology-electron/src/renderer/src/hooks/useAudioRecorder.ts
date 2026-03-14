@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
+import { useAppStore } from '../stores/appStore';
 
 interface UseAudioRecorderProps {
   onTranscription?: (text: string) => void;
@@ -17,6 +18,7 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
   const [isRecording, setIsRecording] = useState(false);
   const [audioLevel, setAudioLevel] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const setProcessingChunk = useAppStore((s) => s.setProcessingChunk);
   
   const streamRef = useRef<MediaStream | null>(null);
   const contextRef = useRef<AudioContext | null>(null);
@@ -275,7 +277,8 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
 
     // Convert to WAV (16-bit PCM)
     const wavBuffer = encodeWAV(fullBuffer, 16000);
-    
+
+    setProcessingChunk(true);
     try {
       const result = await window.electronAPI.transcribeAudio(wavBuffer);
       if (result.text && onTranscription) {
@@ -285,6 +288,8 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
       }
     } catch (err) {
       console.error('[flushChunk] Transcription error:', err);
+    } finally {
+      setProcessingChunk(false);
     }
   };
 

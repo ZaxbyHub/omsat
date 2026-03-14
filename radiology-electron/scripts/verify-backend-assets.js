@@ -92,6 +92,15 @@ const ASSET_CATEGORIES = {
     ],
     critical: true
   },
+  models_corrector_optional: {
+    name: 'Flan-T5 Text Corrector (optional post-processing)',
+    files: [
+      { path: 'data/models/medasr-text-corrector/openvino_encoder_model.xml', type: 'model_xml' },
+      { path: 'data/models/medasr-text-corrector/openvino_decoder_model.xml', type: 'model_xml' },
+      { path: 'data/models/medasr-text-corrector/tokenizer.json', type: 'json' },
+    ],
+    critical: false   // warning-only — app runs fine without it
+  },
   vocabulary_critical: {
     name: 'Vocabulary Files',
     files: [

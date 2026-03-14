@@ -5,9 +5,10 @@ interface AudioVisualizerProps {
   isRecording: boolean;
   width?: number;
   height?: number;
+  fullWidth?: boolean;
 }
 
-export function AudioVisualizer({ level, isRecording, width = 200, height = 60 }: AudioVisualizerProps) {
+export function AudioVisualizer({ level, isRecording, width = 200, height = 60, fullWidth = false }: AudioVisualizerProps) {
   const [phase, setPhase] = useState(0);
   const animationRef = useRef<number | null>(null);
 
@@ -33,6 +34,9 @@ export function AudioVisualizer({ level, isRecording, width = 200, height = 60 }
     };
   }, [isRecording]);
 
+  // For fullWidth mode use a fixed logical coordinate space; the SVG scales via width="100%"
+  const logicalWidth = fullWidth ? 800 : width;
+
   // Generate waveform points
   const generateWavePath = (phaseOffset: number) => {
     const points: string[] = [];
@@ -40,7 +44,7 @@ export function AudioVisualizer({ level, isRecording, width = 200, height = 60 }
     const frequency = 0.05;
     const baseY = height / 2;
 
-    for (let x = 0; x <= width; x += 2) {
+    for (let x = 0; x <= logicalWidth; x += 2) {
       const y = isRecording
         ? baseY + Math.sin(x * frequency + phase + phaseOffset) * amplitude
         : baseY;
@@ -52,10 +56,11 @@ export function AudioVisualizer({ level, isRecording, width = 200, height = 60 }
 
   return (
     <svg
-      width={width}
+      width={fullWidth ? '100%' : width}
       height={height}
       className="overflow-visible"
-      viewBox={`0 0 ${width} ${height}`}
+      viewBox={`0 0 ${logicalWidth} ${height}`}
+      preserveAspectRatio="none"
     >
       <polyline
         points={generateWavePath(0)}

@@ -17,3 +17,6 @@ openvino-tokenizers==2025.4.0.0
 
 # sherpa-onnx dependencies (backend B — set INFERENCE_BACKEND=sherpa to activate)
 sherpa-onnx>=1.12.21
+
+# Post-processing: medical spell checker (Phase 1 fallback correction)
+medspellchecker>=0.4.0
