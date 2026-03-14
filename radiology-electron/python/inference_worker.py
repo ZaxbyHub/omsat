@@ -2752,7 +2752,7 @@ def _load_text_corrector() -> bool:
     if _text_corrector is not None:
         return _text_corrector is not False
 
-    model_dir = _resolve_data_dir() / "models" / _TEXT_CORRECTOR_DIR_NAME
+    model_dir = Path(__file__).parent.parent / "data" / "models" / _TEXT_CORRECTOR_DIR_NAME
     if not model_dir.is_dir():
         logger.info(f"Text corrector model not found at {model_dir} — correction stage disabled")
         _text_corrector = False
