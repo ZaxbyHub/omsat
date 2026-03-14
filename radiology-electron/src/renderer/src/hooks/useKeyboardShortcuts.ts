@@ -4,7 +4,6 @@ import { useAppStore } from '../stores/appStore';
 export function useKeyboardShortcuts() {
   const {
     isRecording,
-    setRecording,
     setTranscript,
     setSettingsOpen,
     settingsOpen,
@@ -15,7 +14,7 @@ export function useKeyboardShortcuts() {
   } = useAppStore();
 
   useEffect(() => {
-    const handleKeyDown = async (e: KeyboardEvent) => {
+    const handleKeyDown = (e: KeyboardEvent) => {
       // Ignore if in an input field
       if (e.target instanceof HTMLInputElement ||
           e.target instanceof HTMLTextAreaElement ||
@@ -26,30 +25,16 @@ export function useKeyboardShortcuts() {
       // Space: Toggle recording
       if (e.code === 'Space' && !e.repeat) {
         e.preventDefault();
-        try {
-          if (isRecording) {
-            // We can't easily trigger the hook's stopRecording from here without context
-            // So we rely on the App component to handle the actual logic if needed,
-            // or dispatch a custom event.
-            // For simplicity, let's just dispatch a window event that App.tsx listens to?
-            // OR simpler: expose the logic via store? No, store shouldn't hold logic.
-            // Let's dispatch a custom event 'toggle-recording'
-            window.dispatchEvent(new CustomEvent('toggle-recording'));
-          } else {
-            window.dispatchEvent(new CustomEvent('toggle-recording'));
-          }
-        } catch (error) {
-          console.error('Error toggling recording:', error);
-        }
+        window.dispatchEvent(new CustomEvent('toggle-recording'));
       }
 
-      // Escape: Clear transcript or Stop
+      // Escape: Stop recording, or clear transcript when idle
       if (e.code === 'Escape') {
         e.preventDefault();
         if (isRecording) {
-           window.dispatchEvent(new CustomEvent('toggle-recording')); // Stop
+          window.dispatchEvent(new CustomEvent('toggle-recording'));
         } else {
-           setTranscript('');
+          setTranscript('');
         }
       }
 
@@ -76,5 +61,6 @@ export function useKeyboardShortcuts() {
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [isRecording, settingsOpen, trainingModeEnabled, helpOpen]);
+  }, [isRecording, settingsOpen, trainingModeEnabled, helpOpen,
+      setTranscript, setSettingsOpen, setTrainingModeEnabled, setHelpOpen]);
 }
