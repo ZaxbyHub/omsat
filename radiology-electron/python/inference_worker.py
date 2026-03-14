@@ -831,6 +831,17 @@ _user_vocab_mtime = 0
 _user_vocab_path = None
 _vocab_regex_cache: dict = {}  # Pre-compiled patterns keyed by lowercased wrong term
 
+# ── Phase 1: Medical spell checker ────────────────────────────────────────────
+_spell_checker = None   # MedSpellchecker instance, or False (load failed/unavailable)
+
+# ── Phase 2: Flan-T5-small text corrector (OpenVINO INT8) ─────────────────────
+_text_corrector = None        # OVModelForSeq2SeqLM or False
+_text_corrector_tokenizer = None
+_TEXT_CORRECTOR_DIR_NAME = "medasr-text-corrector"
+_CORRECTOR_PROMPT = "Fix medical transcription errors: {}"
+_CORRECTOR_MAX_INPUT  = 128   # tokens
+_CORRECTOR_MAX_OUTPUT = 160   # tokens
+
 # ── Task 3.4: Audio File Cache Management ─────────────────────────────────────
 class AudioCache:
     """Manages in-memory audio buffer cache with size limits to prevent memory leaks.
@@ -2704,17 +2715,113 @@ def run_inference(audio: np.ndarray) -> Dict[str, Any]:
         }
 
 
+# ── Phase 1: Medical spell checker ────────────────────────────────────────────
+
+def _get_spell_checker():
+    """Lazy-init MedSpellchecker. Returns None if unavailable."""
+    global _spell_checker
+    if _spell_checker is not None:
+        return _spell_checker if _spell_checker is not False else None
+    try:
+        from medspellchecker import MedSpellchecker
+        _spell_checker = MedSpellchecker()
+        logger.info("Medical spell checker initialised")
+    except Exception as e:
+        logger.debug(f"medspellchecker unavailable: {e}")
+        _spell_checker = False
+    return _spell_checker if _spell_checker is not False else None
+
+
+def medical_spell_correct(text: str) -> str:
+    """Apply medical spell correction. Falls through unchanged on any failure."""
+    checker = _get_spell_checker()
+    if checker is None:
+        return text
+    try:
+        return checker.handle_text(text) or text
+    except Exception as e:
+        logger.debug(f"Spell correction skipped: {e}")
+        return text
+
+
+# ── Phase 2: Flan-T5-small text corrector (OpenVINO INT8) ─────────────────────
+
+def _load_text_corrector() -> bool:
+    """Load Flan-T5-small via OpenVINO INT8. Non-fatal — returns False if unavailable."""
+    global _text_corrector, _text_corrector_tokenizer
+    if _text_corrector is not None:
+        return _text_corrector is not False
+
+    model_dir = _resolve_data_dir() / "models" / _TEXT_CORRECTOR_DIR_NAME
+    if not model_dir.is_dir():
+        logger.info(f"Text corrector model not found at {model_dir} — correction stage disabled")
+        _text_corrector = False
+        return False
+    try:
+        from optimum.intel import OVModelForSeq2SeqLM
+        from transformers import AutoTokenizer
+        logger.info("PROGRESS: 92|Loading text corrector...")
+        _text_corrector_tokenizer = AutoTokenizer.from_pretrained(
+            str(model_dir), local_files_only=True
+        )
+        _text_corrector = OVModelForSeq2SeqLM.from_pretrained(
+            str(model_dir), local_files_only=True
+        )
+        logger.info("Text corrector (Flan-T5-small OpenVINO INT8) loaded")
+        return True
+    except Exception as e:
+        logger.warning(f"Text corrector load failed (non-fatal): {e}")
+        _text_corrector = False
+        return False
+
+
+def correct_transcript_llm(text: str) -> str:
+    """Run Flan-T5-small seq2seq correction. Falls through unchanged on failure."""
+    if not text.strip():
+        return text
+    if _text_corrector is False:
+        return text
+    if _text_corrector is None:
+        if not _load_text_corrector():
+            return text
+    try:
+        prompt = _CORRECTOR_PROMPT.format(text)
+        inputs = _text_corrector_tokenizer(
+            prompt,
+            return_tensors="pt",
+            max_length=_CORRECTOR_MAX_INPUT,
+            truncation=True,
+        )
+        outputs = _text_corrector.generate(
+            **inputs,
+            max_new_tokens=_CORRECTOR_MAX_OUTPUT,
+            num_beams=1,       # greedy — fastest path
+            do_sample=False,
+        )
+        corrected = _text_corrector_tokenizer.decode(outputs[0], skip_special_tokens=True)
+        return corrected.strip() or text
+    except Exception as e:
+        logger.debug(f"LLM correction skipped: {e}")
+        return text
+
+
+# ── Post-processing pipeline ───────────────────────────────────────────────────
+
 def postprocess_results(text: str) -> str:
-    """Apply post-processing: abbreviations + vocabulary.
-    Args:
-        text: Raw transcribed text
-    Returns:
-        Text with post-processing applied
+    """Apply post-processing pipeline.
+    Stage 1: Flan-T5-small LLM correction (if model present)
+    Stage 2: Medical spell check (medspellchecker fallback)
+    Stage 3: Abbreviation expansion (existing)
+    Stage 4: User vocabulary corrections (existing)
     """
-    # Expand abbreviations
+    # Stage 1 — LLM correction
+    text = correct_transcript_llm(text)
+    # Stage 2 — Medical spell check
+    text = medical_spell_correct(text)
+    # Stage 3 — Abbreviations (existing)
     abbrevs = load_abbreviations()
     text = expand_abbreviations(text, abbrevs)
-    # Apply vocabulary corrections
+    # Stage 4 — User vocab (existing)
     user_vocab = load_user_vocab()
     text = apply_user_vocab(text, user_vocab)
     return text
@@ -3080,6 +3187,13 @@ def main() -> None:
     _model_is_loaded = (_recognizer is not None) if INFERENCE_BACKEND == 'sherpa' else (_model is not None)
     if _model_is_loaded:
         logger.info("Worker ready - waiting for input...")
+        # Load optional text corrector AFTER emitting READY so startup latency
+        # is not visible on the loading screen. First transcription request will
+        # benefit from correction if this finishes before it arrives.
+        try:
+            _load_text_corrector()
+        except Exception as e:
+            logger.warning(f"Text corrector startup load failed (non-fatal): {e}")
     else:
         # Emit a structured error on stdout so Electron can surface it quickly
         # without waiting for the full startup timeout (35 min on first run).
