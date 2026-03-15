@@ -142,30 +142,34 @@ OMSAT-C is an Electron-based medical speech-to-text application using OpenVINO +
 
 | Tool | Calls | Success | Failed | Avg Duration |
 |------|-------|---------|--------|--------------|
-| read | 843 | 843 | 0 | 11ms |
-| bash | 678 | 678 | 0 | 695ms |
-| edit | 230 | 230 | 0 | 2789ms |
-| grep | 185 | 185 | 0 | 85ms |
-| task | 183 | 183 | 0 | 125279ms |
-| glob | 138 | 138 | 0 | 23ms |
+| read | 1037 | 1037 | 0 | 6ms |
+| bash | 696 | 696 | 0 | 947ms |
+| edit | 317 | 317 | 0 | 1607ms |
+| glob | 283 | 283 | 0 | 24ms |
+| grep | 231 | 231 | 0 | 64ms |
+| task | 230 | 230 | 0 | 122835ms |
+| invalid | 144 | 144 | 0 | 1ms |
+| write | 79 | 79 | 0 | 1059ms |
 | retrieve_summary | 45 | 45 | 0 | 3ms |
-| write | 38 | 38 | 0 | 1838ms |
-| lint | 29 | 29 | 0 | 2728ms |
-| pre_check_batch | 21 | 21 | 0 | 2333ms |
-| todowrite | 18 | 18 | 0 | 3ms |
-| test_runner | 15 | 15 | 0 | 6653ms |
-| diff | 12 | 12 | 0 | 28ms |
-| save_plan | 11 | 11 | 0 | 6ms |
-| imports | 11 | 11 | 0 | 5ms |
-| phase_complete | 11 | 11 | 0 | 9ms |
-| update_task_status | 6 | 6 | 0 | 8ms |
-| apply_patch | 5 | 5 | 0 | 129ms |
-| invalid | 4 | 4 | 0 | 1ms |
-| secretscan | 4 | 4 | 0 | 85ms |
-| evidence_check | 3 | 3 | 0 | 5ms |
+| pre_check_batch | 30 | 30 | 0 | 1932ms |
+| lint | 29 | 29 | 0 | 2725ms |
+| save_plan | 19 | 19 | 0 | 6ms |
+| todowrite | 17 | 17 | 0 | 3ms |
+| update_task_status | 16 | 16 | 0 | 7ms |
+| diff | 13 | 13 | 0 | 18ms |
+| test_runner | 11 | 11 | 0 | 8496ms |
+| declare_scope | 11 | 11 | 0 | 1ms |
+| imports | 10 | 10 | 0 | 5ms |
+| phase_complete | 10 | 10 | 0 | 8ms |
+| symbols | 4 | 4 | 0 | 1ms |
+| evidence_check | 2 | 2 | 0 | 2ms |
 | todo_extract | 2 | 2 | 0 | 2ms |
-| declare_scope | 1 | 1 | 0 | 2ms |
-| mystatus | 1 | 1 | 0 | 2314ms |
+| apply_patch | 2 | 2 | 0 | 113ms |
+| secretscan | 2 | 2 | 0 | 135ms |
+| skill | 1 | 1 | 0 | 33ms |
+| mystatus | 1 | 1 | 0 | 1477ms |
+| write_retro | 1 | 1 | 0 | 4ms |
+| checkpoint | 1 | 1 | 0 | 5ms |
 ## SME Guidance - TypeScript/Electron (2026-03-03)
 
 ### 1. Silent Exception Swallowing (10 instances, main/index.ts)

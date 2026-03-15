@@ -2672,15 +2672,6 @@ def run_inference(audio: np.ndarray) -> Dict[str, Any]:
         # Validate audio input
         if audio is None or len(audio) == 0:
             raise ValueError("Audio array is empty or None")
-        # Get 0.5s context from previous audio tail
-        global _last_audio_tail
-        overlap_samples = int(0.5 * 16000)
-        if _last_audio_tail is not None and len(_last_audio_tail) > 0:
-            # Prepend overlap
-            audio = np.concatenate([_last_audio_tail, audio])
-        # Update tail
-        tail_end = overlap_samples if len(audio) > overlap_samples else len(audio)
-        _last_audio_tail = audio[-tail_end:]
         # Extract mel features
         mel_features = extract_mel_features(audio)
         # Run inference
