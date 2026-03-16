@@ -142,34 +142,36 @@ OMSAT-C is an Electron-based medical speech-to-text application using OpenVINO +
 
 | Tool | Calls | Success | Failed | Avg Duration |
 |------|-------|---------|--------|--------------|
-| read | 1037 | 1037 | 0 | 6ms |
-| bash | 696 | 696 | 0 | 947ms |
-| edit | 317 | 317 | 0 | 1607ms |
-| glob | 283 | 283 | 0 | 24ms |
-| grep | 231 | 231 | 0 | 64ms |
-| task | 230 | 230 | 0 | 122835ms |
-| invalid | 144 | 144 | 0 | 1ms |
-| write | 79 | 79 | 0 | 1059ms |
+| read | 3563 | 3563 | 0 | 64ms |
+| bash | 1775 | 1775 | 0 | 1702ms |
+| edit | 1191 | 1191 | 0 | 1604ms |
+| write_retro | 920 | 920 | 0 | 0ms |
+| glob | 884 | 884 | 0 | 32ms |
+| grep | 832 | 832 | 0 | 76ms |
+| task | 610 | 610 | 0 | 130843ms |
+| write | 344 | 344 | 0 | 2223ms |
+| invalid | 158 | 158 | 0 | 1ms |
+| update_task_status | 154 | 154 | 0 | 6ms |
+| test_runner | 149 | 149 | 0 | 712ms |
+| pre_check_batch | 94 | 94 | 0 | 1515ms |
+| declare_scope | 61 | 61 | 0 | 1ms |
+| lint | 55 | 55 | 0 | 2069ms |
 | retrieve_summary | 45 | 45 | 0 | 3ms |
-| pre_check_batch | 30 | 30 | 0 | 1932ms |
-| lint | 29 | 29 | 0 | 2725ms |
-| save_plan | 19 | 19 | 0 | 6ms |
-| todowrite | 17 | 17 | 0 | 3ms |
-| update_task_status | 16 | 16 | 0 | 7ms |
-| diff | 13 | 13 | 0 | 18ms |
-| test_runner | 11 | 11 | 0 | 8496ms |
-| declare_scope | 11 | 11 | 0 | 1ms |
-| imports | 10 | 10 | 0 | 5ms |
-| phase_complete | 10 | 10 | 0 | 8ms |
-| symbols | 4 | 4 | 0 | 1ms |
-| evidence_check | 2 | 2 | 0 | 2ms |
-| todo_extract | 2 | 2 | 0 | 2ms |
+| diff | 34 | 34 | 0 | 12ms |
+| save_plan | 30 | 30 | 0 | 6ms |
+| symbols | 29 | 29 | 0 | 1ms |
+| todowrite | 25 | 25 | 0 | 3ms |
+| imports | 19 | 19 | 0 | 3ms |
+| phase_complete | 14 | 14 | 0 | 12ms |
+| check_gate_status | 6 | 6 | 0 | 1ms |
+| checkpoint | 5 | 5 | 0 | 5ms |
+| evidence_check | 3 | 3 | 0 | 45ms |
+| todo_extract | 3 | 3 | 0 | 2ms |
+| todoread | 3 | 3 | 0 | 48ms |
 | apply_patch | 2 | 2 | 0 | 113ms |
 | secretscan | 2 | 2 | 0 | 135ms |
+| mystatus | 2 | 2 | 0 | 1479ms |
 | skill | 1 | 1 | 0 | 33ms |
-| mystatus | 1 | 1 | 0 | 1477ms |
-| write_retro | 1 | 1 | 0 | 4ms |
-| checkpoint | 1 | 1 | 0 | 5ms |
 ## SME Guidance - TypeScript/Electron (2026-03-03)
 
 ### 1. Silent Exception Swallowing (10 instances, main/index.ts)

@@ -823,8 +823,9 @@ _feature_buffer_pool = [
     np.zeros((1, 256, 128), dtype=np.float32),
     np.zeros((1, 256, 128), dtype=np.float32)
 ]
-# Track which buffers came from the pool for ownership tracking
-_feature_buffer_pool_ids = set(id(buffer) for buffer in _feature_buffer_pool)
+# Mark pool buffers with explicit attribute for ownership tracking
+for _buf in _feature_buffer_pool:
+    _buf._from_pool = True
 # Vocabulary cache
 _user_vocab_cache = None
 _user_vocab_mtime = 0
@@ -1587,7 +1588,7 @@ def _acquire_feature_buffer() -> np.ndarray:
     Returns:
         A numpy array from the pool, or a new array if pool is exhausted.
     """
-    global _feature_buffer_pool, _feature_buffer_pool_ids
+    global _feature_buffer_pool
     if _feature_buffer_pool:
         buffer = _feature_buffer_pool.pop()
         logger.debug("Acquired buffer from pool")
@@ -1603,10 +1604,10 @@ def _release_feature_buffer(buffer: np.ndarray) -> None:
     Args:
         buffer: The numpy array to potentially return to the pool.
     """
-    global _feature_buffer_pool, _feature_buffer_pool_ids
+    global _feature_buffer_pool
     if buffer.shape == (1, 256, 128) and buffer.dtype == np.float32:
-        # Only return buffers that were originally from the pool
-        if id(buffer) in _feature_buffer_pool_ids:
+        # Only return buffers that were originally from the pool (check explicit marker)
+        if hasattr(buffer, '_from_pool') and buffer._from_pool:
             if len(_feature_buffer_pool) < 4:  # Pool size limit
                 _feature_buffer_pool.append(buffer)
                 logger.debug("Returned buffer to pool")
@@ -1990,7 +1991,7 @@ def _load_sherpa_model() -> None:
             f"sherpa-onnx package not installed: {e}. "
             f"Run: pip install sherpa-onnx>=1.12.21"
         ) from e
-    num_threads = int(os.getenv('SHERPA_NUM_THREADS', '2'))
+    num_threads = int(os.getenv('SHERPA_NUM_THREADS', min(4, os.cpu_count() or 2)))
     logger.info(f"PROGRESS: 50|Building recognizer (num_threads={num_threads})...")
     _recognizer = sherpa_onnx.OfflineRecognizer.from_medasr_ctc(
         model=str(SHERPA_MODEL_DIR / "model.int8.onnx"),
@@ -2006,16 +2007,6 @@ def _load_sherpa_model() -> None:
     _write_warmup_flag()
     ready_msg = {"type": "READY", "timestamp": time.time()}
     print(json.dumps(ready_msg), flush=True)
-
-
-def _load_tokenizer(model_dir: Path) -> None:
-    """Load the LASR tokenizer.
-    Args:
-        model_dir: Path to the model directory containing tokenizer.json.
-    """
-    logger.info(f"Loading LASR tokenizer from local directory: {model_dir}...")
-    global _tokenizer
-    _tokenizer = PreTrainedTokenizerFast(tokenizer_file=str(model_dir / "tokenizer.json"))
 
 
 def _log_system_info() -> None:
@@ -2439,10 +2430,10 @@ def apply_user_vocab(text: str, user_vocab: Dict[str, str]) -> str:
     # Optimization 5: Apply all successful corrections in batch
     if batch_compiled:
         for wrong, right in sorted_corrections:
-            if wrong not in batch_compiled:
+            if wrong.lower() not in batch_compiled:
                 continue
             try:
-                text = batch_compiled[wrong].sub(right, text)
+                text = batch_compiled[wrong.lower()].sub(right, text)
             except Exception as e:
                 if wrong not in batch_failures:
                     logger.warning(f"Regex sub failed for '{wrong}': {e}")
@@ -2456,46 +2447,8 @@ def apply_user_vocab(text: str, user_vocab: Dict[str, str]) -> str:
         )
 
     return text
-    # Limit total number of corrections to prevent DoS
-    corrections_to_process = list(user_vocab.items())
-    if len(corrections_to_process) > MAX_CORRECTIONS:
-        logger.warning(f"User vocabulary has {len(corrections_to_process)} entries, exceeding limit of {MAX_CORRECTIONS}. Using first {MAX_CORRECTIONS} entries.")
-        corrections_to_process = corrections_to_process[:MAX_CORRECTIONS]
-    # Filter out overly long terms and log warnings
-    valid_corrections = []
-    for wrong, right in corrections_to_process:
-        if len(wrong) > MAX_TERM_LENGTH:
-            logger.warning(f"Skipping vocabulary term with 'wrong' value exceeding {MAX_TERM_LENGTH} characters: {wrong[:50]}...")
-            continue
-        if len(right) > MAX_TERM_LENGTH:
-            logger.warning(f"Skipping vocabulary term with 'right' value exceeding {MAX_TERM_LENGTH} characters: {right[:50]}...")
-            continue
-        if not wrong or not right:
-            continue
-        valid_corrections.append((wrong, right))
-    if not valid_corrections:
-        return text
-    # Sort by length (longest first)
-    sorted_corrections = sorted(valid_corrections, key=lambda x: len(x[0]), reverse=True)
-    for wrong, right in sorted_corrections:
-        if not wrong or not right:
-            continue
-        cache_key = wrong.lower()
-        if cache_key not in _vocab_regex_cache:
-            try:
-                escaped_wrong = re.escape(wrong)
-                _vocab_regex_cache[cache_key] = re.compile(
-                    r'\b' + escaped_wrong + r'\b',
-                    re.IGNORECASE
-                )
-            except re.error as e:
-                logger.warning(f'Regex compile failed for "{wrong}": {e}')
-                continue
-        try:
-            text = _vocab_regex_cache[cache_key].sub(right, text)
-        except Exception as e:
-            logger.warning(f'Regex sub failed for "{wrong}": {e}')
-    return text
+
+
 def strip_punct(word: str) -> str:
     """Strip common punctuation from a word for comparison."""
     return re.sub(r'[^\w\s]', '', word)
@@ -3106,7 +3059,7 @@ def main() -> None:
     Runs message loop with extracted handlers.
     Registers cleanup hooks for proper resource cleanup.
     """
-    global _worker_start_time
+    global _worker_start_time, INFERENCE_BACKEND
     _worker_start_time = time.time()
     logger.info("=" * 60)
     logger.info("Inference worker process started")
@@ -3136,7 +3089,6 @@ def main() -> None:
     # This lets the app run on systems where sherpa-onnx is not yet installed
     # while the model bundle is being deployed.
     if dep_failures and INFERENCE_BACKEND == 'sherpa':
-        global INFERENCE_BACKEND
         failed_names = {n for n, _ in dep_failures}
         if failed_names == {'sherpa_onnx'}:
             logger.warning(

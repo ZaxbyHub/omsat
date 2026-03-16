@@ -10,7 +10,9 @@ import inference_worker
 def reset_pool():
     # Reinitialize pool to original state
     inference_worker._feature_buffer_pool = [np.zeros((1,256,128),dtype=np.float32) for _ in range(4)]
-    inference_worker._feature_buffer_pool_ids = set(id(b) for b in inference_worker._feature_buffer_pool)
+    # Mark each buffer with explicit attribute
+    for buf in inference_worker._feature_buffer_pool:
+        buf._from_pool = True
 
 
 def test_pool_initial_size():
@@ -33,7 +35,8 @@ def test_acquire_fifth_buffer_new():
         inference_worker._acquire_feature_buffer()
     buf5 = inference_worker._acquire_feature_buffer()
     assert buf5.shape == (1,256,128)
-    assert id(buf5) not in inference_worker._feature_buffer_pool_ids
+    # Newly created buffer should NOT have _from_pool marker
+    assert not (hasattr(buf5, '_from_pool') and buf5._from_pool)
 
 
 def test_release_returns_to_pool():
