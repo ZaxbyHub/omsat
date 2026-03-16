@@ -74,7 +74,7 @@ function validateIpcNamespace(channel: string): boolean {
 // (Windows git autocrlf produces CRLF on checkout; we normalize before hashing)
 const _PYTHON_WORKER_HASH = "SHA256_HASH_PLACEHOLDER";
 const EXPECTED_PYTHON_WORKER_HASH =
-	"1b0d679d0ee8ec1430971eb427eb5f0103ada91fc310148a00309484646aba75";
+	"741acf60bf2deaf8afd874c8ac1474543080287cd093d68a1556fcce81369c57";
 
 // Helper function to verify Python worker script integrity
 async function verifyWorkerScriptIntegrity(
