@@ -142,30 +142,32 @@ OMSAT-C is an Electron-based medical speech-to-text application using OpenVINO +
 
 | Tool | Calls | Success | Failed | Avg Duration |
 |------|-------|---------|--------|--------------|
-| read | 988 | 988 | 0 | 8ms |
-| bash | 846 | 846 | 0 | 1896ms |
-| edit | 336 | 336 | 0 | 1548ms |
-| grep | 206 | 206 | 0 | 96ms |
-| task | 194 | 194 | 0 | 133367ms |
-| glob | 180 | 180 | 0 | 28ms |
+| read | 1211 | 1211 | 0 | 28ms |
+| bash | 1014 | 1014 | 0 | 2328ms |
+| edit | 404 | 404 | 0 | 1525ms |
+| grep | 247 | 247 | 0 | 105ms |
+| task | 236 | 236 | 0 | 136873ms |
+| glob | 207 | 207 | 0 | 30ms |
+| write | 60 | 60 | 0 | 2000ms |
 | retrieve_summary | 45 | 45 | 0 | 3ms |
-| write | 43 | 43 | 0 | 1886ms |
-| lint | 30 | 30 | 0 | 2692ms |
-| pre_check_batch | 27 | 27 | 0 | 2209ms |
-| todowrite | 17 | 17 | 0 | 3ms |
-| test_runner | 14 | 14 | 0 | 6709ms |
-| diff | 13 | 13 | 0 | 21ms |
-| save_plan | 11 | 11 | 0 | 6ms |
+| pre_check_batch | 35 | 35 | 0 | 2034ms |
+| lint | 34 | 34 | 0 | 2531ms |
+| todowrite | 23 | 23 | 0 | 3ms |
+| test_runner | 15 | 15 | 0 | 6262ms |
+| diff | 15 | 15 | 0 | 20ms |
+| save_plan | 12 | 12 | 0 | 12ms |
 | imports | 10 | 10 | 0 | 5ms |
-| phase_complete | 9 | 9 | 0 | 7ms |
+| phase_complete | 10 | 10 | 0 | 39ms |
+| update_task_status | 8 | 8 | 0 | 18ms |
 | invalid | 6 | 6 | 0 | 2ms |
+| apply_patch | 6 | 6 | 0 | 182ms |
 | symbols | 4 | 4 | 0 | 1ms |
-| apply_patch | 3 | 3 | 0 | 150ms |
-| update_task_status | 3 | 3 | 0 | 32ms |
-| evidence_check | 2 | 2 | 0 | 2ms |
+| evidence_check | 3 | 3 | 0 | 65ms |
 | todo_extract | 2 | 2 | 0 | 2ms |
 | secretscan | 2 | 2 | 0 | 135ms |
 | check_gate_status | 2 | 2 | 0 | 2ms |
+| declare_scope | 1 | 1 | 0 | 1ms |
+| write_retro | 1 | 1 | 0 | 4ms |
 ## SME Guidance - TypeScript/Electron (2026-03-03)
 
 ### 1. Silent Exception Swallowing (10 instances, main/index.ts)

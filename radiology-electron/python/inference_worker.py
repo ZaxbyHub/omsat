@@ -1316,7 +1316,7 @@ OV_CONFIG_BASELINE = {
 MODEL_ID = "medasr-openvino"
 MODEL_DIR = Path(__file__).parent.parent / "data" / "models" / "medasr-openvino"
 SHERPA_MODEL_DIR = Path(__file__).parent.parent / "data" / "models" / "medasr-onnx"
-ABBREV_PATH = Path(__file__).parent.parent / "data" / "abbreviations.json"
+ABBREV_PATH = Path(__file__).parent.parent / "data" / "vocabulary" / "abbreviations.json"
 # LASR-CTC model globals (OpenVINO backend)
 _tokenizer = None
 _mel_filter_bank = None
