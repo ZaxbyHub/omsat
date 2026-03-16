@@ -378,12 +378,12 @@ let lastBackendStatus: { status: string; message: string } = {
 
 /**
  * Sends a backend-status event to the renderer and caches the payload.
- * Use this instead of sendBackendStatus( ...) directly
+ * Use this instead of mainWindow?.webContents.send("backend-status", ...) directly
  * so the renderer can always retrieve the latest state via getBackendInfo.
  */
 function sendBackendStatus(payload: { status: string; message: string; error?: unknown }): void {
 	lastBackendStatus = { status: payload.status, message: payload.message };
-	sendBackendStatus( payload);
+	mainWindow?.webContents.send("backend-status", payload);
 }
 
 /**
