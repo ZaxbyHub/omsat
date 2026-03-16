@@ -142,31 +142,31 @@ OMSAT-C is an Electron-based medical speech-to-text application using OpenVINO +
 
 | Tool | Calls | Success | Failed | Avg Duration |
 |------|-------|---------|--------|--------------|
-| read | 1211 | 1211 | 0 | 28ms |
-| bash | 1014 | 1014 | 0 | 2328ms |
-| edit | 404 | 404 | 0 | 1525ms |
-| grep | 247 | 247 | 0 | 105ms |
-| task | 236 | 236 | 0 | 136873ms |
-| glob | 207 | 207 | 0 | 30ms |
-| write | 60 | 60 | 0 | 2000ms |
+| read | 1298 | 1298 | 0 | 28ms |
+| bash | 1057 | 1057 | 0 | 3031ms |
+| edit | 442 | 442 | 0 | 1460ms |
+| grep | 261 | 261 | 0 | 106ms |
+| task | 245 | 245 | 0 | 136826ms |
+| glob | 220 | 220 | 0 | 30ms |
+| write | 65 | 65 | 0 | 2008ms |
 | retrieve_summary | 45 | 45 | 0 | 3ms |
-| pre_check_batch | 35 | 35 | 0 | 2034ms |
-| lint | 34 | 34 | 0 | 2531ms |
+| pre_check_batch | 37 | 37 | 0 | 2007ms |
+| lint | 35 | 35 | 0 | 2505ms |
 | todowrite | 23 | 23 | 0 | 3ms |
-| test_runner | 15 | 15 | 0 | 6262ms |
+| test_runner | 16 | 16 | 0 | 5888ms |
 | diff | 15 | 15 | 0 | 20ms |
+| update_task_status | 13 | 13 | 0 | 106ms |
 | save_plan | 12 | 12 | 0 | 12ms |
 | imports | 10 | 10 | 0 | 5ms |
 | phase_complete | 10 | 10 | 0 | 39ms |
-| update_task_status | 8 | 8 | 0 | 18ms |
 | invalid | 6 | 6 | 0 | 2ms |
 | apply_patch | 6 | 6 | 0 | 182ms |
 | symbols | 4 | 4 | 0 | 1ms |
 | evidence_check | 3 | 3 | 0 | 65ms |
+| declare_scope | 3 | 3 | 0 | 1ms |
 | todo_extract | 2 | 2 | 0 | 2ms |
 | secretscan | 2 | 2 | 0 | 135ms |
 | check_gate_status | 2 | 2 | 0 | 2ms |
-| declare_scope | 1 | 1 | 0 | 1ms |
 | write_retro | 1 | 1 | 0 | 4ms |
 ## SME Guidance - TypeScript/Electron (2026-03-03)
 
