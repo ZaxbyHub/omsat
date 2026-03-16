@@ -2452,6 +2452,8 @@ def apply_user_vocab(text: str, user_vocab: Dict[str, str]) -> str:
 def strip_punct(word: str) -> str:
     """Strip common punctuation from a word for comparison."""
     return re.sub(r'[^\w\s]', '', word)
+
+
 def stitch_transcripts(previous: str, current: str, overlap_words: int = 8) -> str:
     """Stitch two transcript segments by removing overlapping content.
     This function concatenates two transcript segments from consecutive audio chunks,
