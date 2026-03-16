@@ -2454,7 +2454,7 @@ def strip_punct(word: str) -> str:
     return re.sub(r'[^\w\s]', '', word)
 
 
-def stitch_transcripts(previous: str, current: str, overlap_words: int = 8) -> str:
+def stitch_transcripts(previous: str, current: str, overlap_words: int = 8, redundant_phrases: Optional[List[str]] = None) -> str:
     """Stitch two transcript segments by removing overlapping content.
     This function concatenates two transcript segments from consecutive audio chunks,
     removing any overlapping words that appear at the end of 'previous' and the
@@ -2523,11 +2523,13 @@ def stitch_transcripts(previous: str, current: str, overlap_words: int = 8) -> s
     # that repeats content from the previous transcript (e.g., "mass was identified as a"),
     # strip that redundant segment. This improves stitching for medical reports where
     # the order of words may differ ("liver mass" vs "mass in the liver").
-    redundant_phrases = [
-        "mass was identified as a",
-        "mass was identified as",
-        "mass was identified",
-    ]
+    # Use default phrases if none provided
+    if redundant_phrases is None:
+        redundant_phrases = [
+            "mass was identified as a",
+            "mass was identified as",
+            "mass was identified",
+        ]
     for phrase in redundant_phrases:
         if phrase in stitched:
             stitched = stitched.replace(phrase, "").strip()

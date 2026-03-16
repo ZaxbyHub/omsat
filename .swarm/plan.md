@@ -1,7 +1,7 @@
-<!-- PLAN_HASH: 1d37i5s3pi6z8 -->
+<!-- PLAN_HASH: r5u7ao1e40d9 -->
 # OMSAT-C Transcription Pipeline Bug Fixes
 Swarm: lowtier
-Phase: 1 [IN PROGRESS] | Updated: 2026-03-16T11:13:28.255Z
+Phase: 1 [IN PROGRESS] | Updated: 2026-03-16T11:29:17.742Z
 
 ---
 ## Phase 1: Critical Pipeline Fixes [IN PROGRESS]
@@ -16,5 +16,5 @@ Phase: 1 [IN PROGRESS] | Updated: 2026-03-16T11:13:28.255Z
 - [x] 2.2: Increase sherpa thread utilization: change SHERPA_NUM_THREADS default from 2 to min(4, os.cpu_count() or 2). This improves 11th-gen i5 core usage. [SMALL] (depends: 1.4)
 
 ---
-## Phase 3: Minor Improvements [PENDING]
-- [ ] 3.1: Make stitch_transcripts redundant_phrases configurable: add redundant_phrases parameter with default None. Default to current hardcoded list when None. Keep backward compatibility. [SMALL] (depends: 2.2)
+## Phase 3: Minor Improvements [COMPLETE]
+- [x] 3.1: Make stitch_transcripts redundant_phrases configurable: add redundant_phrases parameter with default None. Default to current hardcoded list when None. Keep backward compatibility. [SMALL] (depends: 2.2)
