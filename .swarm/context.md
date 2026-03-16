@@ -142,36 +142,28 @@ OMSAT-C is an Electron-based medical speech-to-text application using OpenVINO +
 
 | Tool | Calls | Success | Failed | Avg Duration |
 |------|-------|---------|--------|--------------|
-| read | 3605 | 3605 | 0 | 64ms |
-| bash | 1797 | 1797 | 0 | 1693ms |
-| edit | 1197 | 1197 | 0 | 1624ms |
-| write_retro | 920 | 920 | 0 | 0ms |
-| glob | 885 | 885 | 0 | 32ms |
-| grep | 856 | 856 | 0 | 75ms |
-| task | 619 | 619 | 0 | 130768ms |
-| write | 346 | 346 | 0 | 2221ms |
-| update_task_status | 164 | 164 | 0 | 6ms |
-| invalid | 158 | 158 | 0 | 1ms |
-| test_runner | 151 | 151 | 0 | 703ms |
-| pre_check_batch | 96 | 96 | 0 | 1510ms |
-| declare_scope | 61 | 61 | 0 | 1ms |
-| lint | 55 | 55 | 0 | 2069ms |
+| read | 749 | 749 | 0 | 7ms |
+| bash | 621 | 621 | 0 | 619ms |
+| edit | 213 | 213 | 0 | 2052ms |
+| task | 164 | 164 | 0 | 130580ms |
+| glob | 137 | 137 | 0 | 24ms |
+| grep | 119 | 119 | 0 | 82ms |
 | retrieve_summary | 45 | 45 | 0 | 3ms |
-| diff | 34 | 34 | 0 | 12ms |
-| save_plan | 30 | 30 | 0 | 6ms |
-| symbols | 29 | 29 | 0 | 1ms |
-| todowrite | 25 | 25 | 0 | 3ms |
-| imports | 19 | 19 | 0 | 3ms |
-| phase_complete | 14 | 14 | 0 | 12ms |
-| check_gate_status | 6 | 6 | 0 | 1ms |
-| checkpoint | 5 | 5 | 0 | 5ms |
-| evidence_check | 3 | 3 | 0 | 45ms |
-| todo_extract | 3 | 3 | 0 | 2ms |
-| todoread | 3 | 3 | 0 | 48ms |
+| write | 38 | 38 | 0 | 1807ms |
+| lint | 28 | 28 | 0 | 2782ms |
+| pre_check_batch | 19 | 19 | 0 | 2446ms |
+| todowrite | 17 | 17 | 0 | 3ms |
+| save_plan | 11 | 11 | 0 | 6ms |
+| imports | 10 | 10 | 0 | 5ms |
+| test_runner | 9 | 9 | 0 | 10384ms |
+| diff | 9 | 9 | 0 | 17ms |
+| phase_complete | 9 | 9 | 0 | 7ms |
+| invalid | 4 | 4 | 0 | 1ms |
+| symbols | 3 | 3 | 0 | 1ms |
+| evidence_check | 2 | 2 | 0 | 2ms |
+| todo_extract | 2 | 2 | 0 | 2ms |
 | apply_patch | 2 | 2 | 0 | 113ms |
 | secretscan | 2 | 2 | 0 | 135ms |
-| mystatus | 2 | 2 | 0 | 1479ms |
-| skill | 1 | 1 | 0 | 33ms |
 ## SME Guidance - TypeScript/Electron (2026-03-03)
 
 ### 1. Silent Exception Swallowing (10 instances, main/index.ts)
