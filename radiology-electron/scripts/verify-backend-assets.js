@@ -468,7 +468,7 @@ function verifyAssets() {
     logHeader('VERIFICATION SUCCESSFUL (with warnings)');
     logWarning('Some optional assets failed validation, but build can proceed.');
     console.log();
-    process.exit(2);
+    process.exit(0); // warnings are non-fatal; exit 0 so && chains continue
   } else {
     logHeader('VERIFICATION SUCCESSFUL');
     logSuccess('All required backend assets passed validation. Ready to build.');

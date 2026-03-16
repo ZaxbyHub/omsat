@@ -11,6 +11,8 @@ interface BackendInfo {
   device: string
   model: string
   ready: boolean
+  status: string
+  message: string
 }
 
 interface InferenceResult {

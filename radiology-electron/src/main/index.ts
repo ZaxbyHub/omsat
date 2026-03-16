@@ -73,8 +73,7 @@ function validateIpcNamespace(channel: string): boolean {
 // Hash is computed over LF-normalized content so it is platform-independent
 // (Windows git autocrlf produces CRLF on checkout; we normalize before hashing)
 const _PYTHON_WORKER_HASH = "SHA256_HASH_PLACEHOLDER";
-const EXPECTED_PYTHON_WORKER_HASH =
-	"c87f635ce8c6bfe34c0153078691283a294817c7850c3a8523d1b672d81a0ff9";
+const EXPECTED_PYTHON_WORKER_HASH = "c87f635ce8c6bfe34c0153078691283a294817c7850c3a8523d1b672d81a0ff9";
 
 // Helper function to verify Python worker script integrity
 async function verifyWorkerScriptIntegrity(
@@ -351,6 +350,8 @@ interface BackendInfoResponse {
 	device: string;
 	model: string;
 	ready: boolean;
+	status: string;
+	message: string;
 }
 
 interface BackendStatusResponse {
@@ -367,6 +368,23 @@ const MAX_RESTART_ATTEMPTS = 5;
 const BASE_DELAY = 1000;
 const MAX_IN_FLIGHT = 1;
 let inFlightCount = 0;
+
+// Last backend status payload - cached so the renderer can poll it on mount
+// and avoid missing events fired before the IPC listener is registered.
+let lastBackendStatus: { status: string; message: string } = {
+	status: "initializing",
+	message: "Initializing...",
+};
+
+/**
+ * Sends a backend-status event to the renderer and caches the payload.
+ * Use this instead of sendBackendStatus( ...) directly
+ * so the renderer can always retrieve the latest state via getBackendInfo.
+ */
+function sendBackendStatus(payload: { status: string; message: string; error?: unknown }): void {
+	lastBackendStatus = { status: payload.status, message: payload.message };
+	sendBackendStatus( payload);
+}
 
 /**
  * Validated first-run detection aligned with Python-side expectations.
@@ -946,7 +964,7 @@ async function spawnPythonWorker(): Promise<void> {
 
 	shouldRestartWorker = true;
 	backendReady = false;
-	mainWindow?.webContents.send("backend-status", {
+	sendBackendStatus( {
 		status: "loading",
 		message: "Locating Python runtime...",
 	});
@@ -959,7 +977,7 @@ async function spawnPythonWorker(): Promise<void> {
 		console.error(
 			"[Security] Worker script integrity verification failed - aborting spawn",
 		);
-		mainWindow?.webContents.send("backend-status", {
+		sendBackendStatus( {
 			status: "error",
 			message: "Security: Backend script integrity check failed",
 			error: {
@@ -982,7 +1000,7 @@ async function spawnPythonWorker(): Promise<void> {
 		console.error(`  Source: ${error.source}`);
 
 		// Notify UI with startup error details - clarify this is initialization failure
-		mainWindow?.webContents.send("backend-status", {
+		sendBackendStatus( {
 			status: "error",
 			message: `Initialization failed: ${error.code}. ${error.remediation}`,
 			error: error,
@@ -1082,7 +1100,7 @@ async function spawnPythonWorker(): Promise<void> {
 				? "First-run AI engine setup is taking longer than expected (10-20 min on older hardware). Close and reopen the app — compilation will resume where it left off."
 				: "Startup recovery is taking too long. The previous session may have left the engine in an inconsistent state. Close and reopen the app to start fresh.";
 
-			mainWindow?.webContents.send("backend-status", {
+			sendBackendStatus( {
 				status: "error",
 				message: timeoutMessage,
 			});
@@ -1128,7 +1146,7 @@ async function spawnPythonWorker(): Promise<void> {
 							clearTimeout(workerStartupTimeout);
 							workerStartupTimeout = null;
 						}
-						mainWindow?.webContents.send("backend-status", {
+						sendBackendStatus( {
 							status: "ready",
 							message: "Ready",
 						});
@@ -1140,7 +1158,7 @@ async function spawnPythonWorker(): Promise<void> {
 							clearTimeout(workerStartupTimeout);
 							workerStartupTimeout = null;
 						}
-						mainWindow?.webContents.send("backend-status", {
+						sendBackendStatus( {
 							status: "error",
 							message: `AI engine failed to start: ${json.error}`,
 						});
@@ -1170,17 +1188,17 @@ async function spawnPythonWorker(): Promise<void> {
 
 		// Parse Python worker logs and emit backend-status events
 		if (logStr.includes("Loading Whisper model")) {
-			mainWindow?.webContents.send("backend-status", {
+			sendBackendStatus( {
 				status: "loading",
 				message: "Loading AI Model...",
 			});
 		} else if (logStr.includes("Loading OpenVINO model")) {
-			mainWindow?.webContents.send("backend-status", {
+			sendBackendStatus( {
 				status: "loading",
 				message: "Optimizing Model...",
 			});
 		} else if (logStr.includes("Warming up...")) {
-			mainWindow?.webContents.send("backend-status", {
+			sendBackendStatus( {
 				status: "warming",
 				message: "Warming Up Engine...",
 			});
@@ -1193,7 +1211,7 @@ async function spawnPythonWorker(): Promise<void> {
 				clearTimeout(workerStartupTimeout);
 				workerStartupTimeout = null;
 			}
-			mainWindow?.webContents.send("backend-status", {
+			sendBackendStatus( {
 				status: "ready",
 				message: "Ready",
 			});
@@ -1224,7 +1242,7 @@ async function spawnPythonWorker(): Promise<void> {
 			console.log(
 				`[Main] Restarting Python worker in ${delay}ms (attempt ${restartAttempts}/${MAX_RESTART_ATTEMPTS})...`,
 			);
-			mainWindow?.webContents.send("backend-status", {
+			sendBackendStatus( {
 				status: "loading",
 				message: `Recovering from startup issue (${restartAttempts}/${MAX_RESTART_ATTEMPTS})...`,
 			});
@@ -1233,7 +1251,7 @@ async function spawnPythonWorker(): Promise<void> {
 			console.error(
 				"[Main] Max restart attempts reached. Worker will not restart.",
 			);
-			mainWindow?.webContents.send("backend-status", {
+			sendBackendStatus( {
 				status: "error",
 				message: "Multiple recovery attempts failed. Close and reopen the app to retry initialization. If this persists, check that your system meets the minimum requirements.",
 			});
@@ -1735,6 +1753,9 @@ async function handleGetBackendInfo(): Promise<BackendInfoResponse> {
 		device: "CPU/OpenVINO",
 		model: "OMSAT-C Medical Whisper (Johnyquest7)",
 		ready: backendReady,
+		// Include cached status so renderer can recover state missed before listener registered
+		status: lastBackendStatus.status,
+		message: lastBackendStatus.message,
 	};
 }
 

@@ -47,6 +47,10 @@ function App(): JSX.Element {
       if (info.ready) {
         setBackendReady(true);
         setBackendStatus({ state: 'ready', message: 'Ready' });
+      } else if (info.status && info.status !== 'initializing') {
+        // Recover status that may have been emitted before this listener registered
+        setBackendStatus({ state: info.status, message: info.message });
+        if (info.status === 'ready') setBackendReady(true);
       }
     });
 
