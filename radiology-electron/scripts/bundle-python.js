@@ -161,6 +161,26 @@ try {
     }
   }
 
+  // 1b. Replace venv launchers with the REAL Python executables.
+  // The venv creates lightweight launchers in Scripts/ that delegate to the
+  // base interpreter via the "home" field in pyvenv.cfg.  In a bundled/portable
+  // venv the original "home" path won't exist on the target machine, so the
+  // launchers would hang.  Overwriting them with the real executables (which
+  // load pythonXY.dll from the same directory) makes the venv self-contained.
+  const realExes = isWindows
+    ? [['python.exe', 'python.exe'], ['pythonw.exe', 'pythonw.exe']]
+    : [['python3', 'python3']];
+  for (const [srcName, dstName] of realExes) {
+    const src = path.join(systemPythonHome, srcName);
+    const dst = path.join(scriptsDir, dstName);
+    if (fs.existsSync(src)) {
+      fs.copyFileSync(src, dst);
+      logSuccess(`Replaced venv launcher with real ${dstName}`);
+    } else {
+      logWarning(`Real interpreter not found: ${src}`);
+    }
+  }
+
   // 2. Copy DLLs/ directory (extension modules)
   const sysDllsDir = path.join(systemPythonHome, 'DLLs');
   const venvDllsDir = path.join(venvDir, 'DLLs');

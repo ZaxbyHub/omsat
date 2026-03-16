@@ -626,8 +626,11 @@ async function resolvePythonExecutable(): Promise<string | StartupError> {
  * absolute path for the `home` field. This makes the venv portable
  * across machines since the build-time path won't match the install path.
  *
- * Only patches if the file exists and the current `home` doesn't match
- * the expected scripts directory path.
+ * IMPORTANT: Only patches if the current `home` directory does NOT exist on
+ * disk. If the build-time Python home is still reachable (e.g. developer
+ * machine), patching would replace it with the Scripts/ directory, which
+ * only contains the venv launcher — not a real interpreter — causing the
+ * launcher to find itself and hang forever.
  *
  * Uses atomic write (write to temp file + rename) to prevent corruption on kill.
  */
@@ -651,7 +654,17 @@ function patchPyvenvCfg(pythonExePath: string): void {
 
 		const currentHome = homeMatch[1].trim();
 		if (currentHome === scriptsDir) {
-			return; // Already correct, no patch needed
+			return; // Already points to Scripts/ — nothing to do
+		}
+
+		// If the original home directory still exists on disk (e.g. the build
+		// machine's system Python), leave it alone — it works.  Only patch when
+		// the original path is missing (deployed to a different machine).
+		if (existsSync(currentHome)) {
+			console.log(
+				`[Main] pyvenv.cfg home exists at ${currentHome} — skipping patch`,
+			);
+			return;
 		}
 
 		// Replace the home line with the correct absolute path
