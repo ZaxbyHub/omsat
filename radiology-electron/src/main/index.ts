@@ -73,7 +73,7 @@ function validateIpcNamespace(channel: string): boolean {
 // Hash is computed over LF-normalized content so it is platform-independent
 // (Windows git autocrlf produces CRLF on checkout; we normalize before hashing)
 const _PYTHON_WORKER_HASH = "SHA256_HASH_PLACEHOLDER";
-const EXPECTED_PYTHON_WORKER_HASH = "c87f635ce8c6bfe34c0153078691283a294817c7850c3a8523d1b672d81a0ff9";
+const EXPECTED_PYTHON_WORKER_HASH = "04d74c0c7e5732b6964ab6e63bef63ad98707a4bd6badcd0ab5c0508f669d7e9";
 
 // Helper function to verify Python worker script integrity
 async function verifyWorkerScriptIntegrity(
@@ -424,7 +424,7 @@ function isFirstRun(): boolean {
 	// Check 3: Flag must be newer than model files (detects stale state)
 	// This aligns with Python-side logic that re-runs warmup when models update
 	try {
-		const activeBackend = process.env.INFERENCE_BACKEND ?? "openvino";
+		const activeBackend = process.env.INFERENCE_BACKEND ?? "sherpa";
 		const modelDirName = activeBackend === "sherpa" ? "medasr-onnx" : "medasr-openvino";
 		const modelDir = is.dev
 			? join(process.cwd(), "data", "models", modelDirName)
@@ -910,8 +910,9 @@ async function findSystemPython(isWindows: boolean): Promise<string | null> {
 		let stdout = "";
 
 		// Use platform-appropriate commands without shell
+		// On Windows, 'python' is the standard launcher; on Unix, 'python3' is preferred
 		const [cmd, ...args] = isWindows
-			? ["cmd", "/c", "where", "python", "python3"]
+			? ["cmd", "/c", "where", "python"]
 			: ["sh", "-c", "which python3 python"];
 
 		const child = spawn(cmd, args, {
@@ -1200,7 +1201,7 @@ async function spawnPythonWorker(): Promise<void> {
 		}
 
 		// Parse Python worker logs and emit backend-status events
-		if (logStr.includes("Loading Whisper model")) {
+		if (logStr.includes("Loading sherpa-onnx MedASR model") || logStr.includes("Loading Whisper model")) {
 			sendBackendStatus( {
 				status: "loading",
 				message: "Loading AI Model...",
@@ -1209,6 +1210,11 @@ async function spawnPythonWorker(): Promise<void> {
 			sendBackendStatus( {
 				status: "loading",
 				message: "Optimizing Model...",
+			});
+		} else if (logStr.includes("sherpa-onnx recognizer ready")) {
+			sendBackendStatus( {
+				status: "warming",
+				message: "Model Ready — Finalizing...",
 			});
 		} else if (logStr.includes("Warming up...")) {
 			sendBackendStatus( {
@@ -1761,10 +1767,14 @@ async function handleTranscribe(
 
 async function handleGetBackendInfo(): Promise<BackendInfoResponse> {
 	// Only report ready when worker has emitted "Worker ready"
+	const activeBackend = process.env.INFERENCE_BACKEND ?? "sherpa";
+	const isSherpa = activeBackend === "sherpa";
 	return {
 		runtime: "Electron/Node",
-		device: "CPU/OpenVINO",
-		model: "OMSAT-C Medical Whisper (Johnyquest7)",
+		device: isSherpa ? "CPU (sherpa-onnx)" : "CPU (OpenVINO)",
+		model: isSherpa
+			? "MedASR CTC INT8 — Clinical Dictation"
+			: "Whisper Small Medical (OpenVINO)",
 		ready: backendReady,
 		// Include cached status so renderer can recover state missed before listener registered
 		status: lastBackendStatus.status,

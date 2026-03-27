@@ -26,6 +26,7 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
   const workletNodeRef = useRef<AudioWorkletNode | null>(null);
   const sourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
+  const filterRef = useRef<BiquadFilterNode | null>(null);
   const cleanupRef = useRef<(() => void) | null>(null);
   
   // Buffer for accumulation
@@ -49,9 +50,16 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
 
       streamRef.current = stream;
       
-      // Initialize Audio Context
-      const AudioContext = window.AudioContext || (window as any).webkitAudioContext;
-      const context = new AudioContext({ sampleRate: 16000 }); // MedASR expects 16kHz
+      // Initialize Audio Context with type guard for cross-browser compatibility
+      const AudioContextClass = ('AudioContext' in window) 
+        ? window.AudioContext 
+        : ('webkitAudioContext' in window) 
+          ? (window as any).webkitAudioContext 
+          : null;
+      if (!AudioContextClass) {
+        throw new Error('AudioContext not supported in this browser');
+      }
+      const context = new AudioContextClass({ sampleRate: 16000 }); // MedASR expects 16kHz
       
       if (context.state === 'suspended') {
         await context.resume();
@@ -65,6 +73,7 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
       const filter = context.createBiquadFilter();
       filter.type = 'highpass';
       filter.frequency.value = 100;
+      filterRef.current = filter;
       source.connect(filter);
 
       // Audio Level Meter
@@ -93,10 +102,17 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
             if (type === 'buffer') {
               const inputData = new Float32Array(data);
               
-              // Clone data to avoid reference issues
-              const dataCopy = new Float32Array(inputData);
-              audioBufferRef.current.push(dataCopy);
-              bufferLengthRef.current += dataCopy.length;
+          // Clone data to avoid reference issues
+          const dataCopy = new Float32Array(inputData);
+          
+          // Check buffer bounds before adding to prevent memory exhaustion
+          if (bufferLengthRef.current + dataCopy.length > MAX_AUDIO_BUFFER) {
+            console.warn('[useAudioRecorder] Buffer full, flushing early to prevent memory exhaustion');
+            flushChunk();
+          }
+          
+          audioBufferRef.current.push(dataCopy);
+          bufferLengthRef.current += dataCopy.length;
 
               // Check if buffer is getting full (threshold: 4096 samples)
               // This is a simple heuristic to detect if processing is falling behind
@@ -197,7 +213,7 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
       };
 
     } catch (err) {
-      // console.error('Failed to start recording:', err);
+      console.error('Failed to start recording:', err);
       setError('Failed to access microphone');
       setIsRecording(false);
     }
@@ -219,7 +235,12 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
       sourceRef.current.disconnect();
       sourceRef.current = null;
     }
-    
+
+    if (filterRef.current) {
+      filterRef.current.disconnect();
+      filterRef.current = null;
+    }
+
     if (processorRef.current) {
       processorRef.current.disconnect();
       processorRef.current = null;
@@ -246,7 +267,7 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
     await window.electronAPI.stopRecording();
   }, [isRecording]);
 
-  const flushChunk = async () => {
+  const flushChunk = () => {
     if (bufferLengthRef.current === 0) {
       return;
     }
@@ -278,19 +299,22 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
     // Convert to WAV (16-bit PCM)
     const wavBuffer = encodeWAV(fullBuffer, 16000);
 
+    // Process asynchronously but don't block callers
     setProcessingChunk(true);
-    try {
-      const result = await window.electronAPI.transcribeAudio(wavBuffer);
-      if (result.text && onTranscription) {
-        onTranscription(result.text);
-      } else if (result.error) {
-        console.error('[flushChunk] Backend error:', result.error);
-      }
-    } catch (err) {
-      console.error('[flushChunk] Transcription error:', err);
-    } finally {
-      setProcessingChunk(false);
-    }
+    window.electronAPI.transcribeAudio(wavBuffer)
+      .then((result) => {
+        if (result.text && onTranscription) {
+          onTranscription(result.text);
+        } else if (result.error) {
+          console.error('[flushChunk] Backend error:', result.error);
+        }
+      })
+      .catch((err) => {
+        console.error('[flushChunk] Transcription error:', err);
+      })
+      .finally(() => {
+        setProcessingChunk(false);
+      });
   };
 
   // Helper: Encode Float32Array to 16-bit PCM WAV ArrayBuffer

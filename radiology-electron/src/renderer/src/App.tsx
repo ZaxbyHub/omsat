@@ -25,12 +25,19 @@ function App(): JSX.Element {
   useKeyboardShortcuts();
 
   const handleRecordToggle = useCallback(async () => {
-    if (isRecording) {
-      await stopRecording();
+    try {
+      if (isRecording) {
+        await stopRecording();
+        setRecording(false);
+      } else {
+        await startRecording(selectedDevice || undefined);
+        setRecording(true);
+      }
+    } catch (err) {
+      console.error('Recording toggle failed:', err);
       setRecording(false);
-    } else {
-      await startRecording(selectedDevice || undefined);
-      setRecording(true);
+      // Show error to user via alert (could be enhanced with toast notification)
+      alert(`Recording failed: ${err instanceof Error ? err.message : 'Unknown error'}`);
     }
   }, [isRecording, selectedDevice, startRecording, stopRecording, setRecording]);
 
@@ -41,7 +48,7 @@ function App(): JSX.Element {
     return () => window.removeEventListener('toggle-recording', handleToggle);
   }, [handleRecordToggle]);
 
-  // Listen for backend status updates
+  // Listen for backend status updates - runs once on mount
   useEffect(() => {
     window.electronAPI.getBackendInfo().then((info) => {
       if (info.ready) {
@@ -62,7 +69,7 @@ function App(): JSX.Element {
 
     window.electronAPI.on('backend-status', handleStatus);
     return () => window.electronAPI.off('backend-status', handleStatus);
-  }, [setBackendReady, setBackendStatus]);
+  }, []); // Empty dependency array - run once on mount
 
   return (
     <>

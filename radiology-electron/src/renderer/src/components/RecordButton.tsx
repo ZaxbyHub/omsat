@@ -16,12 +16,19 @@ export function RecordButton({ recording, onClick, disabled }: RecordButtonProps
   const [elapsed, setElapsed] = useState(0);
 
   useEffect(() => {
-    if (!recording) {
+    let interval: NodeJS.Timeout | null = null;
+    
+    if (recording) {
+      interval = setInterval(() => setElapsed((prev) => prev + 1), 1000);
+    } else {
       setElapsed(0);
-      return;
     }
-    const interval = setInterval(() => setElapsed((prev) => prev + 1), 1000);
-    return () => clearInterval(interval);
+    
+    return () => {
+      if (interval) {
+        clearInterval(interval);
+      }
+    };
   }, [recording]);
 
   return (

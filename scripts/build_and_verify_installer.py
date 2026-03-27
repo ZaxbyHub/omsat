@@ -29,8 +29,15 @@ from datetime import datetime
 # Configuration
 PROJECT_ROOT = Path(__file__).parent.parent
 ELECTRON_DIR = PROJECT_ROOT / "radiology-electron"
-INSTALLER_DIR = ELECTRON_DIR / "release" / "1.0.15"
-INSTALLER_NAME = "OMSAT-C-1.0.15-setup.exe"
+
+# Read version from package.json
+package_json_path = ELECTRON_DIR / "package.json"
+with open(package_json_path, "r") as f:
+    package_data = json.load(f)
+VERSION = package_data["version"]
+
+INSTALLER_DIR = ELECTRON_DIR / "release" / VERSION
+INSTALLER_NAME = f"OMSAT-C-{VERSION}-setup.exe"
 OUTPUT_MANIFEST = PROJECT_ROOT / "INSTALLER_MANIFEST.md"
 OUTPUT_JSON = PROJECT_ROOT / "dist" / "installer_manifest.json"
 
@@ -40,20 +47,17 @@ def run_command(cmd: list, cwd: Path = None) -> tuple:
     print(f"Running: {' '.join(cmd)}")
     if cwd is None:
         cwd = PROJECT_ROOT
-    
-    result = subprocess.run(
-        cmd,
-        cwd=cwd,
-        capture_output=True,
-        text=True
-    )
-    
+
+    result = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+
     if result.returncode != 0:
-        print(f"ERROR: Command failed with exit code {result.returncode}", file=sys.stderr)
+        print(
+            f"ERROR: Command failed with exit code {result.returncode}", file=sys.stderr
+        )
         print(f"stdout: {result.stdout}", file=sys.stderr)
         print(f"stderr: {result.stderr}", file=sys.stderr)
         return False, result.stdout, result.stderr
-    
+
     return True, result.stdout, result.stderr
 
 
@@ -63,17 +67,16 @@ def build_installer() -> bool:
     print("Building OMSAT-C Installer")
     print("=" * 70)
     print()
-    
+
     # Run the build command in the electron directory
     success, stdout, stderr = run_command(
-        ["npm", "run", "build:installer"],
-        cwd=ELECTRON_DIR
+        ["npm", "run", "build:installer"], cwd=ELECTRON_DIR
     )
-    
+
     if not success:
         print("ERROR: Build failed", file=sys.stderr)
         return False
-    
+
     print("Build completed successfully")
     return True
 
@@ -102,38 +105,40 @@ def verify_installer() -> tuple:
     print("Verifying Installer")
     print("=" * 70)
     print()
-    
+
     # Check if installer directory exists
     if not INSTALLER_DIR.exists():
         print(f"ERROR: Installer directory not found: {INSTALLER_DIR}", file=sys.stderr)
         return False, None, None, None, None
-    
+
     # Check if installer file exists
     installer_path = INSTALLER_DIR / INSTALLER_NAME
     if not installer_path.exists():
         print(f"ERROR: Installer file not found: {installer_path}", file=sys.stderr)
         return False, None, None, None, None
-    
+
     print(f"Installer found: {installer_path}")
-    
+
     # Calculate SHA256
     print("Computing SHA256 checksum...")
     sha256_hash = calculate_sha256(installer_path)
     print(f"SHA256: {sha256_hash}")
-    
+
     # Get file size
     size_bytes = get_file_size(installer_path)
     size_mb = round(size_bytes / (1024 * 1024), 2)
     print(f"File size: {size_mb} MB ({size_bytes} bytes)")
-    
+
     # Get build timestamp
     build_timestamp = datetime.fromtimestamp(installer_path.stat().st_mtime).isoformat()
     print(f"Build timestamp: {build_timestamp}")
-    
+
     return True, sha256_hash, size_bytes, size_mb, build_timestamp
 
 
-def generate_manifest_md(version: str, filename: str, sha256: str, size_mb: float, timestamp: str) -> str:
+def generate_manifest_md(
+    version: str, filename: str, sha256: str, size_mb: float, timestamp: str
+) -> str:
     """Generate markdown manifest."""
     return f"""# OMSAT-C Installer Manifest
 
@@ -185,42 +190,44 @@ This installer is designed for air-gapped clinical environments:
 """
 
 
-def save_manifests(sha256: str, size_bytes: int, size_mb: float, timestamp: str) -> bool:
+def save_manifests(
+    sha256: str, size_bytes: int, size_mb: float, timestamp: str
+) -> bool:
     """Save the manifest files."""
     print()
     print("=" * 70)
     print("Saving Manifests")
     print("=" * 70)
     print()
-    
+
     try:
         # Create dist directory if it doesn't exist
         OUTPUT_JSON.parent.mkdir(parents=True, exist_ok=True)
-        
+
         # Generate and save INSTALLER_MANIFEST.md
         manifest_content = generate_manifest_md(
-            version="1.0.15",
+            version=VERSION,
             filename=INSTALLER_NAME,
             sha256=sha256,
             size_mb=size_mb,
-            timestamp=timestamp
+            timestamp=timestamp,
         )
         OUTPUT_MANIFEST.write_text(manifest_content)
         print(f"✓ Manifest written to: {OUTPUT_MANIFEST}")
-        
+
         # Generate and save installer_manifest.json
         manifest_json = {
-            "version": "1.0.15",
+            "version": VERSION,
             "filename": INSTALLER_NAME,
             "sha256": sha256,
             "size_bytes": size_bytes,
             "size_mb": size_mb,
             "build_timestamp": timestamp,
-            "install_path": str(INSTALLER_DIR / INSTALLER_NAME)
+            "install_path": str(INSTALLER_DIR / INSTALLER_NAME),
         }
         OUTPUT_JSON.write_text(json.dumps(manifest_json, indent=2))
         print(f"✓ JSON manifest written to: {OUTPUT_JSON}")
-        
+
         return True
     except Exception as e:
         print(f"ERROR: Failed to save manifests: {e}", file=sys.stderr)
@@ -232,20 +239,20 @@ def main() -> int:
     print("OMSAT-C Build and Verify Installer")
     print("Phase 6.4: Installer Integrity Verification")
     print()
-    
+
     # Step 1: Build the installer
     if not build_installer():
         return 1
-    
+
     # Step 2: Verify the installer
     success, sha256, size_bytes, size_mb, timestamp = verify_installer()
     if not success:
         return 2
-    
+
     # Step 3: Save manifests
     if not save_manifests(sha256, size_bytes, size_mb, timestamp):
         return 2
-    
+
     # Success
     print()
     print("=" * 70)
@@ -260,7 +267,7 @@ def main() -> int:
     print(f"  - {OUTPUT_MANIFEST}")
     print(f"  - {OUTPUT_JSON}")
     print()
-    
+
     return 0
 
 
