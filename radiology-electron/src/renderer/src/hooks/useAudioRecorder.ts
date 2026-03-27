@@ -33,9 +33,65 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
   // Buffer for accumulation
   const audioBufferRef = useRef<Float32Array[]>([]);
   const bufferLengthRef = useRef(0);
-  const lastChunkTimeRef = useRef(0);
+const lastChunkTimeRef = useRef(0);
   const audioLevelUpdateTimeRef = useRef<number>(0);
   const dropCountRef = useRef(0);
+
+  // flushChunk must be defined before startRecording since it's called inside startRecording
+  const flushChunk = useCallback((): Promise<void> => {
+    if (bufferLengthRef.current === 0) {
+      const p = Promise.resolve();
+      transcriptionPromiseRef.current = p;
+      return p;
+    }
+
+    // Flatten buffer
+    const fullBuffer = new Float32Array(bufferLengthRef.current);
+    let offset = 0;
+    for (const chunk of audioBufferRef.current) {
+      fullBuffer.set(chunk, offset);
+      offset += chunk.length;
+    }
+
+    // Reset buffer immediately to continue recording without gap
+    audioBufferRef.current = [];
+    bufferLengthRef.current = 0;
+
+    // Simple VAD: Check RMS
+    let sum = 0;
+    for (let i = 0; i < fullBuffer.length; i++) {
+      sum += fullBuffer[i] * fullBuffer[i];
+    }
+    const rms = Math.sqrt(sum / fullBuffer.length);
+    
+    // Silence threshold (tune this)
+    if (rms < 0.01) {
+      const p = Promise.resolve();
+      transcriptionPromiseRef.current = p;
+      return p;
+    }
+
+    // Convert to WAV (16-bit PCM)
+    const wavBuffer = encodeWAV(fullBuffer, 16000);
+
+    setProcessingChunk(true);
+    const p = window.electronAPI.transcribeAudio(wavBuffer)
+      .then((result) => {
+        if (result.text && onTranscription) {
+          onTranscription(result.text);
+        } else if (result.error) {
+          console.error('[flushChunk] Backend error:', result.error);
+        }
+      })
+      .catch((err) => {
+        console.error('[flushChunk] Transcription error:', err);
+      })
+      .finally(() => {
+        setProcessingChunk(false);
+      });
+    transcriptionPromiseRef.current = p;
+    return p;
+  }, [onTranscription, setProcessingChunk]);
 
   const startRecording = useCallback(async (deviceId?: string) => {
     try {
@@ -218,7 +274,7 @@ if (now - lastChunkTimeRef.current >= CHUNK_DURATION_MS) {
       setError('Failed to access microphone');
       setIsRecording(false);
     }
-  }, []);
+  }, [flushChunk]);
 
   const stopRecording = useCallback(async () => {
     if (!isRecording) return;
@@ -271,62 +327,7 @@ if (now - lastChunkTimeRef.current >= CHUNK_DURATION_MS) {
     }
     
     await window.electronAPI.stopRecording();
-  }, [isRecording]);
-
-  const flushChunk = (): Promise<void> => {
-    if (bufferLengthRef.current === 0) {
-      const p = Promise.resolve();
-      transcriptionPromiseRef.current = p;
-      return p;
-    }
-
-    // Flatten buffer
-    const fullBuffer = new Float32Array(bufferLengthRef.current);
-    let offset = 0;
-    for (const chunk of audioBufferRef.current) {
-      fullBuffer.set(chunk, offset);
-      offset += chunk.length;
-    }
-
-    // Reset buffer immediately to continue recording without gap
-    audioBufferRef.current = [];
-    bufferLengthRef.current = 0;
-
-    // Simple VAD: Check RMS
-    let sum = 0;
-    for (let i = 0; i < fullBuffer.length; i++) {
-      sum += fullBuffer[i] * fullBuffer[i];
-    }
-    const rms = Math.sqrt(sum / fullBuffer.length);
-    
-    // Silence threshold (tune this)
-    if (rms < 0.01) {
-      const p = Promise.resolve();
-      transcriptionPromiseRef.current = p;
-      return p;
-    }
-
-    // Convert to WAV (16-bit PCM)
-    const wavBuffer = encodeWAV(fullBuffer, 16000);
-
-    setProcessingChunk(true);
-    const p = window.electronAPI.transcribeAudio(wavBuffer)
-      .then((result) => {
-        if (result.text && onTranscription) {
-          onTranscription(result.text);
-        } else if (result.error) {
-          console.error('[flushChunk] Backend error:', result.error);
-        }
-      })
-      .catch((err) => {
-        console.error('[flushChunk] Transcription error:', err);
-      })
-      .finally(() => {
-        setProcessingChunk(false);
-      });
-    transcriptionPromiseRef.current = p;
-    return p;
-  };
+  }, [isRecording, flushChunk]);
 
   // Helper: Encode Float32Array to 16-bit PCM WAV ArrayBuffer
   const encodeWAV = (samples: Float32Array, sampleRate: number) => {

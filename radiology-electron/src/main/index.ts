@@ -1701,6 +1701,7 @@ async function handleTranscribe(
 	}
 
 	// Await response (simple one-off reader)
+	let cleanupListener: (() => void) | null = null;
 	return new Promise((resolve) => {
 		const onData = (data: Buffer) => {
 			const str = data.toString();
@@ -1717,7 +1718,7 @@ async function handleTranscribe(
 								result,
 							);
 							cleanupProgressInterval();
-							pythonWorker?.stdout?.off("data", onData);
+							cleanupListener?.();
 							inFlightCount--;
 							resolve({ error: "Invalid response from backend" });
 							return;
@@ -1725,7 +1726,7 @@ async function handleTranscribe(
 
 						// Response is valid
 						cleanupProgressInterval();
-						pythonWorker?.stdout?.off("data", onData);
+						cleanupListener?.();
 
 						// Timing for response
 						const responseTime = Date.now();
@@ -1747,11 +1748,15 @@ async function handleTranscribe(
 			} catch (e) {
 				console.error("Error parsing python response:", e);
 				cleanupProgressInterval();
+				cleanupListener?.();
 				inFlightCount--;
 				resolve({ error: "Failed to parse python response" });
 			}
 		};
 		pythonWorker?.stdout?.on("data", onData);
+		cleanupListener = () => {
+			pythonWorker?.stdout?.off("data", onData);
+		};
 
 		// Helper to clean up progress interval
 		function cleanupProgressInterval() {
@@ -1773,11 +1778,13 @@ async function handleTranscribe(
 		// Timeout
 		setTimeout(() => {
 			cleanupProgressInterval();
-			pythonWorker?.stdout?.off("data", onData);
+			cleanupListener?.();
 			inFlightCount--;
 			resolve({ error: "Timeout waiting for transcription" });
 		}, 10000);
 	}).finally(async () => {
+		// Guaranteed cleanup for stdout listener to prevent memory leaks
+		cleanupListener?.();
 		// Cleanup temp WAV file after transcription completes or fails
 		try {
 			await fs.unlink(tempFile).catch(() => {});
