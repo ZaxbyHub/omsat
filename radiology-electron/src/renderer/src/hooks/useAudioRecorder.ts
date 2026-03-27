@@ -213,14 +213,21 @@ if (now - lastChunkTimeRef.current >= CHUNK_DURATION_MS) {
       }
 
       if (processor) {
-        processor.onaudioprocess = (e) => {
-          const startTime = performance.now();
-          const inputData = e.inputBuffer.getChannelData(0);
-          
-          // Clone data to avoid reference issues
-          const dataCopy = new Float32Array(inputData);
-          audioBufferRef.current.push(dataCopy);
-          bufferLengthRef.current += dataCopy.length;
+          processor.onaudioprocess = (e) => {
+            const startTime = performance.now();
+            const inputData = e.inputBuffer.getChannelData(0);
+
+            // Clone data to avoid reference issues
+            const dataCopy = new Float32Array(inputData);
+
+            // Check buffer bounds before adding to prevent memory exhaustion
+            if (bufferLengthRef.current + dataCopy.length > MAX_AUDIO_BUFFER) {
+              console.warn('[useAudioRecorder] Buffer full, flushing early to prevent memory exhaustion');
+              flushChunk().catch(console.error);
+            }
+
+            audioBufferRef.current.push(dataCopy);
+            bufferLengthRef.current += dataCopy.length;
 
           // Check if buffer is getting full (threshold: 4096 samples)
           // This is a simple heuristic to detect if processing is falling behind

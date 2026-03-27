@@ -689,13 +689,15 @@ function patchPyvenvCfg(pythonExePath: string): void {
 			// Cleanup temp directory
 			try {
 				unlinkSync(tempPath);
-			} catch {}
+			} catch (err) {
+				console.warn('[Main] Failed to delete temp file:', err);
+			}
 			try {
-				// @ts-expect-error - rmdir with recursive is available in Node.js
-				import("node:fs")
-					.then((fs) => fs.rmSync(tempDir, { recursive: true, force: true }))
-					.catch(() => {});
-			} catch {}
+				const fs = require('node:fs');
+				fs.rmSync(tempDir, { recursive: true, force: true });
+			} catch (err) {
+				console.warn('[Main] Failed to cleanup temp directory:', err);
+			}
 		}
 	} catch (err) {
 		console.warn(`[Main] Failed to patch pyvenv.cfg (non-fatal): ${err}`);
@@ -1763,15 +1765,6 @@ async function handleTranscribe(
 			if (progressInterval) {
 				clearTimeout(progressInterval);
 				progressInterval = null;
-				// Clear any interval that might have been set
-				if (
-					progressInterval &&
-					typeof progressInterval === "object" &&
-					"setInterval" in progressInterval
-				) {
-					clearInterval(progressInterval as NodeJS.Timeout);
-					progressInterval = null;
-				}
 			}
 		}
 
