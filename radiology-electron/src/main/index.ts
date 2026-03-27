@@ -210,8 +210,8 @@ async function processLogQueue(): Promise<void> {
 			);
 		}
 	}
-	logQueueProcessing = false;
 	setImmediate(processLogQueue);
+	logQueueProcessing = false;
 }
 
 function writeToLog(level: string, ...args: unknown[]) {

@@ -28,6 +28,7 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
   const analyserRef = useRef<AnalyserNode | null>(null);
   const filterRef = useRef<BiquadFilterNode | null>(null);
   const cleanupRef = useRef<(() => void) | null>(null);
+  const transcriptionPromiseRef = useRef<Promise<void> | null>(null);
   
   // Buffer for accumulation
   const audioBufferRef = useRef<Float32Array[]>([]);
@@ -108,7 +109,7 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
           // Check buffer bounds before adding to prevent memory exhaustion
           if (bufferLengthRef.current + dataCopy.length > MAX_AUDIO_BUFFER) {
             console.warn('[useAudioRecorder] Buffer full, flushing early to prevent memory exhaustion');
-            flushChunk();
+            flushChunk().catch(console.error);
           }
           
           audioBufferRef.current.push(dataCopy);
@@ -124,8 +125,8 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
               const now = Date.now();
               // 8s chunks give inference headroom on 10th-gen i5 target hardware.
               // Clinical dictation sentences are typically 6-15s — 8s captures full context.
-              if (now - lastChunkTimeRef.current >= CHUNK_DURATION_MS) {
-                flushChunk();
+if (now - lastChunkTimeRef.current >= CHUNK_DURATION_MS) {
+                flushChunk().catch(console.error);
                 lastChunkTimeRef.current = now;
               }
 
@@ -175,8 +176,8 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
           const now = Date.now();
           // 8s chunks give inference headroom on 10th-gen i5 target hardware.
           // Clinical dictation sentences are typically 6-15s — 8s captures full context.
-          if (now - lastChunkTimeRef.current >= CHUNK_DURATION_MS) {
-            flushChunk();
+if (now - lastChunkTimeRef.current >= CHUNK_DURATION_MS) {
+            flushChunk().catch(console.error);
             lastChunkTimeRef.current = now;
           }
 
@@ -222,8 +223,13 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
   const stopRecording = useCallback(async () => {
     if (!isRecording) return;
 
-    // Flush remaining audio
-    flushChunk();
+// Flush remaining audio
+    await flushChunk();
+
+    // Also wait for any pending transcription from background flushes
+    if (transcriptionPromiseRef.current) {
+      await transcriptionPromiseRef.current;
+    }
 
     // Cleanup
     if (streamRef.current) {
@@ -267,9 +273,11 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
     await window.electronAPI.stopRecording();
   }, [isRecording]);
 
-  const flushChunk = () => {
+  const flushChunk = (): Promise<void> => {
     if (bufferLengthRef.current === 0) {
-      return;
+      const p = Promise.resolve();
+      transcriptionPromiseRef.current = p;
+      return p;
     }
 
     // Flatten buffer
@@ -293,15 +301,16 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
     
     // Silence threshold (tune this)
     if (rms < 0.01) {
-      return;
+      const p = Promise.resolve();
+      transcriptionPromiseRef.current = p;
+      return p;
     }
 
     // Convert to WAV (16-bit PCM)
     const wavBuffer = encodeWAV(fullBuffer, 16000);
 
-    // Process asynchronously but don't block callers
     setProcessingChunk(true);
-    window.electronAPI.transcribeAudio(wavBuffer)
+    const p = window.electronAPI.transcribeAudio(wavBuffer)
       .then((result) => {
         if (result.text && onTranscription) {
           onTranscription(result.text);
@@ -315,6 +324,8 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
       .finally(() => {
         setProcessingChunk(false);
       });
+    transcriptionPromiseRef.current = p;
+    return p;
   };
 
   // Helper: Encode Float32Array to 16-bit PCM WAV ArrayBuffer
