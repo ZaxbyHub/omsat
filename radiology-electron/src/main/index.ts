@@ -147,13 +147,17 @@ function cleanupPreviousSession(): void {
 	if (!existsSync(PID_FILE)) return;
 	try {
 		const oldPid = parseInt(readFileSync(PID_FILE, "utf8").trim(), 10);
-		if (oldPid && !Number.isNaN(oldPid) && process.platform === "win32") {
+		if (oldPid && !Number.isNaN(oldPid)) {
 			try {
 				process.kill(oldPid, 0); // Verify process exists
-				execSync(`taskkill /F /T /PID ${oldPid}`, {
-					windowsHide: true,
-					stdio: "ignore",
-				});
+				if (process.platform === "win32") {
+					execSync(`taskkill /F /T /PID ${oldPid}`, {
+						windowsHide: true,
+						stdio: "ignore",
+					});
+				} else {
+					execSync(`kill -TERM -${oldPid}`, { stdio: "ignore" });
+				}
 				console.log(`[Main] Cleaned up previous session worker PID: ${oldPid}`);
 			} catch {
 				/* process already gone — happy path */
@@ -1364,6 +1368,24 @@ function killWorkerTree(): void {
 					});
 					console.log(
 						`[Main] Forcefully killed Python worker tree (PID: ${pid})`,
+					);
+				} catch {
+					/* process already gone — happy path */
+				}
+			} else if (
+				(process.platform === "linux" || process.platform === "darwin") &&
+				pid &&
+				typeof pid === "number" &&
+				pid > 0
+			) {
+				try {
+					// Verify process is still alive
+					process.kill(pid, 0);
+					execSync(`kill -TERM -${pid}`, {
+						stdio: "ignore",
+					});
+					console.log(
+						`[Main] Forcefully killed Python worker tree (PID: ${pid}) on Unix`,
 					);
 				} catch {
 					/* process already gone — happy path */

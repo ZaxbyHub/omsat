@@ -11,8 +11,19 @@ from datetime import datetime
 
 # Configuration
 PROJECT_ROOT = Path(__file__).parent.parent
-INSTALLER_DIR = PROJECT_ROOT / "radiology-electron" / "release" / "1.0.15"
-INSTALLER_NAME = "OMSAT-C-1.0.15-setup.exe"
+ELECTRON_DIR = PROJECT_ROOT / "radiology-electron"
+
+# Read version from package.json with fallback
+package_json_path = ELECTRON_DIR / "package.json"
+try:
+    with open(package_json_path, "r") as f:
+        _package_data = json.load(f)
+    VERSION = _package_data["version"]
+except (FileNotFoundError, json.JSONDecodeError, KeyError):
+    VERSION = "1.0.15"
+
+INSTALLER_DIR = ELECTRON_DIR / "release" / VERSION
+INSTALLER_NAME = f"OMSAT-C-{VERSION}-setup.exe"
 OUTPUT_MANIFEST = PROJECT_ROOT / "INSTALLER_MANIFEST.md"
 OUTPUT_JSON = PROJECT_ROOT / "dist" / "installer_manifest.json"
 
@@ -38,7 +49,9 @@ def get_file_size_mb(file_path: Path) -> float:
     return round(size_bytes / (1024 * 1024), 2)
 
 
-def generate_manifest_md(version: str, filename: str, sha256: str, size_mb: float, timestamp: str) -> str:
+def generate_manifest_md(
+    version: str, filename: str, sha256: str, size_mb: float, timestamp: str
+) -> str:
     """Generate markdown manifest."""
     return f"""# OMSAT-C Installer Manifest
 
@@ -107,11 +120,11 @@ def main() -> int:
 
     # Generate INSTALLER_MANIFEST.md
     manifest_content = generate_manifest_md(
-        version="1.0.15",
+        version=VERSION,
         filename=INSTALLER_NAME,
         sha256=sha256_hash,
         size_mb=size_mb,
-        timestamp=build_timestamp
+        timestamp=build_timestamp,
     )
 
     # Create dist directory if it doesn't exist
@@ -123,13 +136,13 @@ def main() -> int:
 
     # Generate installer_manifest.json
     manifest_json = {
-        "version": "1.0.15",
+        "version": VERSION,
         "filename": INSTALLER_NAME,
         "sha256": sha256_hash,
         "size_bytes": size_bytes,
         "size_mb": size_mb,
         "build_timestamp": build_timestamp,
-        "install_path": str(installer_path)
+        "install_path": str(installer_path),
     }
 
     OUTPUT_JSON.write_text(json.dumps(manifest_json, indent=2))
