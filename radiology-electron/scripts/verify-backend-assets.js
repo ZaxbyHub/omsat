@@ -92,22 +92,28 @@ const ASSET_CATEGORIES = {
     ],
     critical: true
   },
-  models_corrector_optional: {
-    name: 'Flan-T5 Text Corrector (optional post-processing)',
+  vad_optional: {
+    name: 'Silero VAD Model (optional voice activity detection)',
     files: [
-      { path: 'data/models/medasr-text-corrector/openvino_encoder_model.xml', type: 'model_xml' },
-      { path: 'data/models/medasr-text-corrector/openvino_decoder_model.xml', type: 'model_xml' },
-      { path: 'data/models/medasr-text-corrector/tokenizer.json', type: 'json' },
+      { path: 'data/models/silero-vad/silero_vad.onnx', type: 'model_bin' }
     ],
-    critical: false   // warning-only — app runs fine without it
+    critical: false
   },
   vocabulary_critical: {
     name: 'Vocabulary Files',
     files: [
       { path: 'data/vocabulary/abbreviations.json', type: 'json' },
-      { path: 'data/vocabulary/radlex-core.json', type: 'json' }
+      { path: 'data/vocabulary/radlex-core.json', type: 'json' },
+      { path: 'data/vocabulary/hotwords.txt', type: 'text' }
     ],
     critical: true
+  },
+  vocabulary_optional: {
+    name: 'Optional Vocabulary Files',
+    files: [
+      { path: 'data/vocabulary/medical_dictionary.txt', type: 'text' }
+    ],
+    critical: false
   }
 };
 
@@ -165,6 +171,12 @@ function isRegularFile(filePath) {
 
     return { valid: true, stats: lstats };
   } catch (err) {
+    if (err.code === 'ENOENT') {
+      return { valid: false, error: 'File not found' };
+    }
+    if (err.code === 'EACCES') {
+      return { valid: false, error: 'Permission denied' };
+    }
     return { valid: false, error: `Stat error: ${err.message}` };
   }
 }
@@ -194,6 +206,12 @@ function getFileSize(filePath) {
     if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
     return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
   } catch (err) {
+    if (err.code === 'ENOENT') {
+      return 'Unknown size (file not found)';
+    }
+    if (err.code === 'EACCES') {
+      return 'Unknown size (permission denied)';
+    }
     return 'Unknown size';
   }
 }
