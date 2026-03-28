@@ -2,9 +2,9 @@
 """
 Portable Python Runtime Bundle Verification Script
 
-This script verifies that a portable Python 3.13 runtime bundle is properly
+This script verifies that a portable Python runtime bundle is properly
 configured and contains all required files and dependencies for air-gapped
-deployment.
+deployment. Supports Python versions 3.8 through 3.13.
 
 Usage:
     python verify_runtime.py [--verbose]
@@ -23,23 +23,78 @@ import subprocess
 from pathlib import Path
 from typing import Dict, List, Tuple, Optional
 
-# Colors for terminal output
+# Colors for terminal output - disable on Windows unless colorama is available
+if platform.system() == "Windows":
+    try:
+        import colorama
+
+        colorama.init()
+        COLORS_ENABLED = True
+    except ImportError:
+        COLORS_ENABLED = False
+else:
+    COLORS_ENABLED = True
+
 COLORS = {
-    "RED": "\033[91m",
-    "GREEN": "\033[92m",
-    "YELLOW": "\033[93m",
-    "BLUE": "\033[94m",
-    "RESET": "\033[0m",
-    "BOLD": "\033[1m"
+    "RED": "\033[91m" if COLORS_ENABLED else "",
+    "GREEN": "\033[92m" if COLORS_ENABLED else "",
+    "YELLOW": "\033[93m" if COLORS_ENABLED else "",
+    "BLUE": "\033[94m" if COLORS_ENABLED else "",
+    "RESET": "\033[0m" if COLORS_ENABLED else "",
+    "BOLD": "\033[1m" if COLORS_ENABLED else "",
 }
+
+
+def get_python_exe(runtime_dir: Path) -> Optional[Path]:
+    """Find Python executable in runtime directory.
+
+    Tries versioned executables first (python3xx.exe), then generic (python.exe).
+    Returns None if no executable found.
+    """
+    if platform.system() == "Windows":
+        # Try versioned executables first (python313.exe, python312.exe, etc.)
+        # Supported versions: 3.13, 3.12, 3.11, 3.10, 3.9, 3.8
+        for version in ["313", "312", "311", "310", "39", "38"]:
+            exe = runtime_dir / f"python{version}.exe"
+            if exe.exists():
+                return exe
+        # Fallback to generic name
+        exe = runtime_dir / "python.exe"
+        if exe.exists():
+            return exe
+    else:
+        # Unix-like: try python3, then python
+        for name in ["python3", "python"]:
+            exe = runtime_dir / name
+            if exe.exists():
+                return exe
+    return None
+
+
+def get_python_dll(runtime_dir: Path) -> Optional[str]:
+    """Get Python DLL name for Windows.
+
+    Tries versioned DLLs first (python3xx.dll), then generic (python3.dll).
+    Returns None on non-Windows systems.
+    """
+    if platform.system() != "Windows":
+        return None
+    # Try to find python3xx.dll
+    for version in ["313", "312", "311", "310", "39", "38"]:
+        dll = runtime_dir / f"python{version}.dll"
+        if dll.exists():
+            return f"python{version}.dll"
+    return "python3.dll"  # Fallback
+
 
 def print_color(text: str, color: str = "RESET", bold: bool = False) -> None:
     """Print colored text to terminal."""
     prefix = COLORS[color]
     suffix = COLORS["RESET"]
-    if bold:
+    if bold and COLORS_ENABLED:
         prefix = COLORS["BOLD"] + prefix
     print(f"{prefix}{text}{suffix}")
+
 
 def get_file_info(file_path: Path) -> Optional[Dict]:
     """Get file information including size, hash, and permissions."""
@@ -48,7 +103,7 @@ def get_file_info(file_path: Path) -> Optional[Dict]:
             "path": str(file_path.relative_to(Path(__file__).parent.parent)),
             "exists": file_path.exists(),
             "size": 0,
-            "is_file": False
+            "is_file": False,
         }
 
         if file_path.exists():
@@ -70,6 +125,7 @@ def get_file_info(file_path: Path) -> Optional[Dict]:
         print_color(f"Error getting file info for {file_path}: {e}", "RED")
         return None
 
+
 def check_dll(file_path: Path, expected_name: str) -> bool:
     """Check if a DLL file exists and has expected name."""
     if not file_path.exists():
@@ -78,7 +134,9 @@ def check_dll(file_path: Path, expected_name: str) -> bool:
 
     actual_name = file_path.name
     if actual_name != expected_name:
-        print_color(f"  [X] Wrong name: {actual_name} (expected: {expected_name})", "RED")
+        print_color(
+            f"  [X] Wrong name: {actual_name} (expected: {expected_name})", "RED"
+        )
         return False
 
     file_info = get_file_info(file_path)
@@ -93,16 +151,14 @@ def check_dll(file_path: Path, expected_name: str) -> bool:
     print_color(f"  [OK] Found: {file_path} ({file_info['size']} bytes)", "GREEN")
     return True
 
+
 def verify_python_executable(runtime_dir: Path) -> bool:
     """Verify Python executable exists."""
     print(f"\n{COLORS['BOLD']}Checking Python executable...{COLORS['RESET']}")
 
-    # Try python313.exe first, then python.exe
-    python_exe = runtime_dir / "python313.exe"
-    if not python_exe.exists():
-        python_exe = runtime_dir / "python.exe"
+    python_exe = get_python_exe(runtime_dir)
 
-    if not python_exe.exists():
+    if not python_exe:
         print_color(f"  [X] Python executable not found in {runtime_dir}", "RED")
         return False
 
@@ -111,10 +167,7 @@ def verify_python_executable(runtime_dir: Path) -> bool:
     # Run python --version to verify it works
     try:
         result = subprocess.run(
-            [str(python_exe), "--version"],
-            capture_output=True,
-            text=True,
-            check=False
+            [str(python_exe), "--version"], capture_output=True, text=True, check=False
         )
         version_info = result.stdout.strip() or result.stderr.strip()
         print_color(f"  [OK] Version: {version_info}", "GREEN")
@@ -124,18 +177,19 @@ def verify_python_executable(runtime_dir: Path) -> bool:
 
     return True
 
+
 def verify_dlls(runtime_dir: Path) -> bool:
     """Verify required DLLs exist."""
     print(f"\n{COLORS['BOLD']}Checking DLL dependencies...{COLORS['RESET']}")
 
-    required_dlls = [
-        "vcruntime140.dll",
-        "vcruntime140_1.dll"
-    ]
+    required_dlls = ["vcruntime140.dll", "vcruntime140_1.dll"]
 
     if platform.system() == "Windows":
-        # Also check for python313.dll and python3.dll
-        required_dlls.extend(["python313.dll", "python3.dll"])
+        # Add Python DLL (dynamically detected version or fallback)
+        python_dll = get_python_dll(runtime_dir)
+        if python_dll:
+            required_dlls.append(python_dll)
+        required_dlls.append("python3.dll")  # Also check generic fallback
 
     all_found = True
     for dll_name in required_dlls:
@@ -145,17 +199,12 @@ def verify_dlls(runtime_dir: Path) -> bool:
 
     return all_found
 
+
 def verify_site_packages(runtime_dir: Path) -> bool:
     """Verify key packages are installed in site-packages."""
     print(f"\n{COLORS['BOLD']}Checking Python packages...{COLORS['RESET']}")
 
-    required_packages = [
-        "openvino",
-        "numpy",
-        "scipy",
-        "soundfile",
-        "transformers"
-    ]
+    required_packages = ["openvino", "numpy", "scipy", "soundfile", "transformers"]
 
     lib_dir = runtime_dir / "Lib" / "site-packages"
     if not lib_dir.exists():
@@ -176,16 +225,27 @@ def verify_site_packages(runtime_dir: Path) -> bool:
             if init_file.exists():
                 print_color(f"    [OK] Has __init__.py", "GREEN")
             else:
-                print_color(f"    [!] No __init__.py (may be namespace package)", "YELLOW")
+                print_color(
+                    f"    [!] No __init__.py (may be namespace package)", "YELLOW"
+                )
 
             # Get package version
             try:
                 import subprocess
+
+                python_exe = get_python_exe(runtime_dir)
+                if not python_exe:
+                    raise FileNotFoundError("Python executable not found")
+
                 result = subprocess.run(
-                    [str(runtime_dir / "python313.exe"), "-c", f"import {package}; print({package}.__version__)"],
+                    [
+                        str(python_exe),
+                        "-c",
+                        f"import {package}; print({package}.__version__)",
+                    ],
                     capture_output=True,
                     text=True,
-                    cwd=runtime_dir
+                    cwd=runtime_dir,
                 )
                 if result.returncode == 0 and result.stdout.strip():
                     print_color(f"    [OK] Version: {result.stdout.strip()}", "GREEN")
@@ -197,6 +257,7 @@ def verify_site_packages(runtime_dir: Path) -> bool:
 
     return all_found
 
+
 def verify_imports(runtime_dir: Path, verbose: bool = False) -> bool:
     """Test importing key packages."""
     print(f"\n{COLORS['BOLD']}Testing package imports...{COLORS['RESET']}")
@@ -206,18 +267,27 @@ def verify_imports(runtime_dir: Path, verbose: bool = False) -> bool:
         ("numpy", "NumPy"),
         ("scipy", "SciPy"),
         ("soundfile", "SoundFile"),
-        ("transformers", "Transformers")
+        ("transformers", "Transformers"),
     ]
 
     all_success = True
+    python_exe = get_python_exe(runtime_dir)
+    if not python_exe:
+        print_color("  [X] Python executable not found", "RED")
+        return False
+
     for module_name, display_name in packages_to_test:
         print(f"  Testing {display_name}...", end=" ")
         try:
             result = subprocess.run(
-                [str(runtime_dir / "python313.exe"), "-c", f"import {module_name}; print('OK')"],
+                [
+                    str(python_exe),
+                    "-c",
+                    f"import {module_name}; print('OK')",
+                ],
                 capture_output=True,
                 text=True,
-                check=False
+                check=False,
             )
             print_color("OK", "GREEN")
         except Exception as e:
@@ -226,12 +296,12 @@ def verify_imports(runtime_dir: Path, verbose: bool = False) -> bool:
 
     return all_success
 
+
 def check_directory_structure(runtime_dir: Path) -> bool:
     """Verify directory structure."""
     print(f"\n{COLORS['BOLD']}Checking directory structure...{COLORS['RESET']}")
 
     required_dirs = [
-        "python313.dll",  # At root
         "Lib",
         "Lib/encodings",
         "Lib/site-packages",
@@ -241,12 +311,17 @@ def check_directory_structure(runtime_dir: Path) -> bool:
         "Lib/site-packages/soundfile",
         "Lib/site-packages/transformers",
         "Lib/_pydecimal.py",  # Python stdlib file
-        "Lib/__init__.py"
+        "Lib/__init__.py",
     ]
 
-    # If python313.exe exists, include it in structure
-    if (runtime_dir / "python313.exe").exists():
-        required_dirs.append("python313.exe")
+    # Dynamically check Python DLL and executable
+    python_dll = get_python_dll(runtime_dir)
+    if python_dll:
+        required_dirs.append(python_dll)
+
+    python_exe = get_python_exe(runtime_dir)
+    if python_exe:
+        required_dirs.append(python_exe.name)
 
     all_ok = True
     for rel_path in required_dirs:
@@ -258,6 +333,7 @@ def check_directory_structure(runtime_dir: Path) -> bool:
             all_ok = False
 
     return all_ok
+
 
 def generate_manifest(runtime_dir: Path) -> Dict:
     """Generate runtime manifest with file list and information."""
@@ -274,8 +350,8 @@ def generate_manifest(runtime_dir: Path) -> Dict:
             "total_files": 0,
             "total_size": 0,
             "required_dlls_found": True,
-            "required_packages_found": True
-        }
+            "required_packages_found": True,
+        },
     }
 
     if not runtime_dir.exists():
@@ -287,10 +363,7 @@ def generate_manifest(runtime_dir: Path) -> Dict:
         if rel_path == ".":
             rel_path = "root"
 
-        manifest["directories"].append({
-            "path": rel_path,
-            "files": len(filenames)
-        })
+        manifest["directories"].append({"path": rel_path, "files": len(filenames)})
 
     # Collect files with info
     for file_path in runtime_dir.rglob("*"):
@@ -307,19 +380,24 @@ def generate_manifest(runtime_dir: Path) -> Dict:
 
     # Add Python version
     try:
-        result = subprocess.run(
-            [str(runtime_dir / "python313.exe"), "--version"],
-            capture_output=True,
-            text=True,
-            check=False
-        )
-        manifest["python_version"] = (result.stdout.strip() or result.stderr.strip()) or "unknown"
+        python_exe = get_python_exe(runtime_dir)
+        if python_exe:
+            result = subprocess.run(
+                [str(python_exe), "--version"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            manifest["python_version"] = (
+                result.stdout.strip() or result.stderr.strip()
+            ) or "unknown"
     except:
         pass
 
     manifest["timestamp"] = str(os.path.getctime(runtime_dir))
 
     return manifest
+
 
 def save_manifest(manifest: Dict, output_dir: Path) -> Path:
     """Save manifest to JSON file."""
@@ -330,6 +408,7 @@ def save_manifest(manifest: Dict, output_dir: Path) -> Path:
         json.dump(manifest, f, indent=2)
 
     return output_path
+
 
 def main():
     # Parse arguments
@@ -354,12 +433,14 @@ def main():
         "site_packages_ok": False,
         "imports_ok": False,
         "structure_ok": False,
-        "manifest_path": None
+        "manifest_path": None,
     }
 
     # Run all verifications
     if not runtime_dir.exists():
-        print_color("\n[X] ERROR: python-runtime directory does not exist!", "RED", bold=True)
+        print_color(
+            "\n[X] ERROR: python-runtime directory does not exist!", "RED", bold=True
+        )
         print_color(f"\nPlease create the runtime bundle at: {runtime_dir}", "YELLOW")
         sys.exit(1)
 
@@ -408,8 +489,12 @@ def main():
         print(f"{status}: {check.replace('_', ' ').title()}")
 
     print(f"\n{COLORS['BOLD']}Manifest saved to:{COLORS['RESET']} {manifest_path}")
-    print(f"{COLORS['BOLD']}Total files:{COLORS['RESET']} {manifest['summary']['total_files']}")
-    print(f"{COLORS['BOLD']}Total size:{COLORS['RESET']} {manifest['summary']['total_size']:,} bytes")
+    print(
+        f"{COLORS['BOLD']}Total files:{COLORS['RESET']} {manifest['summary']['total_files']}"
+    )
+    print(
+        f"{COLORS['BOLD']}Total size:{COLORS['RESET']} {manifest['summary']['total_size']:,} bytes"
+    )
 
     # Exit with error code if any check failed
     if not all(results.values()):
@@ -418,6 +503,7 @@ def main():
     else:
         print_color("\n[OK] ALL CHECKS PASSED", "GREEN", bold=True)
         sys.exit(0)
+
 
 if __name__ == "__main__":
     main()
