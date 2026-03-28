@@ -2037,7 +2037,7 @@ def compile_model(model_dir: Path, ov_config: dict, start_time: float) -> None:
     )
     _log_system_info()
     _configure_openvino(ov_config)
-    if "hf_home" in globals() and isinstance(hf_home, str) and hf_home.strip():
+    if _is_hf_home_valid():
         ov_config = _setup_cache_directory(hf_home, ov_config)
     logger.info(f"Compiling OpenVINO model from: {model_dir / 'openvino_model.xml'}...")
     _ov_core = _OVCore()
@@ -2170,6 +2170,11 @@ def _setup_cache_directory(hf_home: str, ov_config: dict) -> dict:
     return ov_config
 
 
+def _is_hf_home_valid() -> bool:
+    """Check if hf_home global is set to a valid non-empty string."""
+    return bool("hf_home" in globals() and isinstance(hf_home, str) and hf_home.strip())
+
+
 def _warmup_inference(model) -> None:
     """Run warmup inference to avoid first-run slowdown.
     Args:
@@ -2274,7 +2279,7 @@ def load_model() -> None:
     if _model is not None and _tokenizer is not None:
         return
     # Cache validation at startup
-    if "hf_home" in globals() and isinstance(hf_home, str) and hf_home.strip():
+    if _is_hf_home_valid():
         manage_model_cache(hf_home)
     logger.info("=" * 60)
     logger.info("PROGRESS: 0|Loading model...")
@@ -2294,7 +2299,7 @@ def load_model() -> None:
     # Compile model
     try:
         # Determine OpenVINO configuration
-        if "hf_home" in globals() and isinstance(hf_home, str) and hf_home.strip():
+        if _is_hf_home_valid():
             ov_config = manage_model_cache(hf_home)
         else:
             ov_config = {}
