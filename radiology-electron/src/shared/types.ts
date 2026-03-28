@@ -1,8 +1,5 @@
 export interface TranscriptionRequest {
   audio_path: string
-  decoding_config?: {
-    num_beams?: number
-  }
 }
 
 export interface TranscriptionResponse {

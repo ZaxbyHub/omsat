@@ -1696,11 +1696,7 @@ def validate_transcription_request(request):
         raise ValueError("Missing required field: audio_path")
     if not isinstance(request["audio_path"], str) or not request["audio_path"].strip():
         raise ValueError("audio_path must be a non-empty string")
-    # decoding_config is optional but should be a dict if present
-    if "decoding_config" in request and not isinstance(
-        request["decoding_config"], dict
-    ):
-        raise ValueError("decoding_config must be a dict")
+
     return True
 
 
@@ -2606,7 +2602,6 @@ def stitch_transcripts(
     previous: str,
     current: str,
     overlap_words: int = 8,
-    redundant_phrases: Optional[List[str]] = None,
 ) -> str:
     """Stitch two transcript segments by removing overlapping content.
     This function concatenates two transcript segments from consecutive audio chunks,
@@ -2623,9 +2618,9 @@ def stitch_transcripts(
     Special-case cleanup:
         - Contains a hardcoded list of redundant phrases that may appear in the
           stitched result even after standard overlap removal
-        - These phrases (e.g., "mass was identified as a") are stripped to handle
-          situations where medical terminology order varies between chunks
-          (e.g., "liver mass" vs "mass in the liver")
+        - These phrases are stripped to handle situations where medical
+          terminology order varies between chunks (e.g., "liver mass" vs
+          "mass in the liver")
     Args:
         previous (str): The transcript from the previous audio chunk. The function
             examines the last 'overlap_words' words of this transcript.
@@ -2676,17 +2671,14 @@ def stitch_transcripts(
     # that repeats content from the previous transcript (e.g., "mass was identified as a"),
     # strip that redundant segment. This improves stitching for medical reports where
     # the order of words may differ ("liver mass" vs "mass in the liver").
-    # Use default phrases if none provided
-    if redundant_phrases is None:
-        redundant_phrases = [
-            # Clinical/TCCC context
-            "patient presents with",
-            "patient was noted to have",
-            "was noted to have",
-            "was observed to have",
-            "assessment and plan",
-        ]
-    for phrase in redundant_phrases:
+    # Remove redundant phrases
+    for phrase in [
+        "patient presents with",
+        "patient was noted to have",
+        "was noted to have",
+        "was observed to have",
+        "assessment and plan",
+    ]:
         if phrase in stitched:
             stitched = stitched.replace(phrase, "").strip()
             break
@@ -3046,13 +3038,11 @@ def postprocess_results(text: str) -> str:
 def transcribe(
     audio_path: Optional[str] = None,
     pcm_data: Optional[bytes] = None,
-    decoding_config: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Transcribe audio using LASR-CTC model via helper functions.
     Args:
         audio_path: Path to audio file (PCM data provided if None).
         pcm_data: Raw PCM audio data (path provided if None).
-        decoding_config: Ignored - LASR-CTC uses greedy decoding only.
     Returns:
         Dict with text, confidence, latency_ms, or error code.
         Structure: {"text": str, "confidence": float, "latency_ms": int}
@@ -3319,7 +3309,7 @@ def _check_dependencies() -> List[Tuple[str, str]]:
 def handle_transcribe_request(request: Dict) -> Dict:
     """Handle transcribe request.
     Args:
-        request: JSON request dict with audio_path and optional decoding_config
+        request: JSON request dict with audio_path
     Returns:
         JSON response dict with transcription result or error
     """
@@ -3340,8 +3330,7 @@ def handle_transcribe_request(request: Dict) -> Dict:
             code="FILE_NOT_FOUND",
         )
     else:
-        decoding_config = request.get("decoding_config")
-        result = transcribe(audio_path, decoding_config=decoding_config)
+        result = transcribe(audio_path)
         return result
 
 
