@@ -30,12 +30,17 @@ const updated = src.replace(
 );
 
 if (updated === src) {
-  // Already up to date or pattern not found
-  const current = (src.match(/const EXPECTED_PYTHON_WORKER_HASH\s*=\s*"([0-9a-f]*)";/) || [])[1];
+  const match = src.match(/const EXPECTED_PYTHON_WORKER_HASH\s*=\s*"([0-9a-f]*)";/);
+  if (!match) {
+    console.error('[inject-worker-hash] ERROR: Could not find EXPECTED_PYTHON_WORKER_HASH constant in src/main/index.ts. Check that the constant exists.');
+    process.exit(1);
+  }
+
+  const current = match[1];
   if (current === hash) {
     console.log(`[inject-worker-hash] Hash unchanged: ${hash}`);
   } else {
-    console.error('[inject-worker-hash] ERROR: Could not find EXPECTED_PYTHON_WORKER_HASH constant to update.');
+    console.error(`[inject-worker-hash] ERROR: Hash mismatch detected. Current: ${current}, Expected: ${hash}. Manual intervention required.`);
     process.exit(1);
   }
 } else {
