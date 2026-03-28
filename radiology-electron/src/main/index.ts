@@ -2051,20 +2051,23 @@ function createWindow(): void {
 // initialization and is ready to create browser windows.
 // Some APIs can only be used after this event occurs.
 app.whenReady().then(async () => {
-	// Check and request microphone access on startup (Windows/macOS)
-	const status = systemPreferences.getMediaAccessStatus("microphone");
-	console.log(`[Main] Microphone access status: ${status}`);
+	// Check and request microphone access on startup (Windows/macOS only)
+	if (process.platform !== "linux") {
+		const status = systemPreferences.getMediaAccessStatus("microphone");
+		console.log(`[Main] Microphone access status: ${status}`);
 
-	if (status !== "granted") {
-		// Only available on macOS and Windows 10+ (Electron 34)
-		try {
-			const access = await systemPreferences.askForMediaAccess("microphone");
-			console.log(
-				`[Main] Microphone access requested: ${access ? "Granted" : "Denied"}`,
-			);
-		} catch (e) {
-			console.error("[Main] Failed to request media access:", e);
+		if (status !== "granted") {
+			try {
+				const access = await systemPreferences.askForMediaAccess("microphone");
+				console.log(
+					`[Main] Microphone access requested: ${access ? "Granted" : "Denied"}`,
+				);
+			} catch (e) {
+				console.error("[Main] Failed to request media access:", e);
+			}
 		}
+	} else {
+		console.log("[Main] Microphone permission check skipped on Linux");
 	}
 
 	// Set app user model id for windows

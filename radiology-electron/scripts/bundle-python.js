@@ -304,7 +304,7 @@ try {
     throw new Error(`Requirements file not found at: ${requirementsPath}`);
   }
   
-  const installCommand = `"${venvPython}" -m pip install -r "${requirementsPath}" --no-cache-dir --no-warn-script-location ${isWindows ? '--extra-index-url https://download.pytorch.org/whl/cpu' : ''}`;
+  const installCommand = `"${venvPython}" -m pip install -r "${requirementsPath}" --no-cache-dir --no-warn-script-location --extra-index-url https://download.pytorch.org/whl/cpu`;
   
   try {
     execSync(installCommand, { 
