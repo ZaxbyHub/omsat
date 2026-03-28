@@ -27,7 +27,6 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
   const sourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
   const filterRef = useRef<BiquadFilterNode | null>(null);
-  const cleanupRef = useRef<(() => void) | null>(null);
   const transcriptionPromiseRef = useRef<Promise<void> | null>(null);
   
   // Buffer for accumulation
@@ -35,7 +34,7 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
   const bufferLengthRef = useRef(0);
 const lastChunkTimeRef = useRef(0);
   const audioLevelUpdateTimeRef = useRef<number>(0);
-  const dropCountRef = useRef(0);
+
 
   // flushChunk must be defined before startRecording since it's called inside startRecording
   const flushChunk = useCallback((): Promise<void> => {
@@ -171,12 +170,6 @@ const lastChunkTimeRef = useRef(0);
           audioBufferRef.current.push(dataCopy);
           bufferLengthRef.current += dataCopy.length;
 
-              // Check if buffer is getting full (threshold: 4096 samples)
-              // This is a simple heuristic to detect if processing is falling behind
-              if (audioBufferRef.current.length >= 4 && bufferLengthRef.current >= 4096) {
-                dropCountRef.current++;
-              }
-
               // Check if we should flush chunk (every 8 seconds)
               const now = Date.now();
               // 8s chunks give inference headroom on 10th-gen i5 target hardware.
@@ -214,7 +207,6 @@ if (now - lastChunkTimeRef.current >= CHUNK_DURATION_MS) {
 
       if (processor) {
           processor.onaudioprocess = (e) => {
-            const startTime = performance.now();
             const inputData = e.inputBuffer.getChannelData(0);
 
             // Clone data to avoid reference issues
@@ -228,12 +220,6 @@ if (now - lastChunkTimeRef.current >= CHUNK_DURATION_MS) {
 
             audioBufferRef.current.push(dataCopy);
             bufferLengthRef.current += dataCopy.length;
-
-          // Check if buffer is getting full (threshold: 4096 samples)
-          // This is a simple heuristic to detect if processing is falling behind
-          if (audioBufferRef.current.length >= 4 && bufferLengthRef.current >= 4096) {
-            dropCountRef.current++;
-          }
 
           // Check if we should flush chunk (every 8 seconds)
           const now = Date.now();
@@ -253,9 +239,7 @@ if (now - lastChunkTimeRef.current >= CHUNK_DURATION_MS) {
             audioLevelUpdateTimeRef.current = now;
           }
           
-          // Log timing information only when processing time exceeds threshold
-          const endTime = performance.now();
-          const processingTime = endTime - startTime;
+
         };
       }
 
@@ -263,18 +247,8 @@ if (now - lastChunkTimeRef.current >= CHUNK_DURATION_MS) {
       lastChunkTimeRef.current = Date.now();
       audioBufferRef.current = [];
       bufferLengthRef.current = 0;
-      dropCountRef.current = 0;
-
       // Notify backend to start worker if needed
       await window.electronAPI.startRecording();
-      
-      // Store cleanup function in a ref so it's accessible in stopRecording
-      cleanupRef.current = () => {
-        // Clean up the drop counter interval if it exists
-        if (cleanupRef.current) {
-          // No interval to clear in this case, but keeping structure for future use
-        }
-      };
 
     } catch (err) {
       console.error('Failed to start recording:', err);
@@ -327,11 +301,6 @@ if (now - lastChunkTimeRef.current >= CHUNK_DURATION_MS) {
 
     setIsRecording(false);
     setAudioLevel(0);
-    
-    // Cleanup drop counter interval
-    if (cleanupRef.current) {
-      cleanupRef.current();
-    }
     
     await window.electronAPI.stopRecording();
   }, [isRecording, flushChunk]);
