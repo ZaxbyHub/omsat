@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { freemem, loadavg, totalmem } from "node:os";
+import { cpus, freemem, loadavg, totalmem } from "node:os";
 import {
 	app,
 	BrowserWindow,
@@ -31,6 +31,9 @@ const PID_FILE = join(app.getPath("userData"), "worker.pid");
 // Vocabulary cache (declared early to avoid TDZ - used in logging setup)
 let vocabularyCache: { version?: string; corrections?: Record<string, string>; error?: string } | null = null;
 let vocabCachePath: string | null = null;
+
+// Memory tracking for process metrics (tracks delta, not absolute value)
+let lastReportedMemoryMB = 0;
 
 // CRITICAL: Error boundary wrapper for IPC handlers (S2-08)
 // Ensures errors don't crash the main process and provides structured error responses
@@ -122,7 +125,7 @@ function reportProcessMetrics(): void {
 	try {
 		// Get CPU load average (1-minute average) - convert to percentage
 		const cpuLoad = loadavg()[0];
-		const cpuCount = require("node:os").cpus().length;
+		const cpuCount = cpus().length;
 		const cpuPercentage =
 			cpuCount > 0 ? Math.min(100, (cpuLoad / cpuCount) * 100) : 0;
 
@@ -131,12 +134,14 @@ function reportProcessMetrics(): void {
 		const totalMemory = totalmem();
 		const usedMemory = totalMemory - freeMemory;
 		const usedMemoryMB = Math.round(usedMemory / (1024 * 1024));
+		const memoryDelta = Math.abs(usedMemoryMB - lastReportedMemoryMB);
 
 		// Log only when threshold exceeded (>10% CPU or >100MB RSS change)
-		if (cpuPercentage > 10 || usedMemoryMB > 100) {
+		if (cpuPercentage > 10 || memoryDelta > 100) {
 			console.log(
 				`[Main] Process Metrics - CPU: ${cpuPercentage.toFixed(2)}%, RSS: ${usedMemoryMB}MB`,
 			);
+			lastReportedMemoryMB = usedMemoryMB;
 		}
 	} catch (err) {
 		console.warn("[Main] Failed to report process metrics:", err);
