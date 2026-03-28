@@ -2,6 +2,50 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.0.23] - 2026-03-27
+
+### Security
+- Upgraded Electron to 35.7.5 to fix ASAR Integrity Bypass vulnerability (GHSA-vmqv-hx8q-j7mg)
+- Added SHA256 verification for bundled Python DLLs
+- Removed stack trace exposure from IPC error responses
+- Added Zod validation to setAlwaysOnTop IPC handler
+- Added path traversal validation to transcription requests
+- Added canonical path resolution for user data paths
+
+### Fixed (Cross-Platform)
+- Added Unix process cleanup support (SIGTERM + process group kill)
+- Added Unix fallback for killWorkerTree
+- Added Linux platform guard for microphone permission APIs
+- Fixed CRLF handling in Python version detection
+
+### Fixed (Async/Race Conditions)
+- Refactored flushChunk to return Promise for proper async handling
+- Added transcriptionPromiseRef to track pending transcriptions
+- Fixed log queue race condition with proper mutex pattern
+- Fixed stdout listener memory leak with guaranteed cleanup
+
+### Fixed (Memory/Resources)
+- Added MAX_AUDIO_BUFFER check to ScriptProcessor path
+- Fixed temp directory cleanup error handling
+- Removed cleanupProgressInterval dead code
+
+### Fixed (Code Quality)
+- Removed dead code: _stft_window, buffer pool system, redundant parameters
+- Fixed audio level throttling inconsistency (unified to 100ms)
+- Extracted HF_HOME validation to helper function
+- Fixed redundant isWindows definition
+- Fixed reportProcessMetrics to track memory delta
+
+### Fixed (Build/Infrastructure)
+- Fixed verify-backend-assets.js error categorization (ENOENT, EACCES)
+- Added Windows colorama support for ANSI colors
+- Dynamic Python version detection in verify_runtime.py
+- Fixed inject-worker-hash.js error message distinction
+- Added model version pinning in export_medical_whisper.py
+- Fixed validate_benchmark_suite.py path reference
+
+---
+
 ## [1.0.22] - 2026-03-16
 
 ### Fixed

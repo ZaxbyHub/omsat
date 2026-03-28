@@ -182,21 +182,21 @@ From RELEASE_NOTES.md and docs/:
 
 | Tool | Calls | Success | Failed | Avg Duration |
 |------|-------|---------|--------|--------------|
-| read | 1627 | 1627 | 0 | 48ms |
-| bash | 1225 | 1225 | 0 | 3202ms |
-| edit | 511 | 511 | 0 | 1483ms |
-| grep | 358 | 358 | 0 | 94ms |
-| glob | 283 | 283 | 0 | 28ms |
-| task | 282 | 282 | 0 | 137535ms |
-| write | 90 | 90 | 0 | 1528ms |
+| read | 1904 | 1904 | 0 | 41ms |
+| bash | 1280 | 1280 | 0 | 3182ms |
+| edit | 603 | 603 | 0 | 2192ms |
+| grep | 475 | 475 | 0 | 458ms |
+| task | 362 | 362 | 0 | 116549ms |
+| glob | 336 | 336 | 0 | 27ms |
+| write | 92 | 92 | 0 | 1495ms |
+| pre_check_batch | 76 | 76 | 0 | 2034ms |
+| todowrite | 45 | 45 | 0 | 3ms |
 | retrieve_summary | 45 | 45 | 0 | 3ms |
-| pre_check_batch | 40 | 40 | 0 | 1938ms |
 | lint | 37 | 37 | 0 | 2459ms |
-| update_task_status | 36 | 36 | 0 | 45ms |
-| todowrite | 34 | 34 | 0 | 3ms |
+| update_task_status | 37 | 37 | 0 | 44ms |
 | save_plan | 22 | 22 | 0 | 7ms |
-| test_runner | 19 | 19 | 0 | 4972ms |
-| diff | 17 | 17 | 0 | 24ms |
+| test_runner | 21 | 21 | 0 | 4499ms |
+| diff | 21 | 21 | 0 | 27ms |
 | phase_complete | 15 | 15 | 0 | 27ms |
 | imports | 10 | 10 | 0 | 5ms |
 | invalid | 9 | 9 | 0 | 2ms |
@@ -209,3 +209,5 @@ From RELEASE_NOTES.md and docs/:
 | check_gate_status | 2 | 2 | 0 | 2ms |
 | write_retro | 2 | 2 | 0 | 4ms |
 | skill | 1 | 1 | 0 | 35ms |
+| checkpoint | 1 | 1 | 0 | 5ms |
+| webfetch | 1 | 1 | 0 | 380ms |
