@@ -54,7 +54,6 @@ function withErrorBoundary<T>(
 				error: `Internal error in ${contextName}`,
 				code: "INTERNAL_ERROR",
 				message: error.message,
-				stack: error.stack,
 			};
 		}
 	};
@@ -2252,7 +2251,7 @@ app.whenReady().then(async () => {
 	});
 
 	// Always-on-top toggle
-	ipcMain.handle("omsat:setAlwaysOnTop", (event, enabled: boolean) => {
+	ipcMain.handle("omsat:setAlwaysOnTop", (event, enabled: unknown) => {
 		if (!validateIpcNamespace("omsat:setAlwaysOnTop")) {
 			return { error: "Unauthorized IPC channel" };
 		}
@@ -2260,7 +2259,13 @@ app.whenReady().then(async () => {
 			console.warn("[Security] Unauthorized setAlwaysOnTop attempt");
 			return { error: "Unauthorized access" };
 		}
-		mainWindow?.setAlwaysOnTop(enabled === true);
+		const schema = z.boolean();
+		const result = schema.safeParse(enabled);
+		if (!result.success) {
+			console.warn("[Security] Invalid setAlwaysOnTop parameter:", enabled);
+			return { error: "Invalid parameter: enabled must be boolean" };
+		}
+		mainWindow?.setAlwaysOnTop(result.data);
 		return { success: true };
 	});
 
