@@ -34,6 +34,7 @@ def check_numpy():
     print("Checking NumPy...", end=" ")
     try:
         import numpy as np
+
         print(f"[PASS] {np.__version__}")
         return True
     except ImportError:
@@ -46,6 +47,7 @@ def check_psutil():
     print("Checking psutil...", end=" ")
     try:
         import psutil
+
         print(f"[PASS] {psutil.__version__}")
         return True
     except ImportError:
@@ -58,6 +60,7 @@ def check_openvino():
     print("Checking OpenVINO...", end=" ")
     try:
         import openvino
+
         print(f"[PASS] {openvino.__version__}")
         return True
     except ImportError:
@@ -68,7 +71,9 @@ def check_openvino():
 def check_model_files():
     """Check if model files exist."""
     print("Checking model files...", end=" ")
-    model_dir = PROJECT_ROOT / "radiology-electron" / "data" / "models" / "medasr-openvino"
+    model_dir = (
+        PROJECT_ROOT / "radiology-electron" / "data" / "models" / "medasr-openvino"
+    )
 
     if not model_dir.exists():
         print(f"[FAIL] Model directory not found: {model_dir}")
@@ -96,7 +101,7 @@ def check_script_files():
     """Check if benchmark script exists."""
     print("\nChecking benchmark script...", end=" ")
 
-    script_path = Path(__file__).parent / "scripts" / "profile_inference.py"
+    script_path = Path(__file__).parent / "profile_inference.py"
     python_path = PYTHON_DIR / "profile_inference.py"
 
     if script_path.exists():
@@ -133,6 +138,7 @@ def check_inference_worker_import():
     print("\nTesting inference_worker import...", end=" ")
     try:
         import inference_worker
+
         print("[PASS] Success")
         print(f"  Model ID: {inference_worker.MODEL_ID}")
         print(f"  Model Dir: {inference_worker.MODEL_DIR}")
@@ -144,9 +150,9 @@ def check_inference_worker_import():
 
 
 def main():
-    print("="*60)
+    print("=" * 60)
     print("Phase 5 Benchmark Suite Validation")
-    print("="*60)
+    print("=" * 60)
 
     checks = {
         "Python Version": check_python_version(),
@@ -156,12 +162,12 @@ def main():
         "Model Files": check_model_files(),
         "Script Files": check_script_files(),
         "Documentation": check_documentation(),
-        "Inference Worker Import": check_inference_worker_import()
+        "Inference Worker Import": check_inference_worker_import(),
     }
 
-    print("\n" + "="*60)
+    print("\n" + "=" * 60)
     print("Summary")
-    print("="*60)
+    print("=" * 60)
 
     passed = sum(checks.values())
     total = len(checks)

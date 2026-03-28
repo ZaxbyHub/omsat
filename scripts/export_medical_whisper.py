@@ -15,6 +15,12 @@ Output:
 Prerequisites:
     pip install optimum[openvino] transformers
 
+Model Versioning:
+    The MODEL_REVISION constant pins the model to a specific git revision for
+    reproducibility. Set to "main" for the latest version, or use a specific
+    commit hash (e.g., "a1b2c3d4...") for an exact pinned version. This ensures
+    the exported model remains consistent across multiple export runs.
+
 Note:
     This script requires internet access and should only be run during
     build/packaging time, NOT at runtime. The exported model is then
@@ -27,7 +33,15 @@ from pathlib import Path
 
 # Model configuration
 MODEL_ID = "Johnyquest7/whisper-small-finetuned-medical3"
-OUTPUT_DIR = Path(__file__).parent.parent / "radiology-electron" / "data" / "models" / "whisper-small-medical3-ov"
+# Revision pin: use "main" for latest, or a specific commit hash for reproducibility
+MODEL_REVISION = "main"
+OUTPUT_DIR = (
+    Path(__file__).parent.parent
+    / "radiology-electron"
+    / "data"
+    / "models"
+    / "whisper-small-medical3-ov"
+)
 
 
 def main():
@@ -35,6 +49,7 @@ def main():
     print("Medical Whisper Model Export to OpenVINO")
     print("=" * 70)
     print(f"Source: {MODEL_ID}")
+    print(f"Revision: {MODEL_REVISION}")
     print(f"Output: {OUTPUT_DIR}")
     print()
 
@@ -46,6 +61,7 @@ def main():
     try:
         from optimum.intel import OVModelForSpeechSeq2Seq
         from transformers import AutoProcessor
+
         print("[2/5] Libraries imported successfully")
     except ImportError as e:
         print(f"ERROR: Failed to import required libraries: {e}")
@@ -53,9 +69,9 @@ def main():
         sys.exit(1)
 
     # Download and export processor
-    print(f"[3/5] Downloading processor from {MODEL_ID}...")
+    print(f"[3/5] Downloading processor from {MODEL_ID} (revision={MODEL_REVISION})...")
     try:
-        processor = AutoProcessor.from_pretrained(MODEL_ID)
+        processor = AutoProcessor.from_pretrained(MODEL_ID, revision=MODEL_REVISION)
         processor.save_pretrained(OUTPUT_DIR)
         print(f"      Processor saved to {OUTPUT_DIR}")
     except Exception as e:
@@ -63,15 +79,18 @@ def main():
         sys.exit(1)
 
     # Download and export model to OpenVINO
-    print(f"[4/5] Downloading and exporting model to OpenVINO...")
+    print(
+        f"[4/5] Downloading and exporting model to OpenVINO (revision={MODEL_REVISION})..."
+    )
     print("      This may take several minutes depending on your connection...")
     try:
         # export=True triggers the OpenVINO conversion
         model = OVModelForSpeechSeq2Seq.from_pretrained(
             MODEL_ID,
+            revision=MODEL_REVISION,
             export=True,
             device="CPU",
-            ov_config={"PERFORMANCE_HINT": "LATENCY", "NUM_STREAMS": "1"}
+            ov_config={"PERFORMANCE_HINT": "LATENCY", "NUM_STREAMS": "1"},
         )
         model.save_pretrained(OUTPUT_DIR)
         print(f"      Model exported to {OUTPUT_DIR}")
@@ -83,9 +102,11 @@ def main():
     print("[5/5] Verifying export...")
     xml_files = list(OUTPUT_DIR.glob("*.xml"))
     bin_files = list(OUTPUT_DIR.glob("*.bin"))
-    
+
     if xml_files and bin_files:
-        print(f"      Found {len(xml_files)} .xml file(s) and {len(bin_files)} .bin file(s)")
+        print(
+            f"      Found {len(xml_files)} .xml file(s) and {len(bin_files)} .bin file(s)"
+        )
         print("      Export verified successfully!")
     else:
         print("      WARNING: Expected .xml and .bin files not found!")
@@ -102,7 +123,9 @@ def main():
     print("  2. Include the entire 'data/models/whisper-small-medical3-ov/' folder")
     print("     in your Electron app bundle (asar or separate resource)")
     print("  3. Ensure the LICENSE.txt is present in:")
-    print("     radiology-electron/third_party/Johnyquest7-whisper-small-finetuned-medical3/")
+    print(
+        "     radiology-electron/third_party/Johnyquest7-whisper-small-finetuned-medical3/"
+    )
     print()
     print("The application will load this model offline at runtime.")
     print()
