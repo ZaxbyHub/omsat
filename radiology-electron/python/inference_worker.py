@@ -877,15 +877,6 @@ _migrate_legacy_startup_state()
 _model = None  # type: Optional[Any]  # Will be openvino.CompiledModel or Any
 _last_transcript = ""
 _last_audio_tail = None
-# Feature buffer pool for mel-frequency feature extraction
-_feature_buffer_pool = [
-    np.zeros((1, 256, 128), dtype=np.float32),
-    np.zeros((1, 256, 128), dtype=np.float32),
-    np.zeros((1, 256, 128), dtype=np.float32),
-    np.zeros((1, 256, 128), dtype=np.float32),
-]
-# Track pool buffer identity via a set of id()s (numpy arrays don't allow custom attrs)
-_pool_buffer_ids: set = {id(b) for b in _feature_buffer_pool}
 # Vocabulary cache
 _user_vocab_cache = None
 _user_vocab_mtime = 0
@@ -1410,7 +1401,6 @@ VAD_MODEL_PATH = (
 # LASR-CTC model globals (OpenVINO backend)
 _tokenizer = None
 _mel_filter_bank = None
-_stft_window = None
 # sherpa-onnx recognizer global (sherpa backend)
 _recognizer = None
 _model_needs_attention_mask = False
@@ -1696,44 +1686,6 @@ def _build_mel_filter_bank(sr=16000, n_fft=512, n_mels=128, fmin=0.0, fmax=8000.
             if f_m_plus != f_m:
                 fb[m - 1, k] = (f_m_plus - k) / (f_m_plus - f_m)
     return fb
-
-
-def _acquire_feature_buffer() -> np.ndarray:
-    """Acquire a buffer from the feature buffer pool.
-    Returns:
-        A numpy array from the pool, or a new array if pool is exhausted.
-    """
-    global _feature_buffer_pool
-    if _feature_buffer_pool:
-        buffer = _feature_buffer_pool.pop()
-        logger.debug("Acquired buffer from pool")
-        return buffer
-    else:
-        # Pool exhausted, allocate new buffer
-        logger.debug("Pool exhausted, allocating new buffer")
-        return np.zeros((1, 256, 128), dtype=np.float32)
-
-
-def _release_feature_buffer(buffer: np.ndarray) -> None:
-    """Return a buffer to the feature buffer pool if it was originally from the pool.
-    Args:
-        buffer: The numpy array to potentially return to the pool.
-    """
-    global _feature_buffer_pool
-    if buffer.shape == (1, 256, 128) and buffer.dtype == np.float32:
-        # Only return buffers that were originally from the pool (check id tracking set)
-        if id(buffer) in _pool_buffer_ids:
-            if len(_feature_buffer_pool) < 4:  # Pool size limit
-                _feature_buffer_pool.append(buffer)
-                logger.debug("Returned buffer to pool")
-            else:
-                logger.debug("Pool full, discarding buffer")
-        else:
-            # Buffer was allocated new, so don't put it back in the pool
-            logger.debug("Buffer not from pool, discarding")
-    else:
-        # Buffer was allocated new, so don't put it back in the pool
-        logger.debug("Buffer not from pool, discarding")
 
 
 def validate_transcription_request(request):
@@ -2339,13 +2291,10 @@ def load_model() -> None:
         MODEL_DIR.mkdir(parents=True, exist_ok=True)
     # Validate required model files
     validate_model_files(MODEL_DIR)
-    # Build and cache mel filter bank and Hann window after validation
-    global _mel_filter_bank, _stft_window
+    # Build and cache mel filter bank after validation
+    global _mel_filter_bank
     if _mel_filter_bank is None:
         _mel_filter_bank = _build_mel_filter_bank()
-    if _stft_window is None:
-        # Create Hann window for STFT (same parameters as used in extract_mel_features)
-        _stft_window = _sps.get_window("hann", 400)
     # Compile model
     try:
         # Determine OpenVINO configuration
