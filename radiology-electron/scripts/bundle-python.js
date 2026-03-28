@@ -3,6 +3,7 @@
 // Node.js script to create a self-contained Python virtual environment with all ML dependencies
 // This script is run before electron-builder to bundle a Python venv with the app
 
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { execSync } = require('child_process');
@@ -16,6 +17,9 @@ const colors = {
   yellow: '\x1b[33m',
   blue: '\x1b[34m'
 };
+
+// Module-level platform detection
+const isWindows = os.platform() === 'win32';
 
 function logHeader(message) {
   console.log(`${colors.blue}=== ${message} ===${colors.reset}`);
@@ -31,6 +35,73 @@ function logWarning(message) {
 
 function logError(message) {
   console.log(`${colors.red}[ERROR] ${message}${colors.reset}`);
+}
+
+// Compute SHA256 hash of a file
+function computeFileHash(filePath) {
+  const fileBuffer = fs.readFileSync(filePath);
+  const hashSum = crypto.createHash('sha256');
+  hashSum.update(fileBuffer);
+  return hashSum.digest('hex');
+}
+
+// Load the DLL manifest JSON
+function loadDllManifest() {
+  const manifestPath = path.join(__dirname, 'dll-manifest.json');
+  if (!fs.existsSync(manifestPath)) {
+    throw new Error(`DLL manifest not found at: ${manifestPath}`);
+  }
+  const manifestContent = fs.readFileSync(manifestPath, 'utf8');
+  return JSON.parse(manifestContent);
+}
+
+// Verify a single DLL against manifest
+function verifyDll(dllPath, dllName, manifest) {
+  const errors = [];
+  
+  // Check if DLL is in manifest
+  if (!manifest.dlls || !manifest.dlls[dllName]) {
+    logWarning(`DLL not in manifest (allowing): ${dllName}`);
+    return errors;
+  }
+  
+  const expectedHash = manifest.dlls[dllName].hash;
+  
+  // Skip placeholder hashes
+  if (expectedHash === 'PLACEHOLDER_HASH') {
+    logWarning(`Placeholder hash for ${dllName} - skipping verification`);
+    return errors;
+  }
+  
+  const actualHash = computeFileHash(dllPath);
+  
+  if (actualHash !== expectedHash) {
+    errors.push(`${dllName}: hash mismatch (expected ${expectedHash.substring(0, 16)}..., got ${actualHash.substring(0, 16)}...)`);
+  }
+  
+  return errors;
+}
+
+// Verify all DLLs in the Scripts directory
+function verifyAllDlls(scriptsDir, manifest) {
+  const allErrors = [];
+  
+  if (!fs.existsSync(scriptsDir)) {
+    allErrors.push(`Scripts directory not found: ${scriptsDir}`);
+    return allErrors;
+  }
+  
+  // Get all DLL files in Scripts directory
+  const files = fs.readdirSync(scriptsDir);
+  const dllFiles = files.filter(file => file.toLowerCase().endsWith('.dll'));
+  
+  for (const dllName of dllFiles) {
+    const dllPath = path.join(scriptsDir, dllName);
+    const dllErrors = verifyDll(dllPath, dllName, manifest);
+    allErrors.push(...dllErrors);
+  }
+  
+  return allErrors;
 }
 
 function getDirectorySize(dir) {
@@ -83,7 +154,6 @@ function cleanDirectory(dir, patterns) {
 
 // Find system Python executable
 function getPythonExecutable() {
-  const isWindows = os.platform() === 'win32';
   const pythonCommand = isWindows ? 'python' : 'python3';
   
   try {
@@ -127,8 +197,7 @@ try {
   execSync(`${pythonExecutable} -m venv "${venvDir}"`, { stdio: 'inherit' });
   
   // Determine venv Python path
-  const isWindows = os.platform() === 'win32';
-  const venvPython = isWindows 
+  const venvPython = isWindows
     ? path.join(venvDir, 'Scripts', 'python.exe')
     : path.join(venvDir, 'bin', 'python3');
   
@@ -160,6 +229,19 @@ try {
       logWarning(`DLL not found (may not be needed): ${src}`);
     }
   }
+
+  // Verify all copied DLLs against manifest
+  logHeader('Verifying DLL integrity');
+  const manifest = loadDllManifest();
+  const verificationErrors = verifyAllDlls(scriptsDir, manifest);
+  if (verificationErrors.length > 0) {
+    logError('DLL verification failed:');
+    for (const error of verificationErrors) {
+      logError(`  - ${error}`);
+    }
+    throw new Error('DLL integrity verification failed - build aborted');
+  }
+  logSuccess('All DLLs verified successfully');
 
   // 1b. Replace venv launchers with the REAL Python executables.
   // The venv creates lightweight launchers in Scripts/ that delegate to the
@@ -256,6 +338,9 @@ try {
     
     // Remove test/docs directories ONLY at the top level of each package in site-packages
     // (NOT recursively, to avoid deleting legitimate submodules like torch.testing)
+    // IMPORTANT: Some packages (numpy, scipy) have runtime imports from their "tests"
+    // directories (e.g. numpy._core.tests._natype). Skip stripping for these packages.
+    const skipStripPackages = new Set(['numpy', 'scipy']);
     const topLevelItems = fs.readdirSync(sitePackagesPath);
     for (const item of topLevelItems) {
       const itemPath = path.join(sitePackagesPath, item);
@@ -263,7 +348,8 @@ try {
         const stats = fs.statSync(itemPath);
         if (!stats.isDirectory()) continue;
         if (item.endsWith('.dist-info')) continue;
-        
+        if (skipStripPackages.has(item)) continue;
+
         // Only remove test/docs directories at the SECOND level (inside each package)
         const subItems = fs.readdirSync(itemPath);
         for (const subItem of subItems) {

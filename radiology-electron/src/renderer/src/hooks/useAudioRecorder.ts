@@ -230,8 +230,8 @@ if (now - lastChunkTimeRef.current >= CHUNK_DURATION_MS) {
             lastChunkTimeRef.current = now;
           }
 
-          // Update audio level for UI (throttled to 50ms to prevent excessive re-renders)
-          if (!audioLevelUpdateTimeRef.current || now - audioLevelUpdateTimeRef.current > 50) {
+          // Update audio level for UI (throttled to 100ms to prevent excessive re-renders)
+          if (!audioLevelUpdateTimeRef.current || now - audioLevelUpdateTimeRef.current > 100) {
             const dataArray = new Uint8Array(analyser.frequencyBinCount);
             analyser.getByteFrequencyData(dataArray);
             const average = dataArray.reduce((a, b) => a + b) / dataArray.length;
