@@ -688,7 +688,7 @@ def _validate_user_data_path(path: Optional[str]) -> Optional[str]:
         parent = p.parent
         if not parent.exists():
             return None
-        return str(p)
+        return str(p.resolve())
     except (OSError, ValueError):
         return None
 
@@ -1696,6 +1696,17 @@ def validate_transcription_request(request):
         raise ValueError("Missing required field: audio_path")
     if not isinstance(request["audio_path"], str) or not request["audio_path"].strip():
         raise ValueError("audio_path must be a non-empty string")
+
+    # Path traversal protection
+    audio_path = request["audio_path"]
+
+    # Reject absolute paths
+    if os.path.isabs(audio_path):
+        raise ValueError("audio_path must be a relative path")
+
+    # Reject paths containing .. (directory traversal)
+    if ".." in audio_path:
+        raise ValueError("audio_path contains invalid characters")
 
     return True
 
