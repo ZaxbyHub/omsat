@@ -84,35 +84,12 @@ export function SettingsPanel() {
           {/* Decoding Mode Section */}
           <section>
             <h3 className="text-sm font-semibold text-text-primary mb-3">Decoding Mode</h3>
-            <div className="space-y-2">
-              <label className="flex items-center p-3 bg-secondary rounded-lg cursor-pointer hover:bg-opacity-80 transition-colors">
-                <input
-                  type="radio"
-                  name="decodingMode"
-                  value="greedy"
-                  checked={decodingMode === 'greedy'}
-                  onChange={() => handleDecodingModeChange('greedy')}
-                  className="mr-3 text-primary focus:ring-primary"
-                />
-                <div>
-                  <span className="text-text-primary font-medium block">Greedy</span>
-                  <span className="text-sm text-text-secondary">Fastest, lower accuracy</span>
-                </div>
-              </label>
-              <label className="flex items-center p-3 bg-secondary rounded-lg cursor-pointer hover:bg-opacity-80 transition-colors">
-                <input
-                  type="radio"
-                  name="decodingMode"
-                  value="beam_search"
-                  checked={decodingMode === 'beam_search'}
-                  onChange={() => handleDecodingModeChange('beam_search')}
-                  className="mr-3 text-primary focus:ring-primary"
-                />
-                <div>
-                  <span className="text-text-primary font-medium block">Beam Search</span>
-                  <span className="text-sm text-text-secondary">Slower, higher accuracy</span>
-                </div>
-              </label>
+            <div className="p-3 bg-secondary rounded-lg">
+              <span className="text-text-primary font-medium block">Greedy Search (CTC)</span>
+              <span className="text-sm text-text-secondary">
+                Optimized for real-time clinical dictation. Post-processing includes VAD filtering,
+                abbreviation expansion, and clinical spell correction.
+              </span>
             </div>
           </section>
 
