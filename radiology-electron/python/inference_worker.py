@@ -3386,7 +3386,7 @@ def handle_transcribe_request(request: Dict) -> Dict:
         JSON response dict with transcription result or error
     """
     audio_path = request.get("audio_path")
-    if not isinstance(audio_path, str) or not audio_path:
+    if not isinstance(audio_path, str) or not audio_path.strip():
         logger.warning(
             f"Invalid audio_path: not a non-empty string (got {type(audio_path).__name__})"
         )
@@ -3411,11 +3411,26 @@ def handle_transcribe_request(request: Dict) -> Dict:
             error_type="INFERENCE",
             code="INVALID_AUDIO_PATH",
         )
-    if not os.path.exists(resolved_path):
+    # Require a regular FILE (not a directory such as the base itself).
+    if not os.path.isfile(resolved_path):
         return create_error_response(
             f"File not found: {resolved_path}",
             error_type="INFERENCE",
             code="FILE_NOT_FOUND",
+        )
+    # Re-verify containment immediately before consumption to narrow the
+    # check-then-use window for junction/symlink swaps inside temp_audio
+    # (final-critic finding). Residual race: a same-user local process can
+    # still win it; that attacker already owns the account and is outside
+    # this boundary's threat model.
+    try:
+        _resolve_transcription_audio_path(resolved_path)
+    except TranscriptionPathOutsideSandbox:
+        logger.warning(f"Audio path outside sandbox after re-check: {resolved_path}")
+        return create_error_response(
+            f"Audio path is outside the permitted sandbox: {resolved_path}",
+            error_type="INFERENCE",
+            code="PATH_OUTSIDE_SANDBOX",
         )
     return transcribe(resolved_path)
 

@@ -201,5 +201,53 @@ class TestSymlinkEscape(unittest.TestCase):
             )
 
 
+class TestHandlerTrustBoundary(unittest.TestCase):
+    """Direct handler calls enforce the same schema + containment contract."""
+
+    def test_whitespace_only_path_rejected_by_handler(self):
+        """' ' resolves to the base DIRECTORY via the resolver; the handler
+        must reject it on schema, not hand a directory to transcribe()."""
+        from inference_worker import handle_transcribe_request
+
+        for whitespace in (" ", "   "):
+            response = handle_transcribe_request({"audio_path": whitespace})
+            self.assertEqual(response.get("code"), "INVALID_AUDIO_PATH")
+
+    def test_base_directory_rejected_as_audio_path(self):
+        """The containment base itself is a directory, not a WAV file."""
+        from inference_worker import handle_transcribe_request
+
+        response = handle_transcribe_request({"audio_path": _TEMP_AUDIO})
+        self.assertEqual(response.get("code"), "FILE_NOT_FOUND")
+
+    def test_junction_swap_after_validation_rejected(self):
+        """TOCTOU re-check (final-critic finding): if the resolved path slips
+        outside the base after the first containment check (e.g. a junction
+        swap before consumption), the handler's re-check must still reject."""
+        from unittest.mock import patch
+
+        from inference_worker import handle_transcribe_request
+
+        outside_wav = _make_wav(_OTHER_BASE, "swap_target.wav")
+        in_base_wav = _make_wav(_TEMP_AUDIO, "omsat_swap.wav")
+        real_resolver = _iw._resolve_transcription_audio_path
+        swaps = {"done": False}
+
+        def swap_after_first(path):
+            """First call (validation) behaves normally; later calls (the
+            consumer-side re-check) run the REAL resolver against an outside
+            path — the deterministic stand-in for a real junction race, where
+            the re-check observes a path that now resolves outside."""
+            if swaps["done"]:
+                return real_resolver(outside_wav)
+            resolved = real_resolver(path)
+            swaps["done"] = True
+            return resolved
+
+        with patch.object(_iw, "_resolve_transcription_audio_path", swap_after_first):
+            response = handle_transcribe_request({"audio_path": in_base_wav})
+        self.assertEqual(response.get("code"), "PATH_OUTSIDE_SANDBOX")
+
+
 if __name__ == "__main__":
     unittest.main()
