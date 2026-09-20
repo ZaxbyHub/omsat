@@ -78,14 +78,34 @@ class _DispatchLoopProtocolTest(unittest.TestCase):
 
     def test_dispatch_loop_emits_json_with_flush(self):
         """Every dispatch-loop response must be JSON-dumped with flush=True so
-        the renderer gets the response without buffering across the pipe."""
+        the renderer gets the response without buffering across the pipe.
+        Enumerate the response-print calls in the stdin loop body and assert
+        each one passes flush=True — a global minimum count would not catch
+        a regression where one specific print loses flush."""
+        import ast
+
         block = self._main_block()
-        # Count response-print statements with flush=True. The handler-result
-        # print at the end of the loop must flush; the early-`continue` prints
-        # for VALIDATION_FAILURE and VALUE_ERROR must also flush.
-        flushed = block.count("flush=True")
-        self.assertGreaterEqual(flushed, 3,
-                               f"expected >=3 flush=True response prints in main(); got {flushed}")
+        # Find the `for line in sys.stdin:` loop and isolate its body.
+        loop_idx = block.find("for line in sys.stdin:")
+        self.assertNotEqual(loop_idx, -1, "stdin message loop not found in main()")
+        # Take everything from the loop start to the end of the function block.
+        loop_body = block[loop_idx:]
+        tree = ast.parse(loop_body)
+        # Every `print(...)` call inside the loop body.
+        response_prints = [
+            n for n in ast.walk(tree)
+            if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "print"
+        ]
+        self.assertGreaterEqual(len(response_prints), 3,
+                               f"dispatch loop has fewer than 3 print calls: {len(response_prints)}")
+        # Each must have flush=True as a kwarg.
+        missing = []
+        for call in response_prints:
+            kw_names = {kw.arg for kw in call.keywords}
+            if "flush" not in kw_names:
+                missing.append(ast.dump(call))
+        self.assertEqual(missing, [],
+                         f"these dispatch-loop print calls lack flush=True: {missing}")
 
 
 if __name__ == "__main__":
