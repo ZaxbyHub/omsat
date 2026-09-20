@@ -8,6 +8,7 @@ _sys.stderr.flush()
 # ─────────────────────────────────────────────────────────────────────────────
 import os
 import sys
+import ntpath
 import json
 import time
 import logging
@@ -1725,29 +1726,60 @@ def _resolve_transcription_audio_path(audio_path: str) -> str:
         raise ValueError("audio_path too long")
     if ".." in audio_path:
         raise ValueError("audio_path contains invalid characters")
+    # Per-component length cap (matches Windows MAX_COMPONENT = 255 and most
+    # POSIX filesystems' NAME_MAX 255); long filenames inside the base can
+    # still bypass the 4096 total-length cap.
+    for component in audio_path.replace("/", os.sep).split(os.sep):
+        if len(component) > 255:
+            raise ValueError("audio_path contains invalid characters")
 
-    base_resolved = _get_temp_audio_base().resolve()
+    try:
+        base_resolved = _get_temp_audio_base().resolve()
+    except (OSError, ValueError):
+        # Fallback path could not be resolved (filesystem error). Fail closed.
+        raise TranscriptionPathOutsideSandbox(
+            f"audio_path is outside the permitted sandbox: {audio_path}"
+        )
 
-    if os.path.isabs(audio_path):
-        candidate = Path(audio_path)
+    # Use Windows path syntax classification on every platform so UNC paths
+    # and drive-hint relatives (e.g. "C:foo.wav", "\\server\share\x") are
+    # recognized everywhere - not only on Windows where os.path.isabs and
+    # os.path.splitdrive happen to do the right thing.
+    is_absolute_any_platform = ntpath.isabs(audio_path)
+    drive, _path = ntpath.splitdrive(audio_path)
+    looks_like_windows_path = bool(drive) or audio_path.startswith("\\") or audio_path.startswith("/")
+
+    if is_absolute_any_platform:
+        try:
+            candidate = Path(audio_path)
+            candidate_resolved = candidate.resolve()
+        except OSError:
+            raise TranscriptionPathOutsideSandbox(
+                f"audio_path is outside the permitted sandbox: {audio_path}"
+            )
     else:
-        # Relative input: reject Windows drive-hint shapes before joining
-        # (splitdrive('C:foo.wav') == 'C:' but isabs() is False on Windows).
-        if os.path.splitdrive(audio_path)[0] or audio_path.startswith("\\"):
+        # Relative input: reject Windows-syntax shapes deterministically
+        # (splitdrive('C:foo.wav') == 'C:' via ntpath on any platform).
+        if looks_like_windows_path:
             raise ValueError("audio_path contains invalid characters")
         candidate = base_resolved / audio_path
+        try:
+            candidate_resolved = candidate.resolve()
+        except OSError:
+            raise TranscriptionPathOutsideSandbox(
+                f"audio_path is outside the permitted sandbox: {audio_path}"
+            )
 
     # Unconditional containment AFTER resolve: catches symlink/junction
     # escapes from inside temp_audio on both the absolute and relative
     # branches (mirrors get_user_vocab_path).
     try:
-        resolved = candidate.resolve()
-        resolved.relative_to(base_resolved)
+        candidate_resolved.relative_to(base_resolved)
     except ValueError:
         raise TranscriptionPathOutsideSandbox(
             f"audio_path is outside the permitted sandbox: {audio_path}"
         )
-    return str(resolved)
+    return str(candidate_resolved)
 
 
 def validate_transcription_request(request):
