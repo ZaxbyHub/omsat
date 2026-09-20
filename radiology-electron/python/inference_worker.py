@@ -1726,24 +1726,28 @@ def _resolve_transcription_audio_path(audio_path: str) -> str:
     if ".." in audio_path:
         raise ValueError("audio_path contains invalid characters")
 
-    base = _get_temp_audio_base()
+    base_resolved = _get_temp_audio_base().resolve()
 
     if os.path.isabs(audio_path):
-        base_resolved = base.resolve()
-        try:
-            Path(audio_path).resolve().relative_to(base_resolved)
-        except ValueError:
-            raise TranscriptionPathOutsideSandbox(
-                f"audio_path is outside the permitted sandbox: {audio_path}"
-            )
-        return str(Path(audio_path).resolve())
+        candidate = Path(audio_path)
+    else:
+        # Relative input: reject Windows drive-hint shapes before joining
+        # (splitdrive('C:foo.wav') == 'C:' but isabs() is False on Windows).
+        if os.path.splitdrive(audio_path)[0] or audio_path.startswith("\\"):
+            raise ValueError("audio_path contains invalid characters")
+        candidate = base_resolved / audio_path
 
-    # Relative input: reject Windows drive-hint shapes before joining
-    # (splitdrive('C:foo.wav') == 'C:' but isabs() is False on Windows).
-    if os.path.splitdrive(audio_path)[0] or audio_path.startswith("\\"):
-        raise ValueError("audio_path contains invalid characters")
-
-    return str((base / audio_path).resolve())
+    # Unconditional containment AFTER resolve: catches symlink/junction
+    # escapes from inside temp_audio on both the absolute and relative
+    # branches (mirrors get_user_vocab_path).
+    try:
+        resolved = candidate.resolve()
+        resolved.relative_to(base_resolved)
+    except ValueError:
+        raise TranscriptionPathOutsideSandbox(
+            f"audio_path is outside the permitted sandbox: {audio_path}"
+        )
+    return str(resolved)
 
 
 def validate_transcription_request(request):

@@ -159,5 +159,47 @@ class TestSchemaChecksPreserved(unittest.TestCase):
             validate_transcription_request(["not", "a", "dict"])
 
 
+class TestSymlinkEscape(unittest.TestCase):
+    """A junction/symlink INSIDE temp_audio must not let resolved paths escape."""
+
+    def _make_junction_or_symlink(self, link, target):
+        """Create a directory junction (Windows, no admin) or symlink; return bool."""
+        if os.name == "nt":
+            import subprocess
+
+            result = subprocess.run(
+                ["cmd", "/c", "mklink", "/J", str(link), str(target)],
+                capture_output=True,
+            )
+            return result.returncode == 0 and os.path.isdir(link)
+        try:
+            os.symlink(str(target), str(link), target_is_directory=True)
+            return os.path.isdir(link)
+        except OSError:
+            return False
+
+    def test_relative_escape_via_junction_rejected(self):
+        """audio_path 'junction/secret.wav' resolves outside the base -> rejected."""
+        import shutil
+
+        outside_dir = os.path.join(_OTHER_BASE, "junction_target")
+        os.makedirs(outside_dir, exist_ok=True)
+        _make_wav(outside_dir, "secret.wav")
+        link = os.path.join(_TEMP_AUDIO, "escape_link")
+        self.addCleanup(shutil.rmtree, link, ignore_errors=True)
+        if not self._make_junction_or_symlink(link, outside_dir):
+            self.skipTest("junction/symlink creation unavailable on this host")
+        from inference_worker import handle_transcribe_request
+
+        response = handle_transcribe_request(
+            {"audio_path": os.path.join("escape_link", "secret.wav")}
+        )
+        self.assertEqual(response.get("code"), "PATH_OUTSIDE_SANDBOX")
+        with self.assertRaises(TranscriptionPathOutsideSandbox):
+            validate_transcription_request(
+                {"audio_path": os.path.join("escape_link", "secret.wav")}
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
