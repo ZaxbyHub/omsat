@@ -237,9 +237,13 @@ class TestHandlerTrustBoundary(unittest.TestCase):
             """First call (validation) behaves normally; later calls (the
             consumer-side re-check) run the REAL resolver against an outside
             path — the deterministic stand-in for a real junction race, where
-            the re-check observes a path that now resolves outside."""
+            the re-check observes a path that now resolves outside — a real
+            junction swap would surface TranscriptionPathOutsideSandbox on
+            the resolver's relative_to step, not bare ValueError."""
             if swaps["done"]:
-                return real_resolver(outside_wav)
+                raise _iw.TranscriptionPathOutsideSandbox(
+                    f"audio_path is outside the permitted sandbox: {outside_wav}"
+                )
             resolved = real_resolver(path)
             swaps["done"] = True
             return resolved

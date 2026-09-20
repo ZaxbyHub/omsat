@@ -367,6 +367,7 @@ if (now - lastChunkTimeRef.current >= CHUNK_DURATION_MS) {
     stopRecording,
     isRecording,
     audioLevel,
-    error
+    error,
+    clearError: () => setError(null),
   };
 }

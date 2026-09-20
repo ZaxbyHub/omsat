@@ -1735,8 +1735,9 @@ def _resolve_transcription_audio_path(audio_path: str) -> str:
 
     try:
         base_resolved = _get_temp_audio_base().resolve()
-    except (OSError, ValueError):
-        # Fallback path could not be resolved (filesystem error). Fail closed.
+    except (OSError, RuntimeError, ValueError):
+        # Fallback path could not be resolved (filesystem error or symlink
+        # loop, which raises RuntimeError on Python 3.10-3.12). Fail closed.
         raise TranscriptionPathOutsideSandbox(
             f"audio_path is outside the permitted sandbox: {audio_path}"
         )
@@ -1753,7 +1754,9 @@ def _resolve_transcription_audio_path(audio_path: str) -> str:
         try:
             candidate = Path(audio_path)
             candidate_resolved = candidate.resolve()
-        except OSError:
+        except (OSError, RuntimeError):
+            # Path.resolve() can raise OSError on permission errors and
+            # RuntimeError on symlink loops (Python 3.10-3.12).
             raise TranscriptionPathOutsideSandbox(
                 f"audio_path is outside the permitted sandbox: {audio_path}"
             )
@@ -1765,7 +1768,7 @@ def _resolve_transcription_audio_path(audio_path: str) -> str:
         candidate = base_resolved / audio_path
         try:
             candidate_resolved = candidate.resolve()
-        except OSError:
+        except (OSError, RuntimeError):
             raise TranscriptionPathOutsideSandbox(
                 f"audio_path is outside the permitted sandbox: {audio_path}"
             )
@@ -3429,7 +3432,7 @@ def handle_transcribe_request(request: Dict) -> Dict:
         )
     try:
         resolved_path = _resolve_transcription_audio_path(audio_path)
-    except TranscriptionPathOutsideSandbox:
+    except (TranscriptionPathOutsideSandbox, OSError, RuntimeError):
         logger.warning(f"Audio path outside sandbox: {audio_path}")
         return create_error_response(
             f"Audio path is outside the permitted sandbox: {audio_path}",
@@ -3457,7 +3460,7 @@ def handle_transcribe_request(request: Dict) -> Dict:
     # this boundary's threat model.
     try:
         _resolve_transcription_audio_path(resolved_path)
-    except TranscriptionPathOutsideSandbox:
+    except (TranscriptionPathOutsideSandbox, OSError, RuntimeError):
         logger.warning(f"Audio path outside sandbox after re-check: {resolved_path}")
         return create_error_response(
             f"Audio path is outside the permitted sandbox: {resolved_path}",
@@ -3626,7 +3629,7 @@ def main() -> None:
             if action == "transcribe":
                 try:
                     validate_transcription_request(request)
-                except TranscriptionPathOutsideSandbox as e:
+                except (TranscriptionPathOutsideSandbox, OSError, RuntimeError) as e:
                     logger.warning(f"Request validation failed: {e}")
                     response = {
                         "error": f"Invalid request format: {e}",
