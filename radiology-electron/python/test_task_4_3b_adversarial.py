@@ -26,47 +26,37 @@ class TestAdversarialTranscriptionRequestValidation(unittest.TestCase):
             self.fail(f"Unexpected exception: {e}")
     
     def test_null_byte_in_audio_path(self):
-        """Test that null bytes in audio_path are handled by validation"""
+        """Test that null bytes in audio_path are rejected by validation"""
         malicious_request = {
             "audio_path": "file\x00path.wav",
             "decoding_config": {}
         }
-        # The validation function does NOT check for null bytes,
-        # but it should still accept this as a valid non-empty string
-        try:
-            result = validate_transcription_request(malicious_request)
-            self.assertTrue(result)
-        except Exception as e:
-            self.fail(f"Unexpected exception: {e}")
-    
+        # Containment contract (issue #11): null bytes are an injection vector
+        # and must be rejected outright.
+        with self.assertRaises(ValueError):
+            validate_transcription_request(malicious_request)
+
     def test_path_traversal_in_audio_path(self):
-        """Test that path traversal in audio_path is handled by validation"""
+        """Test that path traversal in audio_path is rejected by validation"""
         malicious_request = {
             "audio_path": "../secret.txt",
             "decoding_config": {}
         }
-        # The validation function does NOT check for path traversal,
-        # but it should still accept this as a valid non-empty string
-        try:
-            result = validate_transcription_request(malicious_request)
-            self.assertTrue(result)
-        except Exception as e:
-            self.fail(f"Unexpected exception: {e}")
-    
+        # '..' traversal has been rejected since the v1.0.23 hardening and
+        # remains rejected under the containment contract (issue #11).
+        with self.assertRaises(ValueError):
+            validate_transcription_request(malicious_request)
+
     def test_extremely_large_audio_path(self):
-        """Test that extremely large audio_path is handled safely"""
-        # The validation function accepts strings of any length as long as they're non-empty
+        """Test that oversized audio_path is rejected by validation"""
         large_path = "a" * 100001  # 100,001 characters
         malicious_request = {
             "audio_path": large_path,
             "decoding_config": {}
         }
-        # The validation should pass because it's still a non-empty string
-        try:
-            result = validate_transcription_request(malicious_request)
-            self.assertTrue(result)
-        except Exception as e:
-            self.fail(f"Unexpected exception: {e}")
+        # Containment contract (issue #11): paths >= 4096 chars are rejected.
+        with self.assertRaises(ValueError):
+            validate_transcription_request(malicious_request)
     
     def test_unicode_in_audio_path(self):
         """Test that unicode characters in audio_path are handled safely"""

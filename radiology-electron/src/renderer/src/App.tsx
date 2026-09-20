@@ -18,7 +18,7 @@ function App(): JSX.Element {
     backendReady, backendStatus, setBackendReady, setBackendStatus,
   } = useAppStore();
 
-  const { startRecording, stopRecording, audioLevel } = useAudioRecorder({
+  const { startRecording, stopRecording, audioLevel, error: transcriptionError, clearError } = useAudioRecorder({
     onTranscription: (text) => appendTranscript(' ' + text)
   });
 
@@ -85,6 +85,25 @@ function App(): JSX.Element {
         <div className="p-4 z-10">
           <ControlBar />
         </div>
+
+        {/* Transcription backend errors (e.g. PATH_OUTSIDE_SANDBOX) — visible, accessible */}
+        {transcriptionError && (
+          <div
+            role="alert"
+            aria-live="assertive"
+            className="mx-4 mb-2 p-3 rounded border border-error bg-error/10 text-error flex items-start gap-3"
+          >
+            <span className="flex-1 text-sm">{transcriptionError}</span>
+            <button
+              type="button"
+              aria-label="Dismiss transcription error"
+              onClick={clearError}
+              className="text-error hover:opacity-70"
+            >
+              ×
+            </button>
+          </div>
+        )}
 
         {/* Main Content */}
         <main className="relative min-h-0 p-4 overflow-hidden">

@@ -80,10 +80,16 @@ const lastChunkTimeRef = useRef(0);
           onTranscription(result.text);
         } else if (result.error) {
           console.error('[flushChunk] Backend error:', result.error);
+          setError(
+            result.code
+              ? `Transcription failed: ${result.code} - ${result.error}`
+              : `Transcription failed: ${result.error}`
+          );
         }
       })
       .catch((err) => {
         console.error('[flushChunk] Transcription error:', err);
+        setError(`Transcription failed: ${err?.message || String(err)}`);
       })
       .finally(() => {
         setProcessingChunk(false);
@@ -361,6 +367,7 @@ if (now - lastChunkTimeRef.current >= CHUNK_DURATION_MS) {
     stopRecording,
     isRecording,
     audioLevel,
-    error
+    error,
+    clearError: () => setError(null),
   };
 }

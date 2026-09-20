@@ -1,0 +1,112 @@
+"""Dispatch-loop protocol coverage (issue #11).
+
+The worker's stdin dispatch loop is a mechanical wrapper around
+`validate_transcription_request` + `handle_transcribe_request` /
+`handle_reload_vocab_request` / etc. The behavioral contracts of those
+functions are exercised by `test_task_4_3b_contract.py` and
+`test_e2e_transcribe.py`; this test pins the PROTOCOL MAPPING that those
+tests cannot exercise (which `except` branch emits which `code` in the
+JSON response printed to stdout).
+
+Approach: a static-source test that asserts the dispatch loop
+(`inference_worker.py` around the message loop in `def main():`) contains
+the required exception-handling blocks. A live-stdin subprocess test
+would require the full sherpa model + soundfile to be installed and the
+worker to reach the dispatch loop after the startup dependency check;
+this host does not have them (see IMPORT_FAILED banner), so a live
+subprocess test cannot reach the loop. Static-source coverage is the
+right rung for this environment and pins the same surface.
+"""
+
+import re
+import unittest
+from pathlib import Path
+
+_WORKER = Path(__file__).parent / "inference_worker.py"
+
+
+class _DispatchLoopProtocolTest(unittest.TestCase):
+    """Static-source assertions about the dispatch loop's protocol mapping."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls._source = _WORKER.read_text(encoding="utf-8")
+
+    def _main_block(self):
+        """Return the body of `def main():` in inference_worker.py."""
+        start = self._source.find("def main()")
+        self.assertNotEqual(start, -1, "def main(): not found in worker source")
+        # Find next top-level definition to bound the block.
+        tail = self._source.find("\ndef ", start + 1)
+        if tail == -1:
+            tail = len(self._source)
+        return self._source[start:tail]
+
+    def test_dispatch_loop_catches_transcription_path_outside_sandbox_first(self):
+        """The dispatch loop must catch TranscriptionPathOutsideSandbox BEFORE
+        the generic ValueError catch so it emits code=PATH_OUTSIDE_SANDBOX (not
+        code=INVALID_REQUEST_FORMAT) for sandbox escapes."""
+        block = self._main_block()
+        # The two except clauses appear in this order (sandbox first, then ValueError).
+        sandbox_idx = block.find("TranscriptionPathOutsideSandbox")
+        valueerror_idx = block.find("except ValueError", sandbox_idx if sandbox_idx >= 0 else 0)
+        self.assertNotEqual(sandbox_idx, -1, "TranscriptionPathOutsideSandbox not caught in main()")
+        self.assertNotEqual(valueerror_idx, -1, "ValueError not caught in main()")
+        self.assertLess(sandbox_idx, valueerror_idx,
+                        "sandbox catch must come BEFORE generic ValueError catch")
+        # The sandbox response payload uses code=PATH_OUTSIDE_SANDBOX.
+        sandbox_window = block[sandbox_idx: valueerror_idx]
+        self.assertIn("PATH_OUTSIDE_SANDBOX", sandbox_window,
+                      "sandbox catch must emit code=PATH_OUTSIDE_SANDBOX")
+        # The generic ValueError catch uses code=INVALID_REQUEST_FORMAT.
+        ve_window = block[valueerror_idx: valueerror_idx + 400]
+        self.assertIn("INVALID_REQUEST_FORMAT", ve_window,
+                      "generic ValueError catch must emit code=INVALID_REQUEST_FORMAT")
+
+    def test_dispatch_loop_catches_oserror_and_runtimeerror(self):
+        """The dispatch loop must catch (OSError, RuntimeError) alongside
+        TranscriptionPathOutsideSandbox so symlink loops on Python 3.10-3.12
+        surface PATH_OUTSIDE_SANDBOX, not FATAL_ERROR."""
+        block = self._main_block()
+        # Find the line where sandbox is caught and assert the tuple includes
+        # OSError and RuntimeError.
+        m = re.search(r"except\s*\([^)]*TranscriptionPathOutsideSandbox[^)]*\)\s*as\s*e", block)
+        self.assertIsNotNone(m, "transcribe validation except clause not found")
+        clause = m.group(0)
+        self.assertIn("OSError", clause, "OSError must be in the sandbox-catch tuple")
+        self.assertIn("RuntimeError", clause, "RuntimeError must be in the sandbox-catch tuple")
+
+    def test_dispatch_loop_emits_json_with_flush(self):
+        """Every dispatch-loop response must be JSON-dumped with flush=True so
+        the renderer gets the response without buffering across the pipe.
+        Enumerate the response-print calls in the stdin loop body and assert
+        each one passes flush=True — a global minimum count would not catch
+        a regression where one specific print loses flush."""
+        import ast
+
+        block = self._main_block()
+        # Find the `for line in sys.stdin:` loop and isolate its body.
+        loop_idx = block.find("for line in sys.stdin:")
+        self.assertNotEqual(loop_idx, -1, "stdin message loop not found in main()")
+        # Take everything from the loop start to the end of the function block.
+        loop_body = block[loop_idx:]
+        tree = ast.parse(loop_body)
+        # Every `print(...)` call inside the loop body.
+        response_prints = [
+            n for n in ast.walk(tree)
+            if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "print"
+        ]
+        self.assertGreaterEqual(len(response_prints), 3,
+                               f"dispatch loop has fewer than 3 print calls: {len(response_prints)}")
+        # Each must have flush=True as a kwarg.
+        missing = []
+        for call in response_prints:
+            kw_names = {kw.arg for kw in call.keywords}
+            if "flush" not in kw_names:
+                missing.append(ast.dump(call))
+        self.assertEqual(missing, [],
+                         f"these dispatch-loop print calls lack flush=True: {missing}")
+
+
+if __name__ == "__main__":
+    unittest.main()

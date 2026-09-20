@@ -8,6 +8,7 @@ _sys.stderr.flush()
 # ─────────────────────────────────────────────────────────────────────────────
 import os
 import sys
+import ntpath
 import json
 import time
 import logging
@@ -303,6 +304,7 @@ class ErrorHandler:
         "IO_ERROR": (1002, "Input/output error"),
         "FILE_NOT_FOUND": (1003, "Required file not found"),
         "INVALID_JSON": (1004, "Invalid JSON data"),
+        "PATH_OUTSIDE_SANDBOX": (1005, "Audio path is outside the permitted sandbox"),
         "MODEL_LOAD_FAILED": (2001, "Failed to load model"),
         "MODEL_NOT_READY": (2002, "Model not loaded or ready"),
         "MODEL_INVALID": (2003, "Model file is corrupted or invalid"),
@@ -1688,6 +1690,101 @@ def _build_mel_filter_bank(sr=16000, n_fft=512, n_mels=128, fmin=0.0, fmax=8000.
     return fb
 
 
+class TranscriptionPathOutsideSandbox(ValueError):
+    """Audio path resolves outside the permitted userData/temp_audio sandbox."""
+
+    code = "PATH_OUTSIDE_SANDBOX"
+
+
+def _get_temp_audio_base() -> Path:
+    """Containment base for transcription audio paths.
+
+    app_data_dir is resolved ONCE at import time from ELECTRON_USER_DATA_PATH
+    (main sets it per spawn, index.ts), so this snapshot is stable for the
+    worker process lifetime. Raises ValueError (misconfiguration = fail
+    closed) if no validated base is available.
+    """
+    if not app_data_dir:
+        raise ValueError("temp_audio base unavailable: no validated application data directory")
+    return Path(app_data_dir) / "temp_audio"
+
+
+def _resolve_transcription_audio_path(audio_path: str) -> str:
+    """Validate and resolve a transcription audio_path (containment rule).
+
+    - Rejects null bytes, paths >= 4096 chars, and '..' traversal.
+    - Absolute paths (including UNC) are accepted ONLY when they resolve
+      inside the userData temp_audio base; anything else raises
+      TranscriptionPathOutsideSandbox (symlink-escape safe: resolve() first,
+      then relative_to, mirroring get_user_vocab_path).
+    - Relative paths must be plain (no Windows drive hints like 'C:name', no
+      leading backslash) and resolve against the temp_audio base.
+    """
+    if "\x00" in audio_path:
+        raise ValueError("audio_path contains invalid characters")
+    if len(audio_path) >= 4096:
+        raise ValueError("audio_path too long")
+    if ".." in audio_path:
+        raise ValueError("audio_path contains invalid characters")
+    # Per-component length cap (matches Windows MAX_COMPONENT = 255 and most
+    # POSIX filesystems' NAME_MAX 255); long filenames inside the base can
+    # still bypass the 4096 total-length cap.
+    for component in audio_path.replace("/", os.sep).split(os.sep):
+        if len(component) > 255:
+            raise ValueError("audio_path contains invalid characters")
+
+    try:
+        base_resolved = _get_temp_audio_base().resolve()
+    except (OSError, RuntimeError, ValueError):
+        # Fallback path could not be resolved (filesystem error or symlink
+        # loop, which raises RuntimeError on Python 3.10-3.12). Fail closed.
+        raise TranscriptionPathOutsideSandbox(
+            f"audio_path is outside the permitted sandbox: {audio_path}"
+        )
+
+    # Use Windows path syntax classification on every platform so UNC paths
+    # and drive-hint relatives (e.g. "C:foo.wav", "\\server\share\x") are
+    # recognized everywhere - not only on Windows where os.path.isabs and
+    # os.path.splitdrive happen to do the right thing.
+    is_absolute_any_platform = ntpath.isabs(audio_path)
+    drive, _path = ntpath.splitdrive(audio_path)
+    looks_like_windows_path = bool(drive) or audio_path.startswith("\\") or audio_path.startswith("/")
+
+    if is_absolute_any_platform:
+        try:
+            candidate = Path(audio_path)
+            candidate_resolved = candidate.resolve()
+        except (OSError, RuntimeError):
+            # Path.resolve() can raise OSError on permission errors and
+            # RuntimeError on symlink loops (Python 3.10-3.12).
+            raise TranscriptionPathOutsideSandbox(
+                f"audio_path is outside the permitted sandbox: {audio_path}"
+            )
+    else:
+        # Relative input: reject Windows-syntax shapes deterministically
+        # (splitdrive('C:foo.wav') == 'C:' via ntpath on any platform).
+        if looks_like_windows_path:
+            raise ValueError("audio_path contains invalid characters")
+        candidate = base_resolved / audio_path
+        try:
+            candidate_resolved = candidate.resolve()
+        except (OSError, RuntimeError):
+            raise TranscriptionPathOutsideSandbox(
+                f"audio_path is outside the permitted sandbox: {audio_path}"
+            )
+
+    # Unconditional containment AFTER resolve: catches symlink/junction
+    # escapes from inside temp_audio on both the absolute and relative
+    # branches (mirrors get_user_vocab_path).
+    try:
+        candidate_resolved.relative_to(base_resolved)
+    except ValueError:
+        raise TranscriptionPathOutsideSandbox(
+            f"audio_path is outside the permitted sandbox: {audio_path}"
+        )
+    return str(candidate_resolved)
+
+
 def validate_transcription_request(request):
     """Validate transcription request schema."""
     if not isinstance(request, dict):
@@ -1697,16 +1794,10 @@ def validate_transcription_request(request):
     if not isinstance(request["audio_path"], str) or not request["audio_path"].strip():
         raise ValueError("audio_path must be a non-empty string")
 
-    # Path traversal protection
-    audio_path = request["audio_path"]
-
-    # Reject absolute paths
-    if os.path.isabs(audio_path):
-        raise ValueError("audio_path must be a relative path")
-
-    # Reject paths containing .. (directory traversal)
-    if ".." in audio_path:
-        raise ValueError("audio_path contains invalid characters")
+    # Containment validation (issue #11): absolute paths are accepted only
+    # inside the userData/temp_audio base; traversal, null bytes, and
+    # oversized paths are rejected.
+    _resolve_transcription_audio_path(request["audio_path"])
 
     return True
 
@@ -3330,7 +3421,7 @@ def handle_transcribe_request(request: Dict) -> Dict:
         JSON response dict with transcription result or error
     """
     audio_path = request.get("audio_path")
-    if not isinstance(audio_path, str) or not audio_path:
+    if not isinstance(audio_path, str) or not audio_path.strip():
         logger.warning(
             f"Invalid audio_path: not a non-empty string (got {type(audio_path).__name__})"
         )
@@ -3339,15 +3430,44 @@ def handle_transcribe_request(request: Dict) -> Dict:
             error_type="INFERENCE",
             code="INVALID_AUDIO_PATH",
         )
-    elif not os.path.exists(audio_path):
+    try:
+        resolved_path = _resolve_transcription_audio_path(audio_path)
+    except (TranscriptionPathOutsideSandbox, OSError, RuntimeError):
+        logger.warning(f"Audio path outside sandbox: {audio_path}")
         return create_error_response(
-            f"File not found: {audio_path}",
+            f"Audio path is outside the permitted sandbox: {audio_path}",
+            error_type="INFERENCE",
+            code="PATH_OUTSIDE_SANDBOX",
+        )
+    except ValueError as e:
+        logger.warning(f"Invalid audio_path: {e}")
+        return create_error_response(
+            f"Invalid audio_path: {e}",
+            error_type="INFERENCE",
+            code="INVALID_AUDIO_PATH",
+        )
+    # Require a regular FILE (not a directory such as the base itself).
+    if not os.path.isfile(resolved_path):
+        return create_error_response(
+            f"File not found: {resolved_path}",
             error_type="INFERENCE",
             code="FILE_NOT_FOUND",
         )
-    else:
-        result = transcribe(audio_path)
-        return result
+    # Re-verify containment immediately before consumption to narrow the
+    # check-then-use window for junction/symlink swaps inside temp_audio
+    # (final-critic finding). Residual race: a same-user local process can
+    # still win it; that attacker already owns the account and is outside
+    # this boundary's threat model.
+    try:
+        _resolve_transcription_audio_path(resolved_path)
+    except (TranscriptionPathOutsideSandbox, OSError, RuntimeError):
+        logger.warning(f"Audio path outside sandbox after re-check: {resolved_path}")
+        return create_error_response(
+            f"Audio path is outside the permitted sandbox: {resolved_path}",
+            error_type="INFERENCE",
+            code="PATH_OUTSIDE_SANDBOX",
+        )
+    return transcribe(resolved_path)
 
 
 def handle_reload_vocab_request() -> Dict:
@@ -3509,6 +3629,14 @@ def main() -> None:
             if action == "transcribe":
                 try:
                     validate_transcription_request(request)
+                except (TranscriptionPathOutsideSandbox, OSError, RuntimeError) as e:
+                    logger.warning(f"Request validation failed: {e}")
+                    response = {
+                        "error": f"Invalid request format: {e}",
+                        "code": "PATH_OUTSIDE_SANDBOX",
+                    }
+                    print(json.dumps(response), flush=True)
+                    continue
                 except ValueError as e:
                     logger.warning(f"Request validation failed: {e}")
                     response = {
