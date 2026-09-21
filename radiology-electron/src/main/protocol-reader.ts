@@ -4,8 +4,9 @@
  *
  * Wire format, both directions: one JSON object per line,
  *   {"id": <string>, "type": <string>, "payload": {...}, "v": 1}
- * Binary audio additionally uses a length-prefixed frame: an audio header
- * line (type "audio", id, bytes: N) followed by exactly N raw bytes on stdin.
+ * Binary audio uses a length-prefixed frame: the request is a single audio
+ * header line (type "audio", id, bytes: N, v: 1 — no payload key) followed by
+ * exactly N raw bytes on stdin.
  *
  * This module is deliberately Electron-free so it can be unit-tested under
  * vitest's node environment; index.ts owns the worker process and wires the
@@ -51,6 +52,9 @@ export const TranscriptionResponseSchema = z
 		backend: z.string().optional(),
 		error: z.string().optional(),
 		code: z.string().optional(),
+		// create_error_response (inference_worker.py) always attaches error_type
+		// to transcription failures — reject nothing real.
+		error_type: z.string().optional(),
 	})
 	.strict();
 
@@ -128,7 +132,10 @@ export function encodeAudioHeader(id: string, byteCount: number): string {
 }
 
 export class ProtocolReader {
-	private buffer = "";
+	// Byte-buffered: multi-byte UTF-8 sequences split across stdout chunks are
+	// decoded only once their terminating newline arrives (per-chunk toString
+	// would corrupt them to U+FFFD).
+	private buffer = Buffer.alloc(0);
 	private pending = new Map<string, PendingEntry>();
 	private handlers: ReaderHandlers;
 
@@ -138,11 +145,14 @@ export class ProtocolReader {
 
 	/** Feed a stdout chunk; complete lines are dispatched in order. */
 	feed(chunk: Buffer | string): void {
-		this.buffer += typeof chunk === "string" ? chunk : chunk.toString("utf8");
+		const incoming = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
+		this.buffer =
+			this.buffer.length === 0 ? incoming : Buffer.concat([this.buffer, incoming]);
 		let lineEnd: number;
-		while ((lineEnd = this.buffer.indexOf("\n")) !== -1) {
-			const line = this.buffer.substring(0, lineEnd).trim();
-			this.buffer = this.buffer.substring(lineEnd + 1);
+		while ((lineEnd = this.buffer.indexOf(0x0a)) !== -1) {
+			const line = this.buffer.subarray(0, lineEnd).toString("utf8").trim();
+			// Copy the remainder so a retained subarray does not pin the chunk.
+			this.buffer = Buffer.from(this.buffer.subarray(lineEnd + 1));
 			if (line.length > 0) this.handleLine(line);
 		}
 	}

@@ -83,7 +83,7 @@ function validateIpcNamespace(channel: string): boolean {
 // Hash is computed over LF-normalized content so it is platform-independent
 // (Windows git autocrlf produces CRLF on checkout; we normalize before hashing)
 const _PYTHON_WORKER_HASH = "SHA256_HASH_PLACEHOLDER";
-const EXPECTED_PYTHON_WORKER_HASH = "589b1a1ca60770a572a4a3a109479e2c89ee39a4289d7ebb98fdbdffef2a095f";
+const EXPECTED_PYTHON_WORKER_HASH = "7342acdedbc37e3c0292a4e73b2095003b12ec2421d8c05dbbf4653915e53e7a";
 
 // Helper function to verify Python worker script integrity
 async function verifyWorkerScriptIntegrity(
@@ -1087,6 +1087,10 @@ async function spawnPythonWorker(): Promise<void> {
 			SHERPA_NUM_THREADS: process.env.SHERPA_NUM_THREADS ?? "2",
 		},
 	});
+	// Identity for this spawn: the close/error handlers below ignore callbacks
+	// from any earlier worker so a stale callback cannot clobber the new
+	// spawn's reader/ready-gate (restart race, PR #28 review F3).
+	const thisWorker = pythonWorker;
 
 	// Record PID for cross-session orphan cleanup
 	if (pythonWorker.pid) {
@@ -1113,14 +1117,21 @@ async function spawnPythonWorker(): Promise<void> {
 		resolveWorkerReady = res;
 		rejectWorkerReady = rej;
 	});
+	// Mark rejections handled (startup failure with no in-flight request is a
+	// normal path); handleTranscribe still observes the rejection via await.
+	workerReadyPromise.catch(() => {});
 	const reader = new ProtocolReader({
 		onRawLine: (line) => {
-			// Log first N lines during startup for diagnostics
 			if (stdoutLineCount < MAX_STARTUP_STDOUT_LINES) {
-				console.log(`[Python Out] ${line}`);
 				stdoutLineCount++;
-				if (stdoutLineCount === MAX_STARTUP_STDOUT_LINES) {
-					console.log("[Python Out] ... (stdout logging throttled after 50 lines)");
+				// Diagnostics only: never persist protocol envelopes — a result
+				// envelope carries transcription text (PHI) and protocol data is
+				// not diagnostic. Non-JSON lines (banners, DIAG) still log.
+				if (!line.startsWith("{")) {
+					console.log(`[Python Out] ${line}`);
+					if (stdoutLineCount === MAX_STARTUP_STDOUT_LINES) {
+						console.log("[Python Out] ... (stdout logging throttled after 50 lines)");
+					}
 				}
 			}
 		},
@@ -1219,6 +1230,7 @@ async function spawnPythonWorker(): Promise<void> {
 	});
 
 	pythonWorker.on("error", (err) => {
+		if (pythonWorker !== thisWorker) return; // stale callback from a killed worker
 		console.error("[Main] Python worker error:", err);
 		pythonWorker = null;
 		backendReady = false;
@@ -1226,6 +1238,7 @@ async function spawnPythonWorker(): Promise<void> {
 	});
 
 	pythonWorker.on("close", (code) => {
+		if (pythonWorker !== thisWorker) return; // stale callback from a killed worker
 		console.log(`[Main] Python worker exited with code ${code}`);
 		pythonWorker = null;
 		backendReady = false;
@@ -1615,13 +1628,19 @@ async function handleTranscribe(
 	}
 
 	const pending = reader.createRequest({
-		timeoutMs: TRANSCRIBE_TIMEOUT_MS,
+		// The worker dequeues sequentially: scale the budget by the queue depth
+		// (self included) so a request behind an in-flight transcription is not
+		// timed out before the worker reaches it.
+		timeoutMs: TRANSCRIBE_TIMEOUT_MS * Math.max(1, inFlightCount),
 		validate: validateTranscriptionEnvelope,
 	});
 	const requestTimer = pending.timer;
 
 	try {
-		worker.stdin.write(encodeRequest(pending.id, "transcribe-chunk", { format: "wav" }));
+		// Wire format (issue #12 design): ONE audio header line announcing the
+		// byte count, then exactly N raw bytes. A separate transcribe-chunk
+		// line would be dispatched by the worker as a frame WITHOUT a bytes
+		// count and rejected INVALID_AUDIO_FRAME before the real audio arrived.
 		worker.stdin.write(encodeAudioHeader(pending.id, buffer.length));
 		worker.stdin.write(buffer);
 	} catch (writeErr) {

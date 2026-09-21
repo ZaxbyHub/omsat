@@ -7,8 +7,10 @@ The main-process reader side is covered by src/main/__tests__/protocol-reader.te
 
 import io
 import json
+import os
 import struct
 import sys
+import types
 import unittest
 from unittest.mock import patch
 
@@ -285,6 +287,69 @@ class TestWireShapes(unittest.TestCase):
         with patch.object(iw.logger, "info", lambda m: logged.append(m)):
             iw._emit_progress(75, "Model compiled")
         self.assertEqual(logged, ["PROGRESS: 75|Model compiled"])
+
+
+class TestWireIntegrationAndValidation(unittest.TestCase):
+    def test_audio_header_single_frame_request(self):
+        """PR #28 review F1 regression: the EXACT wire shape main emits — a
+        single audio header line (type "audio", no payload key) announcing the
+        byte count, then N raw bytes — must transcribe, not error. The removed
+        transcribe-chunk preamble line used to be dispatched first and rejected
+        INVALID_AUDIO_FRAME, failing every dictation."""
+        samples = [0.0, 0.5, -0.5] * 32
+        wav = _make_wav_bytes(samples)
+        header = json.dumps({"id": "wire-1", "type": "audio", "bytes": len(wav), "v": 1})
+        self.assertNotIn("payload", header)  # main emits no payload key
+        iw.sys.stdin = _FakeStdin(wav)
+        try:
+            with patch.object(
+                iw, "preprocess_audio", return_value=__import__("numpy").zeros(96, dtype="float32")
+            ):
+                with patch.object(
+                    iw, "transcribe", return_value={"text": "ok", "confidence": 1.0}
+                ):
+                    resp = iw.handle_v2_request(json.loads(header))
+        finally:
+            sys.stdin = sys.__stdin__
+        self.assertEqual(resp["id"], "wire-1")
+        self.assertEqual(resp["type"], "result")
+        self.assertEqual(resp["payload"].get("text"), "ok")
+
+    def test_partial_json_chunks(self):
+        """Issue-named coverage: a request line split across two stdin writes
+        is reassembled by the buffered reader and dispatched once (the same
+        guarantee protocol-reader.test.ts pins on the main side)."""
+        r, w = os.pipe()
+        try:
+            os.write(w, b'{"id":"pc-1"')  # split mid-envelope
+            os.write(w, b',"type":"ping","payload":{},"v":1}\n')  # completion
+            os.close(w)
+            buffered = io.BufferedReader(io.FileIO(r, closefd=True))
+            iw.sys.stdin = types.SimpleNamespace(buffer=buffered)
+            try:
+                line = buffered.readline()
+                self.assertTrue(line.endswith(b"\n"))
+                request = json.loads(line)
+                resp = iw.handle_v2_request(request)
+            finally:
+                sys.stdin = sys.__stdin__
+        finally:
+            try:
+                os.close(w)
+            except OSError:
+                pass
+        self.assertEqual(resp["id"], "pc-1")
+        self.assertEqual(resp["payload"].get("status"), "pong")
+
+    def test_envelope_validation_rejects_normal_dispatch_errors(self):
+        """Direct unit coverage of the shared validator on the normal-dispatch
+        path (missing version, wrong version, non-string id)."""
+        self.assertIsNotNone(iw._envelope_validation_error({"id": "a", "type": "ping"}))
+        verr = iw._envelope_validation_error({"id": "a", "type": "ping", "v": 2})
+        self.assertIsNotNone(verr)
+        self.assertEqual(verr["payload"]["code"], "INVALID_ENVELOPE")
+        self.assertIsNotNone(iw._envelope_validation_error({"id": 7, "type": "ping", "v": 1}))
+        self.assertIsNone(iw._envelope_validation_error({"id": "a", "type": "ping", "v": 1}))
 
 
 if __name__ == "__main__":

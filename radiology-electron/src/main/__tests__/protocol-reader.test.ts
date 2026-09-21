@@ -199,3 +199,25 @@ describe("wire encoders", () => {
 		expect(wire.endsWith("\n")).toBe(true);
 	});
 });
+
+describe("PR #28 review regressions", () => {
+	it("F1: the audio header is the COMPLETE transcribe request — no payload key, bytes at top level (worker dispatches type audio directly)", () => {
+		const header = JSON.parse(encodeAudioHeader("wire-1", 1024));
+		expect(header).toEqual({ id: "wire-1", type: "audio", bytes: 1024, v: 1 });
+		expect("payload" in header).toBe(false);
+	});
+
+	it("F6: multi-byte UTF-8 split across feed chunks decodes correctly", async () => {
+		const reader = new ProtocolReader();
+		const pending = reader.createRequest({ timeoutMs: 5000 });
+		const full = Buffer.from(
+			line({ id: pending.id, type: "result", payload: { text: "héllo wörld —Patientähnlich" }, v: 1 }),
+			"utf8",
+		);
+		// Split mid multi-byte sequence (byte 10 lands inside 'é').
+		reader.feed(full.subarray(0, 10));
+		reader.feed(full.subarray(10));
+		const payload = await pending.promise;
+		expect(payload.text).toBe("héllo wörld —Patientähnlich");
+	});
+});

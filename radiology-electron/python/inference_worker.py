@@ -3850,9 +3850,9 @@ def main() -> None:
     # sys.stdin.buffer is used EXCLUSIVELY (mixing text reads with binary
     # reads on the same fd desyncs the streams); envelope lines are decoded
     # as UTF-8 after the read.
-    req_id = "unknown"
     for line in sys.stdin.buffer:
-        line = line.strip()
+        req_id = "unknown"  # reset per line: a malformed line must not inherit
+        line = line.strip()  # the previous request's id in its error envelope
         if not line:
             continue
         try:
@@ -3875,19 +3875,21 @@ def main() -> None:
                     )
                 except (TranscriptionPathOutsideSandbox, OSError, RuntimeError) as e:
                     logger.warning(f"Request validation failed: {e}")
-                    response = {
-                        "error": f"Invalid request format: {e}",
-                        "code": "PATH_OUTSIDE_SANDBOX",
-                    }
-                    print(json.dumps(_envelope(req_id, "result", response)), flush=True)
+                    print(
+                        json.dumps(
+                            _error_envelope(req_id, "PATH_OUTSIDE_SANDBOX", f"Invalid request format: {e}")
+                        ),
+                        flush=True,
+                    )
                     continue
                 except ValueError as e:
                     logger.warning(f"Request validation failed: {e}")
-                    response = {
-                        "error": f"Invalid request format: {e}",
-                        "code": "INVALID_REQUEST_FORMAT",
-                    }
-                    print(json.dumps(_envelope(req_id, "result", response)), flush=True)
+                    print(
+                        json.dumps(
+                            _error_envelope(req_id, "INVALID_REQUEST_FORMAT", f"Invalid request format: {e}")
+                        ),
+                        flush=True,
+                    )
                     continue
             response = handle_v2_request(request)
             print(json.dumps(response), flush=True)
