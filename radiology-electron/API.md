@@ -20,12 +20,9 @@ All Electron APIs are namespaced with the `omsat:` prefix for security and isola
 
 ## Audio Recording
 
-### `startRecording(deviceId?: string): Promise<void>`
+### `startRecording(): Promise<void>`
 
 Starts audio recording with the microphone.
-
-**Parameters:**
-- `deviceId` (optional) - Specific audio device ID
 
 **Behavior:**
 - Requests microphone access via system dialog
@@ -64,7 +61,7 @@ Manually restarts the Python worker process.
 
 **When to Use:**
 - Worker crashes or becomes unresponsive
-- After updating the Whisper model to trigger warmup recreation
+- After updating the MedASR model to trigger warmup recreation
 - Manual recovery via UI Retry button
 
 **Returns:**
@@ -103,7 +100,7 @@ Returns information about the backend runtime.
 {
   runtime: string          // "Electron/Node"
   device: string           // "CPU/OpenVINO"
-  model: string            // "OMSAT-C Medical Whisper"
+  model: string            // "MedASR CTC INT8 (sherpa-onnx)" or "MedASR LASR-CTC FP32 (OpenVINO)"
   ready: boolean           // Is backend ready for transcription?
 }
 ```
@@ -155,7 +152,7 @@ switch (status.status) {
 
 ### `transcribeAudio(audioBuffer: Uint8Array): Promise<InferenceResult>`
 
-Transcribes audio data using the Whisper model.
+Transcribes audio data using the MedASR model.
 
 **Parameters:**
 - `audioBuffer` - WAV-formatted audio as `Uint8Array`
@@ -291,16 +288,6 @@ window.electronAPI.on('backend-progress', (event, data) => {
   updateProgressBar(data.percent);
 });
 
-// Audio level
-window.electronAPI.on('audio-level', (event, level) => {
-  setAudioLevel(level);
-});
-
-// Recording state
-window.electronAPI.on('recording-state', (event, state) => {
-  setIsRecording(state.isRecording);
-});
-
 // Backend status
 window.electronAPI.on('backend-status', (event, status) => {
   setBackendStatus(status);
@@ -319,10 +306,13 @@ const callback = (event, data) => {
   console.log(data);
 };
 
-window.electronAPI.on('audio-level', callback);
+// `on` returns a unsubscribe closure...
+const unsubscribe = window.electronAPI.on('backend-status', callback);
+unsubscribe();
 
-// Later, remove the listener
-window.electronAPI.off('audio-level', callback);
+// ...or remove a listener with `off` (retained for back-compat)
+window.electronAPI.on('backend-status', callback);
+window.electronAPI.off('backend-status', callback);
 ```
 
 ---
@@ -345,11 +335,12 @@ All API methods return Promises that can reject. Always use `try/catch` to handl
 **Example:**
 ```typescript
 try {
-  const transcription = await window.electronAPI.stopRecording();
-  console.log('Transcription:', transcription);
+  const wavBuffer = encodeAudioToWav(audioData); // Custom function
+  const result = await window.electronAPI.transcribeAudio(wavBuffer);
+  if (result.error) {
+    console.error('Transcription failed:', result.error);
+  }
 } catch (error) {
-  console.error('Recording error:', error);
-
   // Handle specific error types
   if (error.code === 'PYTHON_NOT_FOUND') {
     alert('Python is not installed or not in PATH');
@@ -373,7 +364,6 @@ import { useState, useEffect } from 'react';
 export function RecordingComponent() {
   const [isRecording, setIsRecording] = useState(false);
   const [transcription, setTranscription] = useState('');
-  const [audioLevel, setAudioLevel] = useState(0);
   const [backendReady, setBackendReady] = useState(false);
   const [progress, setProgress] = useState(0);
 
@@ -395,13 +385,6 @@ export function RecordingComponent() {
     });
   }, []);
 
-  // Handle audio level
-  useEffect(() => {
-    window.electronAPI.on('audio-level', (event, level) => {
-      setAudioLevel(level);
-    });
-  }, []);
-
   const startRecording = async () => {
     try {
       await window.electronAPI.startRecording();
@@ -413,8 +396,9 @@ export function RecordingComponent() {
 
   const stopRecording = async () => {
     try {
-      const text = await window.electronAPI.stopRecording();
-      setTranscription(text);
+      // Stopping keeps the worker alive; transcription arrives per-chunk
+      // through `transcribeAudio` while recording.
+      await window.electronAPI.stopRecording();
       setIsRecording(false);
     } catch (error) {
       console.error('Failed to stop recording:', error);
