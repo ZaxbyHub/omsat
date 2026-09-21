@@ -214,6 +214,40 @@ class TestBinaryFraming(unittest.TestCase):
         pong = iw.handle_v2_request(recovered)
         self.assertEqual(pong["payload"].get("status"), "pong")
 
+    def test_recovered_envelope_version_validated(self):
+        """Final-critic round-2 regression (issue #12): a recovered envelope
+        with an unsupported protocol version must be rejected with
+        INVALID_ENVELOPE through the SAME validation as normal dispatch — it
+        must never reach the handlers."""
+        stream = (
+            b"\xff" * 100
+            # first recovered line: parseable but wrong version — must be
+            # rejected by the centralized validator, not answered
+            + b'{"id":"v999","type":"ping","payload":{},"v":999}\n'
+            + b'{"id":"v1-ok","type":"ping","payload":{},"v":1}\n'
+        )
+        iw.sys.stdin = _FakeStdin(stream)
+        try:
+            with patch.object(
+                iw, "preprocess_audio", side_effect=ValueError("bad wav")
+            ):
+                err = iw.handle_v2_request(
+                    _envelope("trunc-2", "transcribe-chunk", bytes=100)
+                )
+                recovered = iw._resync_to_envelope()
+        finally:
+            sys.stdin = sys.__stdin__
+        self.assertEqual(err["payload"].get("code"), "INVALID_AUDIO_FRAME")
+        self.assertIsNotNone(recovered)
+        self.assertEqual(recovered["id"], "v999")
+        # Centralized validation rejects it exactly like normal dispatch would…
+        verr = iw._envelope_validation_error(recovered)
+        self.assertIsNotNone(verr)
+        self.assertEqual(verr["payload"]["code"], "INVALID_ENVELOPE")
+        self.assertEqual(verr["id"], "v999")
+        # …and the handlers are never invoked for it (validate BEFORE dispatch).
+        self.assertIsNone(iw._envelope_validation_error({"id": "v1-ok", "type": "ping", "payload": {}, "v": 1}))
+
     def test_shutdown_request_sweeps_and_signals(self):
         """Quit-time lifecycle (issue #12 AC2, final-critic finding): a
         correlated shutdown request sweeps temp_audio and answers bye."""

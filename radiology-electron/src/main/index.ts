@@ -83,7 +83,7 @@ function validateIpcNamespace(channel: string): boolean {
 // Hash is computed over LF-normalized content so it is platform-independent
 // (Windows git autocrlf produces CRLF on checkout; we normalize before hashing)
 const _PYTHON_WORKER_HASH = "SHA256_HASH_PLACEHOLDER";
-const EXPECTED_PYTHON_WORKER_HASH = "b932f635e1c4d16ee8a4cab10945ffdfe21188bdbdc54223805b0194aecb21c4";
+const EXPECTED_PYTHON_WORKER_HASH = "589b1a1ca60770a572a4a3a109479e2c89ee39a4289d7ebb98fdbdffef2a095f";
 
 // Helper function to verify Python worker script integrity
 async function verifyWorkerScriptIntegrity(
@@ -2187,20 +2187,31 @@ app.whenReady().then(async () => {
 // Quit when all windows are closed, except on macOS. There, it's common
 // for applications and their menu bar to stay active until the user quits
 // explicitly with Cmd + Q.
-app.on("before-quit", () => {
+// Graceful worker shutdown state (issue #12): the first before-quit pass
+// holds the quit open while the worker sweeps temp_audio; the second pass
+// (after settle/timeout calls app.quit()) proceeds for real.
+let workerShutdownStarted = false;
+app.on("before-quit", (event) => {
 	stopWorkerHealthCheck();
-	// Graceful worker shutdown (issue #12 AC2): send a correlated shutdown
-	// request so the worker sweeps its temp_audio dir on a clean exit, with a
-	// bounded timeout before the forced tree kill (atexit cannot run on a
-	// hard-terminated process).
+	if (workerShutdownStarted) {
+		return; // graceful pass already ran — let the quit proceed
+	}
 	try {
 		if (pythonWorker?.stdin && workerProtocolReader) {
+			// Hold the quit open: without preventDefault Electron tears the
+			// process down before the shutdown request/response/sweep completes.
+			event.preventDefault();
+			workerShutdownStarted = true;
+			const finishShutdown = () => {
+				killWorkerTree();
+				app.quit();
+			};
 			const shutdown = workerProtocolReader.createRequest({
 				timeoutMs: GRACEFUL_SHUTDOWN_TIMEOUT_MS,
-				onTimeout: () => killWorkerTree(),
+				onTimeout: finishShutdown,
 			});
+			shutdown.promise.then(finishShutdown).catch(finishShutdown);
 			pythonWorker.stdin.write(encodeRequest(shutdown.id, "shutdown"));
-			shutdown.promise.then(() => killWorkerTree()).catch(() => killWorkerTree());
 			return;
 		}
 	} catch (shutdownErr) {

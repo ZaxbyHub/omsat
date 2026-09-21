@@ -3639,6 +3639,30 @@ def _drain_frame_bytes(n: int) -> int:
     return drained
 
 
+def _envelope_validation_error(request: Any) -> Optional[Dict[str, Any]]:
+    """Single source of truth for inbound envelope validation — used by the
+    dispatch loop AND by the frame-error recovery path, so a recovered
+    envelope can never bypass version/shape checks (issue #12)."""
+    if not isinstance(request, dict):
+        return _error_envelope("unknown", "INVALID_ENVELOPE", "envelope must be a JSON object")
+    req_id = request.get("id")
+    req_type = request.get("type")
+    if (
+        not isinstance(req_id, str)
+        or not req_id
+        or not isinstance(req_type, str)
+        or not req_type
+    ):
+        return _error_envelope(
+            "unknown", "INVALID_ENVELOPE", "envelope requires non-empty string 'id' and 'type'"
+        )
+    if request.get("v") != PROTOCOL_VERSION:
+        return _error_envelope(
+            req_id, "INVALID_ENVELOPE", f"unsupported protocol version: {request.get('v')}"
+        )
+    return None
+
+
 def _resync_to_envelope(max_lines: int = 64) -> Optional[Dict[str, Any]]:
     """After a corrupted/truncated audio frame, scan forward (bounded) for the
     next line that parses as a v2 envelope and return it UNCONSUMED-by-the-
@@ -3833,40 +3857,13 @@ def main() -> None:
             continue
         try:
             request = json.loads(line.decode("utf-8", errors="replace"))
-            if not isinstance(request, dict):
-                raise json.JSONDecodeError("envelope must be a JSON object", "", 0)
-            req_id = request.get("id")
-            req_type = request.get("type")
+            validation_error = _envelope_validation_error(request)
+            if validation_error is not None:
+                print(json.dumps(validation_error), flush=True)
+                continue
+            req_id = request["id"]
+            req_type = request["type"]
             payload = request.get("payload") or {}
-            if (
-                not isinstance(req_id, str)
-                or not req_id
-                or not isinstance(req_type, str)
-                or not req_type
-            ):
-                print(
-                    json.dumps(
-                        _error_envelope(
-                            "unknown",
-                            "INVALID_ENVELOPE",
-                            "envelope requires non-empty string 'id' and 'type'",
-                        )
-                    ),
-                    flush=True,
-                )
-                continue
-            if request.get("v") != PROTOCOL_VERSION:
-                print(
-                    json.dumps(
-                        _error_envelope(
-                            req_id,
-                            "INVALID_ENVELOPE",
-                            f"unsupported protocol version: {request.get('v')}",
-                        )
-                    ),
-                    flush=True,
-                )
-                continue
             # Only validate schema for path-based transcribe requests (ping/
             # status/reload_vocab/audio frames don't carry audio_path and would
             # be falsely rejected). The sandbox catch MUST stay ahead of the
@@ -3914,6 +3911,12 @@ def main() -> None:
                         f"Resynced stream to next envelope after frame error "
                         f"(recovered id={recovered.get('id')})"
                     )
+                    # Recovered envelopes go through the SAME validation as
+                    # normal dispatch (shape + protocol version).
+                    validation_error = _envelope_validation_error(recovered)
+                    if validation_error is not None:
+                        print(json.dumps(validation_error), flush=True)
+                        continue
                     response = handle_v2_request(recovered)
                     print(json.dumps(response), flush=True)
                     if isinstance(response.get("payload"), dict) and response[
