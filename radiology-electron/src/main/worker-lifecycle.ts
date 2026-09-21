@@ -153,7 +153,7 @@ export function captureProcessIdentity(
 }
 
 /**
- * Windows Get-Process CreationDate has second granularity: a same-second PID
+ * Windows Get-Process StartTime has second granularity: a same-second PID
  * reuse with a coincidentally matching image would compare equal. Any delta
  * below this bound is treated as UNVERIFIABLE (→ no kill), never as a match.
  */
