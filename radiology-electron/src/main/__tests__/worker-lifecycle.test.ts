@@ -501,6 +501,59 @@ describe('probe reaping', () => {
 	});
 });
 
+describe('windows identity probe (real API contract)', () => {
+	it('identity probe command uses the real Get-Process StartTime property, not the CIM CreationDate name', () => {
+		// Executed falsification: Get-Process objects expose StartTime;
+		// CreationDate exists only on the CIM/WMI Win32_Process object, so a
+		// command built on $p.CreationDate throws and the probe fails closed
+		// forever (caught by the final critic's live probe on Windows).
+		const source = readFileSync(fileURLToPath(new URL('../worker-lifecycle.ts', import.meta.url)), 'utf8');
+		const commandLine = source
+			.split('\n')
+			.find((l) => l.includes('powershell -NoProfile'));
+		expect(commandLine).toBeDefined();
+		expect(commandLine).toMatch(/\$p\.StartTime\.ToUniversalTime\(\)\.ToString\('o'\)/);
+		// The EXECUTED command must not reference the CIM-only property name
+		// (comments elsewhere may explain why it is wrong).
+		expect(commandLine).not.toMatch(/CreationDate/);
+	});
+
+	it.runIf(process.platform === 'win32')('captureProcessIdentity reads a REAL live process on Windows end to end', () => {
+		const { execSync: realExec } = require('node:child_process') as typeof import('node:child_process');
+		const realDeps: LifecycleDeps = {
+			platform: 'win32',
+			exec: (command) => {
+				try {
+					return realExec(command, { windowsHide: true, stdio: 'pipe' }).toString().trim();
+				} catch {
+					return null;
+				}
+			},
+			readTextFile: () => null,
+			fileExists: () => false,
+			unlinkFile: () => {},
+			writeTextFile: () => {},
+			renameFile: () => {},
+			killProcess: () => {},
+			isProcessAlive: () => true,
+			killProcessGroup: () => {},
+			sleep: async () => {},
+			warn: () => {},
+			info: () => {},
+		};
+		const identity = captureProcessIdentity(process.pid, realDeps);
+		expect(identity.exe).toBeTruthy(); // this test process's own image path
+		expect(identity.startTime).not.toBeNull();
+		expect(Number.isFinite(Date.parse(identity.startTime as string))).toBe(true); // UTC ISO-8601
+		// The captured identity verifies against itself through the real probe.
+		const verdict = verifyPidIdentity(
+			{ pid: process.pid, start_time: identity.startTime as string, exe: identity.exe as string },
+			realDeps,
+		);
+		expect(verdict).toBe('verified');
+	});
+});
+
 describe('bounded log engine', () => {
 	it('drains in batches, preserves FIFO order, drops oldest past the bound with a synchronous rate-limited report', async () => {
 		const writes: string[] = [];

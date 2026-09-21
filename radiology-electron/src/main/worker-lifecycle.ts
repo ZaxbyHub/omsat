@@ -110,8 +110,10 @@ export function captureProcessIdentity(
 ): ProcessIdentity {
 	if (deps.platform === "win32") {
 		// wmic is deprecated/removed (Win11 24H2+) — PowerShell only.
+		// Get-Process exposes StartTime (CreationDate is the CIM/WMI property
+		// name and is NOT present on the process object).
 		const out = deps.exec(
-			`powershell -NoProfile -Command "$p = Get-Process -Id ${pid}; $p.Path; $p.CreationDate.ToUniversalTime().ToString('o')"`,
+			`powershell -NoProfile -Command "$p = Get-Process -Id ${pid}; $p.Path; $p.StartTime.ToUniversalTime().ToString('o')"`,
 		);
 		if (out === null) return { exe: null, startTime: null };
 		const lines = out
