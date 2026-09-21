@@ -35,6 +35,8 @@ interface FakeProcess {
 	exe: string;
 	startTime: string;
 	alive: boolean;
+	/** Process-group leader pid this fake belongs to (group-membership model). */
+	pgid?: number;
 }
 
 function makeDeps(opts?: {
@@ -112,8 +114,10 @@ function makeDeps(opts?: {
 		killProcessGroup(pid: number, signal: number | string): void {
 			signals.push({ pid, signal, group: true });
 			if (signal === 'SIGKILL') {
-				for (const proc of processes.values()) {
-					if (proc.pid === pid) proc.alive = false;
+				// Model real group semantics: the signal reaches the leader AND
+				// every member of the group (OpenVINO JIT children).
+				for (const p of processes.values()) {
+					if (p.pid === pid || p.pgid === pid) p.alive = false;
 				}
 			}
 		},
@@ -128,6 +132,10 @@ function makeDeps(opts?: {
 
 function proc(pid: number, exe: string, startTime: string, alive = true): FakeProcess {
 	return { pid, exe, startTime, alive };
+}
+
+function groupMember(pid: number, pgid: number): FakeProcess {
+	return { pid, exe: `jit-worker-${pid}`, startTime: '1', alive: true, pgid };
 }
 
 const PID_FILE = '/mock/userData/worker.pid';
@@ -209,6 +217,8 @@ describe('cleanupStaleWorker (pid identity guard)', () => {
 			execResults: {
 				'Get-Process -Id 600':
 					'C:\\app\\python-runtime\\python.exe\n2026-09-01T00:00:00.000Z',
+				// taskkill success output must be recognized for the kill to count.
+				'taskkill /F /T /PID 600': 'SUCCESS: The process with PID 600 (child of PID 1) has been terminated.',
 			},
 			files: new Map([
 				[PID_FILE, serializePidRecord({ pid: 600, start_time: '2026-09-01T00:00:00.000Z', exe: 'C:\\app\\python-runtime\\python.exe' })],
@@ -222,6 +232,28 @@ describe('cleanupStaleWorker (pid identity guard)', () => {
 		expect(deps.execCalls.join('\n')).toMatch(/taskkill \/F \/T \/PID 600/);
 		// The PowerShell identity probe used the pinned UTC ISO-8601 shape.
 		expect(deps.execCalls.filter((c) => c.includes('Get-Process')).length).toBeGreaterThan(0);
+	});
+
+	it('taskkill failure after verified identity reports no-kill and keeps the record for retry', async () => {
+		const deps = makeDeps({
+			platform: 'win32',
+			processes: new Map([[610, proc(610, 'C:\\app\\python-runtime\\python.exe', '2026-09-01T00:00:00.000Z')]]),
+			execResults: {
+				'Get-Process -Id 610':
+					'C:\\app\\python-runtime\\python.exe\n2026-09-01T00:00:00.000Z',
+				// No taskkill key: the exec stub returns null = command failure.
+			},
+			files: new Map([
+				[PID_FILE, serializePidRecord({ pid: 610, start_time: '2026-09-01T00:00:00.000Z', exe: 'C:\\app\\python-runtime\\python.exe' })],
+			]),
+		});
+
+		const result = await cleanupStaleWorker({ pidFile: PID_FILE, deps });
+
+		expect(result.killed).toBe(false);
+		expect(result.reason).toBe('taskkill-failed');
+		// The record stays so the next session can retry (or discard if dead).
+		expect(deps.unlinked).toStrictEqual([]);
 	});
 
 	it('verified posix identity escalates direct term then group term then group kill', async () => {
@@ -623,5 +655,189 @@ describe('startup stdout diagnostics buffer', () => {
 		buffer.add('banner line 2');
 		expect(buffer.lines()).toStrictEqual(['DIAG warmup start', 'banner line 1', 'banner line 2']);
 		expect(buffer.text()).toBe('DIAG warmup start\nbanner line 1\nbanner line 2');
+	});
+
+	it('max=0 keeps nothing (degenerate bound is safe)', () => {
+		const buffer = createStartupLineBuffer(0);
+		buffer.add('line');
+		expect(buffer.lines()).toStrictEqual([]);
+		expect(buffer.text()).toBe('');
+	});
+});
+
+// ---------------------------------------------------------------------------
+// swarm-pr-review follow-up coverage (PR #29 review, findings TC-2..TC-11)
+// ---------------------------------------------------------------------------
+
+describe('cleanup failure accounting (review follow-ups)', () => {
+	it('worker dying between identity verification and the signal reports no-kill and keeps the record', async () => {
+		const stat = Array.from({ length: 30 }, (_, i) => (i === 19 ? '777777' : `${i}`)).join(' ');
+		const deps = makeDeps({
+			platform: 'linux',
+			processes: new Map([[820, proc(820, '/app/runtime/python3', '777777')]]),
+			files: new Map([
+				[PID_FILE, serializePidRecord({ pid: 820, start_time: '777777', exe: '/app/runtime/python3' })],
+				['/proc/820/stat', `820 (python3) ${stat}`],
+				['/proc/820/cmdline', '/app/runtime/python3\0'],
+			]),
+		});
+		// The verified process exits in the TOCTOU window: SIGTERM hits a corpse.
+		deps.killProcess = (pid, signal) => {
+			deps.signals.push({ pid, signal, group: false });
+			if (signal === 'SIGTERM') throw new Error('ESRCH: no such process');
+		};
+
+		const result = await cleanupStaleWorker({ pidFile: PID_FILE, deps });
+
+		expect(result.killed).toBe(false);
+		expect(result.reason).toBe('died before signal');
+		// Record kept: harmless either way, but the code must not have deleted it.
+		expect(deps.unlinked).toStrictEqual([]);
+	});
+
+	it('worker surviving the full POSIX group escalation reports no-kill and keeps the record', async () => {
+		const stat = Array.from({ length: 30 }, (_, i) => (i === 19 ? '888888' : `${i}`)).join(' ');
+		const deps = makeDeps({
+			platform: 'linux',
+			processes: new Map([[830, proc(830, '/app/runtime/python3', '888888')]]),
+			files: new Map([
+				[PID_FILE, serializePidRecord({ pid: 830, start_time: '888888', exe: '/app/runtime/python3' })],
+				['/proc/830/stat', `830 (python3) ${stat}`],
+				['/proc/830/cmdline', '/app/runtime/python3\0'],
+			]),
+		});
+		// An unkillable (uninterruptible-I/O) worker ignores every signal.
+		deps.killProcessGroup = (pid, signal) => {
+			deps.signals.push({ pid, signal, group: true });
+		};
+
+		const result = await cleanupStaleWorker({ pidFile: PID_FILE, deps });
+
+		expect(result.killed).toBe(false);
+		expect(result.reason).toBe('survived-escalation');
+		expect(deps.unlinked).toStrictEqual([]);
+		expect(deps.warnings.join('\n')).toMatch(/survived full kill escalation/);
+	});
+
+	it('malformed PowerShell output (fewer than 2 lines) is unverifiable: no kill', async () => {
+		const deps = makeDeps({
+			platform: 'win32',
+			processes: new Map([[620, proc(620, 'C:\\app\\python.exe', '2026-09-01T00:00:00.000Z')]]),
+			// Probe returns only the creation line (Path empty/filtered out).
+			execResults: { 'Get-Process -Id 620': '2026-09-01T00:00:00.000Z' },
+			files: new Map([
+				[PID_FILE, serializePidRecord({ pid: 620, start_time: '2026-09-01T00:00:00.000Z', exe: 'C:\\app\\python.exe' })],
+			]),
+		});
+
+		const result = await cleanupStaleWorker({ pidFile: PID_FILE, deps });
+
+		expect(result.killed).toBe(false);
+		expect(deps.execCalls.filter((c) => c.includes('taskkill'))).toStrictEqual([]);
+		expect(deps.unlinked).toStrictEqual([PID_FILE]);
+	});
+
+	it('malformed /proc stat (missing close paren, or too few fields) is unverifiable: no kill', async () => {
+		for (const statBody of ['840 (truncated', `840 (python3) ${Array.from({ length: 10 }, (_, i) => `${i}`).join(' ')}`]) {
+			const deps = makeDeps({
+				platform: 'linux',
+				processes: new Map([[840, proc(840, '/app/runtime/python3', '999999')]]),
+				files: new Map([
+					[PID_FILE, serializePidRecord({ pid: 840, start_time: '999999', exe: '/app/runtime/python3' })],
+					['/proc/840/stat', statBody],
+					['/proc/840/cmdline', '/app/runtime/python3\0'],
+				]),
+			});
+
+			const result = await cleanupStaleWorker({ pidFile: PID_FILE, deps });
+
+			expect(result.killed).toBe(false);
+			expect(deps.signals.filter((s) => !s.group && s.signal !== 0)).toStrictEqual([]);
+			expect(deps.unlinked).toStrictEqual([PID_FILE]);
+		}
+	});
+});
+
+describe('schema and metric edges (review follow-ups)', () => {
+	it('parsePidRecord rejects JSON arrays (typeof object quirk)', () => {
+		expect(parsePidRecord('[1,2]')).toBeNull();
+		expect(parsePidRecord('[]')).toBeNull();
+	});
+
+	it('cpu percentage covers single-core partial utilization', () => {
+		expect(computeCpuPercentage(15_000_000, 30000, 1)).toBeCloseTo(50);
+	});
+});
+
+describe('group-kill fidelity (review follow-ups)', () => {
+	it('the group SIGKILL stage reaps group members, not just the leader', async () => {
+		const leader = proc(900, '/app/runtime/python3', '1');
+		leader.pgid = 900;
+		const jitChild = groupMember(901, 900);
+		const deps = makeDeps({
+			platform: 'linux',
+			processes: new Map([
+				[900, leader],
+				[901, jitChild],
+			]),
+		});
+		const signals: string[] = [];
+
+		await escalateKillTree({
+			pid: 900,
+			allowGroupKill: true,
+			signalChild: (signal) => signals.push(signal),
+			deps,
+		});
+
+		// Leader survived TERM and direct KILL in the fake; the group stage
+		// must reap BOTH the leader and the JIT group member.
+		expect(leader.alive).toBe(false);
+		expect(jitChild.alive).toBe(false);
+		expect(deps.warnings.join('\n')).not.toMatch(/survived full kill escalation/);
+	});
+});
+
+describe('waitForExit double-event (review follow-ups)', () => {
+	it('resolves exactly once when close and error both fire', async () => {
+		const handlers: Record<string, Array<() => void>> = { close: [], error: [] };
+		const fakeChild = {
+			pid: 4330,
+			kill: () => true,
+			once(event: string, listener: () => void) {
+				handlers[event]?.push(listener);
+				return undefined;
+			},
+		} as never;
+
+		const pending = waitForExit(fakeChild, 5000);
+		handlers.close.forEach((h) => h());
+		handlers.error.forEach((h) => h()); // second event must be a no-op
+		await expect(pending).resolves.toBe(true);
+	});
+});
+
+describe('log engine recovery (review follow-ups)', () => {
+	it('drains again after an append failure once writes recover', async () => {
+		const writes: string[] = [];
+		let failNext = true;
+		const engine = createLogEngine({
+			append: async (line) => {
+				if (failNext) throw new Error('transient');
+				writes.push(line);
+			},
+			scheduleTick: (fn) => fn(),
+			syncError: () => {},
+			batchSize: 2,
+		});
+
+		engine.enqueue('lost\n');
+		await new Promise((r) => setTimeout(r, 5));
+		failNext = false;
+		engine.enqueue('recovered\n');
+		await new Promise((r) => setTimeout(r, 5));
+
+		expect(writes).toStrictEqual(['recovered\n']);
+		expect(engine.pendingCount()).toBe(0);
 	});
 });

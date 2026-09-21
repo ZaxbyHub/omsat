@@ -8,6 +8,7 @@ import {
 	createStartupLineBuffer,
 	cleanupStaleWorker,
 	escalateKillTree,
+	parsePidRecord,
 	serializePidRecord,
 	waitForExit,
 	type LifecycleDeps,
@@ -54,7 +55,13 @@ const lifecycleDeps: LifecycleDeps = {
 	platform: process.platform,
 	exec(command) {
 		try {
-			return execSync(command, { windowsHide: true, stdio: "pipe" })
+			// Bounded: a hung PowerShell (cold .NET start, AV scan) must never
+			// freeze the Electron main thread — identity work is best-effort.
+			return execSync(command, {
+				windowsHide: true,
+				stdio: "pipe",
+				timeout: 10000,
+			})
 				.toString()
 				.trim();
 		} catch {
@@ -99,6 +106,7 @@ const lifecycleDeps: LifecycleDeps = {
 
 /** Writes the identity-bearing pid record atomically (tmp + rename). */
 function writePidRecord(pid: number, exe: string): void {
+	const tmp = `${PID_FILE}.tmp`;
 	try {
 		const { startTime } = captureProcessIdentity(pid, lifecycleDeps);
 		if (startTime === null) {
@@ -107,10 +115,16 @@ function writePidRecord(pid: number, exe: string): void {
 			);
 			return;
 		}
-		const tmp = `${PID_FILE}.tmp`;
 		writeFileSync(tmp, serializePidRecord({ pid, start_time: startTime, exe }), "utf8");
 		renameSync(tmp, PID_FILE);
 	} catch (err) {
+		// Clean up the staged tmp so a failed rename cannot leave debris
+		// beside the real record (next spawn would overwrite it anyway).
+		try {
+			unlinkSync(tmp);
+		} catch {
+			/* nothing to clean */
+		}
 		// CRITICAL: Never swallow exceptions — log the failure
 		const errorMsg = err instanceof Error ? err.message : String(err);
 		console.error(`[PID file write failed]: ${errorMsg}. PID: ${pid}`);
@@ -1010,7 +1024,9 @@ async function findSystemPython(isWindows: boolean): Promise<string | null> {
 			if (!resolved) {
 				resolved = true;
 				child.kill();
-				resolve(null);
+				// Await the OS reaping the probe child (same class as
+				// A-startup-021) before handing the answer back.
+				void waitForExit(child, 2000).then(() => resolve(null));
 			}
 		}, FIND_TIMEOUT_MS);
 
@@ -1345,7 +1361,7 @@ async function spawnPythonWorker(): Promise<void> {
 
 		if (shouldRestartWorker && restartAttempts < MAX_RESTART_ATTEMPTS) {
 			// Jittered exponential backoff (issue #10 E-RETRY-001): ±25% around
-			// min(BASE_DELAY * 2^attempt, 16s) so repeated crashes do not
+			// min(1s * 2^attempt, 16s) so repeated crashes do not
 			// phase-lock; reset happens on the ready envelope.
 			const delay = computeRestartDelayMs(restartAttempts);
 			restartAttempts++;
@@ -1458,9 +1474,17 @@ async function killWorkerTree(): Promise<void> {
 		console.log(`[Main] Python worker tree terminated (PID: ${pid})`);
 	}
 
+	// Clean up the PID record ONLY if it still refers to the worker we just
+	// killed: a concurrent restart can spawn a new worker while this async
+	// escalation runs, and that spawn's fresh record must survive.
 	try {
-		unlinkSync(PID_FILE);
-	} catch {}
+		const record = parsePidRecord(readFileSync(PID_FILE, "utf8"));
+		if (record === null || record.pid === pid) {
+			unlinkSync(PID_FILE);
+		}
+	} catch {
+		/* file already gone or unreadable — nothing to clean up */
+	}
 }
 
 // IPC Handlers

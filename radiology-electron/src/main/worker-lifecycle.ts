@@ -108,6 +108,11 @@ export function captureProcessIdentity(
 	pid: number,
 	deps: LifecycleDeps,
 ): ProcessIdentity {
+	// Defensive: every current caller passes a validated positive pid, but a
+	// malformed one here would build nonsense /proc paths or shell commands.
+	if (!Number.isInteger(pid) || pid <= 0) {
+		return { exe: null, startTime: null };
+	}
 	if (deps.platform === "win32") {
 		// wmic is deprecated/removed (Win11 24H2+) — PowerShell only.
 		// Get-Process exposes StartTime (CreationDate is the CIM/WMI property
@@ -214,11 +219,17 @@ async function waitUntilGone(
 	opts: Required<EscalationOpts>,
 ): Promise<boolean> {
 	const deadline = opts.graceMs;
+	// pollMs is externally supplied: a 0 (or negative) value would never
+	// advance `waited`, spinning forever — clamp it to a real interval.
+	const pollMs = Math.max(1, opts.pollMs);
 	let waited = 0;
 	while (waited < deadline) {
 		if (!deps.isProcessAlive(pid)) return true;
-		await deps.sleep(opts.pollMs);
-		waited += opts.pollMs;
+		// Don't sleep past the deadline — the final liveness check below is
+		// the authoritative answer, and overshooting only adds quit latency.
+		if (waited + pollMs > deadline) break;
+		await deps.sleep(pollMs);
+		waited += pollMs;
 	}
 	return !deps.isProcessAlive(pid);
 }
@@ -277,24 +288,51 @@ export async function cleanupStaleWorker(opts: {
 		// The verified record was written by a previous run of THIS app, which
 		// (post-fix) spawned its worker detached — the negative-PID forms are
 		// guarded by that spawn mode (AC2). Pre-upgrade records never get here.
+		let groupTermDelivered = true;
 		try {
 			deps.killProcessGroup(record.pid, "SIGTERM");
 		} catch {
 			/* group may not exist (pre-upgrade session) — direct signal already sent */
+			groupTermDelivered = false;
 		}
 		if (await waitUntilGone(record.pid, deps, esc)) {
-			return { killed: true, reason: "group-sigterm" };
+			return {
+				killed: true,
+				reason: groupTermDelivered ? "group-sigterm" : "sigterm",
+			};
 		}
+		let groupKillDelivered = true;
 		try {
 			deps.killProcessGroup(record.pid, "SIGKILL");
 		} catch {
 			/* already gone */
+			groupKillDelivered = false;
 		}
-		await waitUntilGone(record.pid, deps, esc);
-		return { killed: true, reason: "group-sigkill" };
+		const gone = await waitUntilGone(record.pid, deps, esc);
+		if (!gone) {
+			// Survived even the group SIGKILL (stuck in uninterruptible I/O).
+			// Keep the record so the next session can retry cleanup.
+			deps.warn(
+				`[Main] Previous-session worker ${record.pid} survived full kill escalation — keeping pid record for retry`,
+			);
+			return { killed: false, reason: "survived-escalation" };
+		}
+		return {
+			killed: true,
+			reason: groupKillDelivered ? "group-sigkill" : "sigkill",
+		};
 	}
 	// Windows: taskkill /F /T is tree-correct for a verified pid.
-	deps.exec(`taskkill /F /T /PID ${record.pid}`);
+	const taskkillOutput = deps.exec(`taskkill /F /T /PID ${record.pid}`);
+	if (taskkillOutput === null) {
+		// taskkill failed (process gone between verify and kill, or blocked).
+		// Keep the record: if the worker is still alive the next session can
+		// retry; if it is dead the liveness check will discard it then.
+		deps.warn(
+			`[Main] taskkill /F /T failed for verified pid ${record.pid} — keeping pid record for retry`,
+		);
+		return { killed: false, reason: "taskkill-failed" };
+	}
 	return { killed: true, reason: "taskkill" };
 }
 
@@ -319,7 +357,11 @@ export async function escalateKillTree(opts: {
 	const { pid, allowGroupKill, signalChild, deps } = opts;
 	const esc = { ...ESCALATION_DEFAULTS, ...(opts.escalation ?? {}) };
 
-	signalChild("SIGTERM");
+	try {
+		signalChild("SIGTERM");
+	} catch {
+		/* fall through to liveness wait — the SIGKILL stages remain armed */
+	}
 	if (await waitUntilGone(pid, deps, esc)) {
 		deps.info(`[Main] Worker terminated on SIGTERM (pid ${pid})`);
 		return;
@@ -334,13 +376,21 @@ export async function escalateKillTree(opts: {
 		return;
 	}
 	if (allowGroupKill) {
+		let groupKillDelivered = true;
 		try {
 			deps.killProcessGroup(pid, "SIGKILL");
 		} catch {
 			/* group already gone */
+			groupKillDelivered = false;
 		}
-		await waitUntilGone(pid, deps, esc);
-		deps.info(`[Main] Worker group killed (pid ${pid})`);
+		const gone = await waitUntilGone(pid, deps, esc);
+		if (gone) {
+			deps.info(`[Main] Worker group killed (pid ${pid})`);
+		} else {
+			deps.warn(
+				`[Main] Worker survived full kill escalation (pid ${pid}${groupKillDelivered ? "" : ", group signal failed"})`,
+			);
+		}
 	}
 }
 

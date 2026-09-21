@@ -60,6 +60,7 @@ The reliability features ensure stable operation in clinical environments by:
    - **macOS:** `ps -o command=` first token and `ps -o lstart=`
 3. Kills ONLY on a full match (direct SIGTERM first, then the POSIX group escalation / Windows `taskkill /F /T`)
 4. On ANY mismatch, unparseable/legacy record, or unreadable process metadata: deletes the file, logs a warning, and kills NOTHING
+5. If the worker dies between verification and the kill signal, or survives the full escalation / taskkill fails: kills nothing further, KEEPS the record (the next launch's liveness check will discard it if the process is gone, or retry if it lives), and logs the outcome
 
 **Purpose:**
 - Ensures orphaned worker processes from a previous session are cleaned up
