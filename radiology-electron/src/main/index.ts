@@ -9,6 +9,14 @@ import {
 } from "electron";
 import { z } from "zod";
 import { isValidTranscriptionResponse } from "../shared/types";
+import {
+	BackendInfoResponseSchema,
+	BackendStatusResponseSchema,
+	ProtocolReader,
+	TranscriptionResponseSchema,
+	encodeAudioHeader,
+	encodeRequest,
+} from "./protocol-reader";
 
 // CRITICAL: Ensure audio input is enabled in Chromium
 // These flags override any defaults that might disable audio
@@ -75,7 +83,7 @@ function validateIpcNamespace(channel: string): boolean {
 // Hash is computed over LF-normalized content so it is platform-independent
 // (Windows git autocrlf produces CRLF on checkout; we normalize before hashing)
 const _PYTHON_WORKER_HASH = "SHA256_HASH_PLACEHOLDER";
-const EXPECTED_PYTHON_WORKER_HASH = "d4af84071e49ce484bedb530c330af04505dcea09bff741587b8955715ffd848";
+const EXPECTED_PYTHON_WORKER_HASH = "1e7760b981f69d4db4e84eddea162ef101f7b96213cef6e5eef32002d0834a87";
 
 // Helper function to verify Python worker script integrity
 async function verifyWorkerScriptIntegrity(
@@ -265,34 +273,21 @@ function loadVocabularyCache(): void {
 // CRITICAL: Zod schemas for type-safe JSON deserialization (S2-02)
 // These schemas define the expected structure of IPC messages and responses
 
-// Response validation schemas
-const _TranscriptionResponseSchema = z
-	.object({
-		text: z.string().optional(),
-		confidence: z.number().nullable().optional(),
-		latency_ms: z.number().optional(),
-		backend: z.string().optional(),
-		error: z.string().optional(),
-		code: z.string().optional(),
-	})
-	.strict();
+// Response validation schemas (S2-02) moved live into protocol-reader.ts
+// (issue #12: the formerly underscore-prefixed, never-referenced schemas are
+// now the validation gate for inbound worker envelopes).
 
-const _BackendInfoResponseSchema = z
-	.object({
-		runtime: z.string(),
-		device: z.string(),
-		model: z.string(),
-		ready: z.boolean(),
-	})
-	.strict();
-
-const _BackendStatusResponseSchema = z
-	.object({
-		status: z.enum(["ready", "loading", "stopped"]),
-		ready: z.boolean(),
-		running: z.boolean(),
-	})
-	.strict();
+/**
+ * Boundary gate for transcription results (issue #12): every payload that
+ * settles a transcribe request must be a valid TranscriptionResponse — both
+ * the shared type-guard and the live Zod schema must accept it. The protocol
+ * reader already drops schema-invalid results at dispatch; this re-check
+ * pins the transcription contract at the IPC boundary.
+ */
+function validateTranscriptionEnvelope(payload: Record<string, unknown>): boolean {
+	if (!isValidTranscriptionResponse(payload)) return false;
+	return TranscriptionResponseSchema.safeParse(payload).success;
+}
 
 const VocabularyResponseSchema = z
 	.object({
@@ -374,8 +369,22 @@ let shouldRestartWorker = true;
 let restartAttempts = 0;
 const MAX_RESTART_ATTEMPTS = 5;
 const BASE_DELAY = 1000;
-const MAX_IN_FLIGHT = 1;
+const MAX_IN_FLIGHT = 2;
 let inFlightCount = 0;
+
+// Per-request timeout for worker requests (issue #10 E-IPC-003: stored and
+// cleared on settle by the protocol reader; see protocol-reader.ts).
+const TRANSCRIBE_TIMEOUT_MS = 10000;
+const PING_TIMEOUT_MS = 15000;
+const GENERIC_REQUEST_TIMEOUT_MS = 10000;
+
+// Worker protocol v2 (issue #12): the single reader owning the worker's
+// stdout, and the startup gate every request awaits instead of a fixed sleep.
+// workerReadyPromise is recreated on every spawn (see spawnPythonWorker).
+let workerProtocolReader: ProtocolReader | null = null;
+let workerReadyPromise: Promise<void> = Promise.resolve();
+let resolveWorkerReady: () => void = () => {};
+let rejectWorkerReady: (reason?: unknown) => void = () => {};
 
 // Last backend status payload - cached so the renderer can poll it on mount
 // and avoid missing events fired before the IPC listener is registered.
@@ -1094,9 +1103,77 @@ async function spawnPythonWorker(): Promise<void> {
 	}
 
 	// Track early stdout lines for diagnostics (capped to avoid flooding)
-	let stdoutBuffer = "";
 	let stdoutLineCount = 0;
 	const MAX_STARTUP_STDOUT_LINES = 50;
+
+	// Worker protocol v2 (issue #12): recreate the ready gate for this spawn
+	// and route ALL worker stdout through the single protocol reader.
+	workerReadyPromise = new Promise<void>((res, rej) => {
+		resolveWorkerReady = res;
+		rejectWorkerReady = rej;
+	});
+	const reader = new ProtocolReader({
+		onRawLine: (line) => {
+			// Log first N lines during startup for diagnostics
+			if (stdoutLineCount < MAX_STARTUP_STDOUT_LINES) {
+				console.log(`[Python Out] ${line}`);
+				stdoutLineCount++;
+				if (stdoutLineCount === MAX_STARTUP_STDOUT_LINES) {
+					console.log("[Python Out] ... (stdout logging throttled after 50 lines)");
+				}
+			}
+		},
+		onEvent: (payload) => {
+			if (payload.kind === "ready") {
+				console.log("[Main] Worker ready signal received on stdout (envelope)");
+				backendReady = true;
+				restartAttempts = 0;
+				// Clear the startup timeout
+				if (workerStartupTimeout) {
+					clearTimeout(workerStartupTimeout);
+					workerStartupTimeout = null;
+				}
+				resolveWorkerReady();
+				sendBackendStatus({
+					status: "ready",
+					message: "Ready",
+				});
+			} else if (payload.kind === "progress") {
+				mainWindow?.webContents.send("backend-progress", {
+					percent: typeof payload.percent === "number" ? payload.percent : null,
+					message: typeof payload.message === "string" ? payload.message : "",
+				});
+			} else if (payload.kind === "backend-status") {
+				const status = typeof payload.status === "string" ? payload.status : "loading";
+				const message = typeof payload.message === "string" ? payload.message : "";
+				if (status === "error") {
+					// Model failed to load — surface the error immediately instead of
+					// waiting up to 35 minutes for the first-run startup timeout.
+					console.error("[Main] Worker startup error:", payload.error ?? message);
+					if (workerStartupTimeout) {
+						clearTimeout(workerStartupTimeout);
+						workerStartupTimeout = null;
+					}
+					rejectWorkerReady(new Error(message));
+					sendBackendStatus({ status: "error", message: `AI engine failed to start: ${payload.error ?? message}` });
+				} else {
+					sendBackendStatus({ status, message });
+				}
+			} else {
+				console.warn(`[Main] Dropped worker event with unknown kind:`, payload);
+			}
+		},
+		onDropped: (reason, detail) => {
+			console.warn(`[Main] Dropped worker envelope (${reason}): ${detail}`);
+		},
+	});
+	workerProtocolReader = reader;
+
+	// The ONE persistent worker-stdout reader (issue #12 AC1): every line is
+	// dispatched by id through the reader; no per-request listeners exist.
+	pythonWorker.stdout?.on("data", (data) => {
+		reader.feed(data);
+	});
 
 	// Start worker startup timeout
 	const isFirstRunStartup = isFirstRun();
@@ -1133,118 +1210,11 @@ async function spawnPythonWorker(): Promise<void> {
 		}
 	}, WORKER_STARTUP_TIMEOUT_MS);
 
-	pythonWorker.stdout?.on("data", (data) => {
-		const chunk = data.toString();
-
-		// Accumulate for line-based processing
-		stdoutBuffer += chunk;
-
-		// Process complete lines
-		let lineEnd;
-		while ((lineEnd = stdoutBuffer.indexOf("\n")) !== -1) {
-			const line = stdoutBuffer.substring(0, lineEnd).trim();
-			stdoutBuffer = stdoutBuffer.substring(lineEnd + 1);
-
-			if (line.length === 0) continue;
-
-			// Log first N lines during startup for diagnostics
-			if (stdoutLineCount < MAX_STARTUP_STDOUT_LINES) {
-				console.log(`[Python Out] ${line}`);
-				stdoutLineCount++;
-				if (stdoutLineCount === MAX_STARTUP_STDOUT_LINES) {
-					console.log("[Python Out] ... (stdout logging throttled after 50 lines)");
-				}
-			}
-
-			// Try to parse JSON for ready/error signals (only before backend is ready)
-			if (!backendReady) {
-				try {
-					const json = JSON.parse(line);
-					// Check for ready signal: {"status": "ready"}, {"ready": true}, or {"type": "READY"}
-					if (json.status === "ready" || json.ready === true || json.type === "READY") {
-						console.log("[Main] Worker ready signal received on stdout (JSON)");
-						backendReady = true;
-						restartAttempts = 0;
-						// Clear the startup timeout
-						if (workerStartupTimeout) {
-							clearTimeout(workerStartupTimeout);
-							workerStartupTimeout = null;
-						}
-						sendBackendStatus( {
-							status: "ready",
-							message: "Ready",
-						});
-					} else if (json.type === "STARTUP_ERROR") {
-						// Model failed to load — surface the error immediately instead of
-						// waiting up to 35 minutes for the first-run startup timeout.
-						console.error("[Main] Worker startup error:", json.error);
-						if (workerStartupTimeout) {
-							clearTimeout(workerStartupTimeout);
-							workerStartupTimeout = null;
-						}
-						sendBackendStatus( {
-							status: "error",
-							message: `AI engine failed to start: ${json.error}`,
-						});
-					}
-				} catch {
-					// Not valid JSON, ignore for ready signal detection
-				}
-			}
-		}
-	});
-
+	// Python logging stays on stderr (issue #12: it is no longer parsed for
+	// control flow — readiness/progress/status arrive as structured stdout
+	// envelopes routed through the protocol reader above).
 	pythonWorker.stderr?.on("data", (data) => {
-		const logStr = data.toString();
-		console.error(`[Python Err] ${logStr}`);
-
-		// Parse PROGRESS messages for detailed progress updates
-		if (logStr.includes("PROGRESS:")) {
-			const match = logStr.match(/PROGRESS:\s*(\d+)\|(.+)/);
-			if (match) {
-				const [, percent, progressMessage] = match;
-				mainWindow?.webContents.send("backend-progress", {
-					percent: parseInt(percent, 10),
-					message: progressMessage,
-				});
-			}
-		}
-
-		// Parse Python worker logs and emit backend-status events
-		if (logStr.includes("Loading sherpa-onnx MedASR model") || logStr.includes("Loading Whisper model")) {
-			sendBackendStatus( {
-				status: "loading",
-				message: "Loading AI Model...",
-			});
-		} else if (logStr.includes("Loading OpenVINO model")) {
-			sendBackendStatus( {
-				status: "loading",
-				message: "Optimizing Model...",
-			});
-		} else if (logStr.includes("sherpa-onnx recognizer ready")) {
-			sendBackendStatus( {
-				status: "warming",
-				message: "Model Ready — Finalizing...",
-			});
-		} else if (logStr.includes("Warming up...")) {
-			sendBackendStatus( {
-				status: "warming",
-				message: "Warming Up Engine...",
-			});
-		} else if (logStr.includes("Worker ready")) {
-			console.log("[Main] Worker ready signal received on stderr");
-			backendReady = true;
-			restartAttempts = 0;
-			// Clear the startup timeout
-			if (workerStartupTimeout) {
-				clearTimeout(workerStartupTimeout);
-				workerStartupTimeout = null;
-			}
-			sendBackendStatus( {
-				status: "ready",
-				message: "Ready",
-			});
-		}
+		console.error(`[Python Err] ${data.toString()}`);
 	});
 
 	pythonWorker.on("error", (err) => {
@@ -1258,6 +1228,13 @@ async function spawnPythonWorker(): Promise<void> {
 		console.log(`[Main] Python worker exited with code ${code}`);
 		pythonWorker = null;
 		backendReady = false;
+
+		// Settle every in-flight request immediately (issue #12): without this,
+		// a worker crash would leave the backpressure gate stuck until each
+		// request's timeout fired. Each pending settles exactly once.
+		workerProtocolReader?.failAll("Worker exited before response");
+		rejectWorkerReady(new Error("Worker exited before ready"));
+		workerProtocolReader = null;
 
 		// Clear startup timeout if worker closes before being ready
 		if (workerStartupTimeout) {
@@ -1299,9 +1276,17 @@ function startWorkerHealthCheck(): void {
 	if (workerHealthCheckInterval) return;
 
 	workerHealthCheckInterval = setInterval(() => {
-		if (pythonWorker?.stdin) {
+		if (pythonWorker?.stdin && workerProtocolReader) {
 			try {
-				pythonWorker.stdin.write(`${JSON.stringify({ action: "ping" })}\n`);
+				// Correlated ping (issue #12): the pong resolves its own request;
+				// a dropped/timed-out ping only logs, it never affects transcribes.
+				const ping = workerProtocolReader.createRequest({
+					timeoutMs: PING_TIMEOUT_MS,
+					onTimeout: () => {
+						console.warn("[Main] Worker health check timed out (no pong)");
+					},
+				});
+				pythonWorker.stdin.write(encodeRequest(ping.id, "ping"));
 			} catch (e) {
 				console.error("[Main] Failed to ping worker:", e);
 			}
@@ -1540,17 +1525,12 @@ const handleStartRecordingWithErrorBoundary = withErrorBoundary(async () => {
  * - Enforces maximum buffer size limit (100MB) to prevent DoS attacks
  * - Verifies WAV format by checking 'RIFF' magic bytes
  *
- * Temp file creation:
- * - Creates temp_audio directory in userData if not exists
- * - Uses random UUID for filename to prevent path prediction attacks
- * - Saves buffer as WAV file for Python worker consumption
- *
- * Worker communication:
- * - Spawns worker if not running, waits 1s for initialization
- * - Sends audio file path via stdin JSON command
- * - Listens on stdout for JSON response
- * - Includes 10s timeout for unresponsive worker
- * - Cleans up temp file in finally block even on error
+ * Worker communication (protocol v2, issue #12):
+ * - Waits for the worker's structured ready event (no fixed startup sleep)
+ * - Sends a correlated envelope plus a length-prefixed binary audio frame
+ *   over stdin; no temp WAV file is written by the main process
+ * - The single protocol reader resolves the pending request by id; the
+ *   per-request timeout is stored and cleared on settle
  *
  * @param {IpcMainInvokeEvent} event - IPC invoke event (not directly used)
  * @param {Uint8Array} audioBuffer - Audio data as Uint8Array (WAV format)
@@ -1598,204 +1578,98 @@ async function handleTranscribe(
 		`[Main] transcribeAudio: Audio data received (${audioBuffer.length} bytes)`,
 	);
 
-	if (!pythonWorker) {
-		await spawnPythonWorker();
-		// Give it a moment to start
-		await new Promise((resolve) => setTimeout(resolve, 1000));
+	try {
+		if (!pythonWorker) {
+			await spawnPythonWorker();
+		}
+		if (!pythonWorker || !pythonWorker.stdin || !workerProtocolReader) {
+			inFlightCount--;
+			return { error: "Python worker not running" };
+		}
+		// Gate on the worker's structured ready event (issue #12 / #9 E-IPC-001):
+		// replaces the fixed 1s post-spawn sleep. Rejects on STARTUP_ERROR or
+		// worker exit, so requests fail fast instead of hanging.
+		try {
+			await workerReadyPromise;
+		} catch (readyErr) {
+			inFlightCount--;
+			console.error("[Main] Worker not ready:", readyErr);
+			return { error: "Python worker not ready" };
+		}
+	} catch (spawnErr) {
+		inFlightCount--;
+		console.error("[Main] Failed to spawn Python worker:", spawnErr);
+		return { error: "Python worker not running" };
 	}
 
-	if (!pythonWorker || !pythonWorker.stdin) {
+	// Protocol v2 (issue #12): the WAV bytes travel to the worker over a
+	// length-prefixed binary stdin frame. No temp WAV is written by the main
+	// process; userData/temp_audio is owned (created/swept) by the worker.
+	const buffer = Buffer.from(audioBuffer);
+	const worker = pythonWorker;
+	const reader = workerProtocolReader;
+	if (!worker || !worker.stdin || !reader) {
 		inFlightCount--;
 		return { error: "Python worker not running" };
 	}
 
-	// Write audio buffer to temp WAV file
-	const tempDir = join(app.getPath("userData"), "temp_audio");
-	await fs.mkdir(tempDir, { recursive: true });
-
-	// Generate safe temp filename using UUID to prevent path traversal
-	const tempFileName = `omsat_${randomUUID()}.wav`;
-	const tempFile = join(tempDir, tempFileName);
-
-	// Validate that the temp file path is within the expected temp directory to prevent path traversal
-	const resolvedTempDir = resolve(tempDir);
-	const resolvedTempFile = resolve(tempFile);
-
-	// Check that the resolved temp file path is within the resolved temp directory
-	// Using path.relative to be more robust across platforms
-	const relativePath = relative(resolvedTempDir, resolvedTempFile);
-	if (
-		relativePath.startsWith("..") ||
-		require("node:path").isAbsolute(relativePath)
-	) {
-		inFlightCount--;
-		return { error: "Failed to process audio file" };
-	}
-
-	// Validate filename format (defensive check - filenames are internally generated, so this is a sanity check only)
-	const filenameRegex = /^omsat_[a-f0-9-]{36}\.wav$/i;
-	if (!filenameRegex.test(tempFileName)) {
-		inFlightCount--;
-		return { error: "Failed to process audio file" };
-	}
-
-	const buffer = Buffer.from(audioBuffer);
-	let progressInterval: NodeJS.Timeout | null = null;
+	const pending = reader.createRequest({
+		timeoutMs: TRANSCRIBE_TIMEOUT_MS,
+		validate: validateTranscriptionEnvelope,
+	});
+	const requestTimer = pending.timer;
 
 	try {
-		// First check that we're not dealing with a symbolic link at the target path
-		// This prevents TOCTOU attacks where a malicious symlink could be created
-		try {
-			const stat = await fs.lstat(resolvedTempFile);
-			if (stat.isSymbolicLink()) {
-				inFlightCount--;
-				return { error: "Failed to process audio file" };
-			}
-		} catch (statErr) {
-			// If the file doesn't exist yet, that's fine (we're about to create it)
-			// But any other error should be caught and reported
-			if (
-				statErr &&
-				typeof statErr === "object" &&
-				"code" in statErr &&
-				statErr.code !== "ENOENT"
-			) {
-				throw statErr;
-			}
-		}
-
-		// Write the file (this will fail if the file already exists and is a symlink)
-		await fs.writeFile(resolvedTempFile, buffer);
-
-		// Start progress reporting after 10 seconds
-		const TEN_SECONDS = 10000;
-		progressInterval = setTimeout(() => {
-			let elapsed = 0;
-			const PROGRESS_INTERVAL_MS = 2000;
-			const emitProgress = () => {
-				elapsed += PROGRESS_INTERVAL_MS;
-				const elapsedSeconds = Math.round(elapsed / 1000);
-				mainWindow?.webContents.send("backend-progress", {
-					percent: null,
-					message: `Transcribing... (${elapsedSeconds}s)`,
-				});
-			};
-			emitProgress();
-			progressInterval = setInterval(emitProgress, PROGRESS_INTERVAL_MS);
-		}, TEN_SECONDS);
-	} catch (_writeErr) {
+		worker.stdin.write(encodeRequest(pending.id, "transcribe-chunk", { format: "wav" }));
+		worker.stdin.write(encodeAudioHeader(pending.id, buffer.length));
+		worker.stdin.write(buffer);
+	} catch (writeErr) {
+		clearTimeout(requestTimer);
 		inFlightCount--;
-		try {
-			await fs.unlink(resolvedTempFile).catch(() => {});
-		} catch (e) {
-			console.error("[Main] Failed to delete temp audio file:", e);
-		}
-		return { error: `Failed to process audio file` };
+		console.error("[Main] Failed to send audio frame to worker:", writeErr);
+		return { error: "Failed to process audio file" };
 	}
-
-	// Send JSON request with audio file path (use original non-resolved path for compatibility)
-	const request = `${JSON.stringify({ audio_path: tempFile })}\n`;
-	pythonWorker.stdin.write(request);
 
 	// Timing for sending to worker
 	const sendTime = Date.now();
 	const sendDuration = sendTime - startTime;
 	if (sendDuration > 5) {
 		console.log(
-			`[Main] transcribeAudio: Written WAV and sent JSON path to worker in ${sendDuration}ms`,
+			`[Main] transcribeAudio: Audio frame sent to worker in ${sendDuration}ms`,
 		);
 	}
 
-	// Await response (simple one-off reader)
-	let cleanupListener: (() => void) | null = null;
-	return new Promise((resolve) => {
-		const onData = (data: Buffer) => {
-			const str = data.toString();
-			try {
-				// Handle potential multiple lines or partial chunks
-				const lines = str.split("\n").filter((line) => line.trim());
-				for (const line of lines) {
-					try {
-						const result = JSON.parse(line);
-						// Validate response structure
-						if (!isValidTranscriptionResponse(result)) {
-							console.warn(
-								"[Main] Received malformed transcription response:",
-								result,
-							);
-							cleanupProgressInterval();
-							cleanupListener?.();
-							inFlightCount--;
-							resolve({ error: "Invalid response from backend" });
-							return;
-						}
-
-						// Response is valid
-						cleanupProgressInterval();
-						cleanupListener?.();
-
-						// Timing for response
-						const responseTime = Date.now();
-						const totalDuration = responseTime - startTime;
-						if (totalDuration > 5) {
-							console.log(
-								`[Main] transcribeAudio: Response received in ${totalDuration}ms`,
-							);
-						}
-
-						// Decrement in-flight count before resolving
-						inFlightCount--;
-						resolve({ ...result, latency_ms: totalDuration });
-						return;
-					} catch (_e) {
-						// Not JSON, ignore (maybe logs)
-					}
-				}
-			} catch (e) {
-				console.error("Error parsing python response:", e);
-				cleanupProgressInterval();
-				cleanupListener?.();
-				inFlightCount--;
-				resolve({ error: "Failed to parse python response" });
-			}
-		};
-		pythonWorker?.stdout?.on("data", onData);
-		cleanupListener = () => {
-			pythonWorker?.stdout?.off("data", onData);
-		};
-
-		// Helper to clean up progress interval
-		function cleanupProgressInterval() {
-			if (progressInterval) {
-				clearTimeout(progressInterval);
-				progressInterval = null;
-			}
+	try {
+		const payload = await pending.promise;
+		const responseTime = Date.now();
+		const totalDuration = responseTime - startTime;
+		if (totalDuration > 5) {
+			console.log(
+				`[Main] transcribeAudio: Response received in ${totalDuration}ms`,
+			);
 		}
 
-		// Timeout
-		setTimeout(() => {
-			cleanupProgressInterval();
-			cleanupListener?.();
-			inFlightCount--;
-			resolve({ error: "Timeout waiting for transcription" });
-		}, 10000);
-	}).finally(async () => {
-		// Guaranteed cleanup for stdout listener to prevent memory leaks
-		cleanupListener?.();
-		// Cleanup temp WAV file after transcription completes or fails
-		try {
-			await fs.unlink(tempFile).catch(() => {});
-		} catch (e) {
-			console.error("[Main] Failed to delete temp audio file:", e);
+		// Boundary gate (issue #12): the settled payload must be a valid
+		// TranscriptionResponse. The reader already dropped schema-invalid
+		// result payloads, so this only trips on unexpected shapes.
+		if (!validateTranscriptionEnvelope(payload)) {
+			return { error: "Invalid response from backend" };
 		}
-	});
+		return { ...payload, latency_ms: totalDuration } as unknown as TranscriptionResponse;
+	} finally {
+		// Settle bookkeeping (issue #10 E-IPC-003): the reader cleared the
+		// per-request timer on every settle path; clear it here as well so no
+		// path leaves a live timer behind, and decrement exactly once.
+		clearTimeout(requestTimer);
+		inFlightCount--;
+	}
 }
 
 async function handleGetBackendInfo(): Promise<BackendInfoResponse> {
 	// Only report ready when worker has emitted "Worker ready"
 	const activeBackend = process.env.INFERENCE_BACKEND ?? "sherpa";
 	const isSherpa = activeBackend === "sherpa";
-	return {
+	const response = {
 		runtime: "Electron/Node",
 		device: isSherpa ? "CPU (sherpa-onnx)" : "CPU (OpenVINO)",
 		model: isSherpa
@@ -1806,25 +1680,43 @@ async function handleGetBackendInfo(): Promise<BackendInfoResponse> {
 		status: lastBackendStatus.status,
 		message: lastBackendStatus.message,
 	};
+	const parsed = BackendInfoResponseSchema.safeParse(response);
+	if (!parsed.success) {
+		console.warn("[Main] Backend info response drifted from its schema:", parsed.error.message);
+	}
+	return response;
 }
 
 async function handleGetBackendStatus(): Promise<BackendStatusResponse> {
 	// Return current backend state for UI
 	const isRunning = !!pythonWorker;
 	const isReady = backendReady; // Use true startup readiness signal
-
-	return {
+	const response = {
 		status: isReady ? "ready" : isRunning ? "loading" : "stopped",
 		ready: isReady,
 		running: isRunning,
 	};
+	const parsed = BackendStatusResponseSchema.safeParse(response);
+	if (!parsed.success) {
+		console.warn("[Main] Backend status response drifted from its schema:", parsed.error.message);
+	}
+	return response;
 }
 
 function notifyPythonWorkerVocabChanged(): void {
-	if (pythonWorker?.stdin) {
-		const message = `${JSON.stringify({ action: "reload_vocab" })}\n`;
-		pythonWorker.stdin.write(message);
-		console.log("[Main] Notified Python worker to reload vocabulary");
+	if (pythonWorker?.stdin && workerProtocolReader) {
+		// Correlated reload request (issue #12); fire-and-forget — the response
+		// settles the pending entry (dropped silently on timeout).
+		const request = workerProtocolReader.createRequest({
+			timeoutMs: GENERIC_REQUEST_TIMEOUT_MS,
+		});
+		try {
+			pythonWorker.stdin.write(encodeRequest(request.id, "reload_vocab"));
+			console.log("[Main] Notified Python worker to reload vocabulary");
+		} catch (e) {
+			clearTimeout(request.timer);
+			console.error("[Main] Failed to notify Python worker:", e);
+		}
 	}
 }
 

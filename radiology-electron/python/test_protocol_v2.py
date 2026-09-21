@@ -1,0 +1,209 @@
+"""Protocol v2 worker-side coverage (issue #12).
+
+Drives the worker's v2 request/dispatch surface in process (no model, no
+subprocess): envelope correlation, binary audio framing, desync recovery.
+The main-process reader side is covered by src/main/__tests__/protocol-reader.test.ts.
+"""
+
+import io
+import json
+import struct
+import sys
+import unittest
+from unittest.mock import patch
+
+import inference_worker as iw
+
+
+def _envelope(req_id, req_type, payload=None, **extra):
+    env = {"id": req_id, "type": req_type, "payload": payload or {}, "v": 1}
+    env.update(extra)
+    return env
+
+
+def _make_wav_bytes(samples, samplerate=16000):
+    """Build a minimal valid mono 16-bit PCM WAV file in memory."""
+    data = b"".join(struct.pack("<h", max(-32768, min(32767, int(s * 32767)))) for s in samples)
+    header = b"RIFF" + struct.pack("<I", 36 + len(data)) + b"WAVE"
+    header += b"fmt " + struct.pack("<IHHIIHH", 16, 1, 1, samplerate, samplerate * 2, 2, 16)
+    header += b"data" + struct.pack("<I", len(data))
+    return header + data
+
+
+class _FakeStdin:
+    """Stand-in for sys.stdin whose .buffer is a BytesIO over `stream`."""
+
+    def __init__(self, stream: bytes):
+        self.buffer = io.BytesIO(stream)
+
+
+class TestEnvelopeCorrelation(unittest.TestCase):
+    def test_ping_does_not_resolve_transcribe(self):
+        """Correlation (issue #12 AC1/AC5): every response envelope carries the
+        id of ITS OWN request. A ping answered between two transcribe requests
+        can therefore never settle the wrong pending request — the v1 defect
+        where any first line resolved the pending listener is structurally
+        impossible under v2."""
+        ping_resp = iw.handle_v2_request(_envelope("ping-1", "ping"))
+        self.assertEqual(ping_resp["id"], "ping-1")
+        self.assertEqual(ping_resp["type"], "result")
+        self.assertEqual(ping_resp["payload"].get("status"), "pong")
+
+        with patch.object(iw, "transcribe", return_value={"text": "hi", "confidence": 0.9}):
+            with patch.object(
+                iw,
+                "preprocess_audio",
+                return_value=__import__("numpy").zeros(16, dtype="float32"),
+            ):
+                wav = _make_wav_bytes([0.0] * 64)
+                iw.sys.stdin = _FakeStdin(wav)
+                try:
+                    tr_resp = iw.handle_v2_request(_envelope("tr-1", "transcribe-chunk", bytes=len(wav)))
+                finally:
+                    sys.stdin = sys.__stdin__
+
+        self.assertEqual(tr_resp["id"], "tr-1")
+        self.assertNotEqual(tr_resp["id"], ping_resp["id"])
+        self.assertEqual(tr_resp["payload"].get("text"), "hi")
+        # The interleaved pong belongs to ping-1 only — tr-1's payload is a
+        # transcription result, never a pong.
+        self.assertNotEqual(tr_resp["payload"].get("status"), "pong")
+
+    def test_unknown_type_is_correlated_error(self):
+        resp = iw.handle_v2_request(_envelope("weird-1", "warp_drive"))
+        self.assertEqual(resp["id"], "weird-1")
+        self.assertEqual(resp["type"], "error")
+        self.assertEqual(resp["payload"].get("code"), "INVALID_ACTION")
+
+
+class TestBinaryFraming(unittest.TestCase):
+    def test_binary_frame_roundtrip(self):
+        """An N-byte WAV frame is consumed byte-identically off the framed
+        stream and handed to the transcription pipeline (issue #12 AC2).
+        preprocess_audio is patched at the soundfile boundary (not installed
+        on this host — same rung as the A-1 trace's mocked-recognizer e2e);
+        the FRAMING layer's byte-identity contract is what is under test."""
+        samples = [0.0, 0.25, -0.25, 0.5, -0.5] * 32
+        wav = _make_wav_bytes(samples)
+        received = {}
+        decoded_holder = {}
+
+        def fake_preprocess(*args, **kwargs):
+            received["wav_bytes"] = kwargs.get("wav_bytes")
+            import numpy as np
+
+            return np.zeros(len(samples), dtype="float32")
+
+        def fake_transcribe(*args, **kwargs):
+            decoded_holder["audio"] = kwargs.get("audio_data")
+            return {"text": "roundtrip", "confidence": 1.0}
+
+        stream = wav + b'{"id":"next-1","type":"ping","payload":{},"v":1}\n'
+        iw.sys.stdin = _FakeStdin(stream)
+        try:
+            with patch.object(iw, "preprocess_audio", side_effect=fake_preprocess):
+                with patch.object(iw, "transcribe", side_effect=fake_transcribe):
+                    resp = iw.handle_v2_request(
+                        _envelope("frame-1", "transcribe-chunk", bytes=len(wav))
+                    )
+            # The stream must be positioned exactly at the next envelope line.
+            next_line = iw.sys.stdin.buffer.readline()
+        finally:
+            sys.stdin = sys.__stdin__
+
+        self.assertEqual(received["wav_bytes"], wav)  # byte-identical frame
+        self.assertEqual(resp["type"], "result")
+        self.assertEqual(resp["payload"].get("text"), "roundtrip")
+        self.assertEqual(next_line[:1], b"{")  # next envelope starts cleanly
+        self.assertEqual(decoded_holder["audio"].dtype.name, "float32")
+
+    def test_read_exact_returns_exact_bytes(self):
+        wav = _make_wav_bytes([0.1, -0.1, 0.2] * 10)
+        iw.sys.stdin = _FakeStdin(wav + b"TRAILING")
+        try:
+            got = iw._read_exact(len(wav))
+        finally:
+            sys.stdin = sys.__stdin__
+        self.assertEqual(got, wav)
+
+    def test_malformed_frame_resyncs(self):
+        """A corrupt frame (decoder rejects the announced byte count's payload)
+        is consumed in full — exactly the announced bytes — so the next
+        envelope line parses cleanly and the stream never desyncs (issue #12
+        AC2 desync recovery)."""
+        wav = _make_wav_bytes([0.0] * 32)
+        garbage = b"\xff" * len(wav)  # right size, undecodable content
+        next_env = json.dumps(_envelope("after-1", "ping")).encode() + b"\n"
+        stream = garbage + next_env
+        iw.sys.stdin = _FakeStdin(stream)
+        try:
+            with patch.object(
+                iw, "preprocess_audio", side_effect=ValueError("bad wav")
+            ):
+                resp = iw.handle_v2_request(
+                    _envelope("bad-1", "transcribe-chunk", bytes=len(garbage))
+                )
+            rest = iw.sys.stdin.buffer.read()
+        finally:
+            sys.stdin = sys.__stdin__
+
+        self.assertEqual(resp["type"], "result")
+        self.assertEqual(resp["id"], "bad-1")
+        self.assertEqual(resp["payload"].get("code"), "INVALID_AUDIO_FRAME")
+        self.assertEqual(rest, next_env)  # perfectly resynced
+
+    def test_oversized_frame_is_drained_not_read(self):
+        """An announced frame above the size cap is drained (bytes discarded,
+        boundary preserved), never buffered (issue #12 desync recovery)."""
+        payload = b"x" * 128
+        next_env = json.dumps(_envelope("after-2", "ping")).encode() + b"\n"
+        iw.sys.stdin = _FakeStdin(payload + next_env)
+        try:
+            with patch.object(iw, "_MAX_AUDIO_FRAME_BYTES", 64):
+                resp = iw.handle_v2_request(
+                    _envelope("big-1", "transcribe-chunk", bytes=len(payload))
+                )
+            rest = iw.sys.stdin.buffer.read()
+        finally:
+            sys.stdin = sys.__stdin__
+        self.assertEqual(resp["payload"].get("code"), "AUDIO_FRAME_TOO_LARGE")
+        self.assertEqual(rest, next_env)
+
+    def test_short_read_reports_error(self):
+        iw.sys.stdin = _FakeStdin(b"only-nine")
+        try:
+            resp = iw.handle_v2_request(_envelope("short-1", "transcribe-chunk", bytes=100))
+        finally:
+            sys.stdin = sys.__stdin__
+        self.assertEqual(resp["payload"].get("code"), "AUDIO_FRAME_SHORT_READ")
+
+
+class TestWireShapes(unittest.TestCase):
+    def test_event_envelopes_are_v2(self):
+        """ready/progress/status events leave the worker as v2 envelopes on
+        stdout with the worker id (issue #12 AC3)."""
+        captured = []
+        with patch.object(iw, "print", lambda *a, **k: captured.append(a[0])):
+            iw._emit_event("ready", timestamp=1.0)
+            iw._emit_progress(42, "Halfway")
+            iw._emit_backend_status("loading", "Loading AI Model...")
+        kinds = [json.loads(c)["payload"]["kind"] for c in captured]
+        self.assertEqual(kinds, ["ready", "progress", "backend-status"])
+        for c in captured:
+            env = json.loads(c)
+            self.assertEqual(env["id"], iw._WORKER_EVENT_ID)
+            self.assertEqual(env["type"], "event")
+            self.assertEqual(env["v"], 1)
+        self.assertEqual(json.loads(captured[1])["payload"]["percent"], 42)
+
+    def test_progress_keeps_stderr_log_format(self):
+        """_emit_progress keeps the historical stderr PROGRESS line (AC3:
+        Python logging stays on stderr)."""
+        logged = []
+        with patch.object(iw.logger, "info", lambda m: logged.append(m)):
+            iw._emit_progress(75, "Model compiled")
+        self.assertEqual(logged, ["PROGRESS: 75|Model compiled"])
+
+
+if __name__ == "__main__":
+    unittest.main()

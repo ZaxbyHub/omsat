@@ -6,6 +6,8 @@ import sys as _sys
 _sys.stderr.write("DIAG: Python worker process started (pre-import)\n")
 _sys.stderr.flush()
 # ─────────────────────────────────────────────────────────────────────────────
+import atexit
+import io
 import os
 import sys
 import ntpath
@@ -1709,6 +1711,42 @@ def _get_temp_audio_base() -> Path:
     return Path(app_data_dir) / "temp_audio"
 
 
+def _ensure_temp_audio_base() -> Path:
+    """Create (worker-owned, issue #12) the temp_audio containment base.
+
+    Under protocol v2 the main process writes no temp WAV files; this worker
+    owns the directory lifecycle (create at startup, sweep at shutdown)."""
+    base = _get_temp_audio_base()
+    base.mkdir(parents=True, exist_ok=True)
+    return base
+
+
+def _sweep_temp_audio() -> int:
+    """Remove leftover transcription audio files from temp_audio (PHI hygiene).
+
+    Deletes regular files directly inside the base; directories, symlinks and
+    reparse points are skipped. Returns the number of files removed."""
+    removed = 0
+    try:
+        base = _get_temp_audio_base()
+    except ValueError:
+        return 0
+    if not base.is_dir():
+        return 0
+    for entry in base.iterdir():
+        try:
+            if entry.is_symlink() or not entry.is_file():
+                continue
+            entry.unlink()
+            removed += 1
+        except OSError as e:
+            logger.debug(f"temp_audio sweep skipped {entry}: {e}")
+    return removed
+
+
+atexit.register(_sweep_temp_audio)
+
+
 def _resolve_transcription_audio_path(audio_path: str) -> str:
     """Validate and resolve a transcription audio_path (containment rule).
 
@@ -2108,9 +2146,9 @@ def compile_model(model_dir: Path, ov_config: dict, start_time: float) -> None:
     from openvino import Core as _OVCore
     from transformers import PreTrainedTokenizerFast
 
-    logger.info("PROGRESS: 20|AI libraries imported successfully")
-    logger.info("PROGRESS: 30|Loading tokenizer and compiling neural network...")
-    logger.info("PROGRESS: 40|Tokenizer loaded — compiling neural network...")
+    _emit_progress(20, "AI libraries imported successfully")
+    _emit_progress(30, "Loading tokenizer and compiling neural network...")
+    _emit_progress(40, "Tokenizer loaded — compiling neural network...")
     _validate_model_size(model_dir)
     logger.info(f"Loading LASR tokenizer from local directory: {model_dir}...")
     # Task 3.1: Add error handling for tokenizer file loading
@@ -2146,9 +2184,9 @@ def compile_model(model_dir: Path, ov_config: dict, start_time: float) -> None:
     _model = _ov_core.compile_model(
         model=str(model_dir / "openvino_model.xml"), device_name="CPU", config=ov_config
     )
-    logger.info("PROGRESS: 75|Model compiled — running warmup inference...")
+    _emit_progress(75, "Model compiled — running warmup inference...")
     _warmup_inference(_model)
-    logger.info("PROGRESS: 90|Warmup complete — model ready")
+    _emit_progress(90, "Warmup complete — model ready")
     elapsed = time.time() - start_time
     logger.info(f"Model loaded successfully in {elapsed:.2f}s")
     logger.info("=" * 60)
@@ -2156,8 +2194,7 @@ def compile_model(model_dir: Path, ov_config: dict, start_time: float) -> None:
     # immediately after emitting READY.  warmup() will see the flag and skip
     # re-running inference on the next call.
     _write_warmup_flag()
-    ready_msg = {"type": "READY", "timestamp": time.time()}
-    print(json.dumps(ready_msg), flush=True)
+    _emit_event("ready", timestamp=time.time())
 
 
 def _load_sherpa_model() -> None:
@@ -2170,12 +2207,12 @@ def _load_sherpa_model() -> None:
     if _recognizer is not None:
         return
     logger.info("=" * 60)
-    logger.info("PROGRESS: 0|Loading sherpa-onnx MedASR model...")
-    logger.info("PROGRESS: 10|Initializing sherpa-onnx engine...")
+    _emit_progress(0, "Loading sherpa-onnx MedASR model...")
+    _emit_progress(10, "Initializing sherpa-onnx engine...")
     logger.info(f"Loading sherpa-onnx MedASR model from: {SHERPA_MODEL_DIR}")
     start = time.time()
     validate_sherpa_model_files(SHERPA_MODEL_DIR)
-    logger.info("PROGRESS: 30|Model files validated — importing sherpa_onnx...")
+    _emit_progress(30, "Model files validated — importing sherpa_onnx...")
     try:
         import sherpa_onnx  # type: ignore[import]
     except ImportError as e:
@@ -2184,7 +2221,7 @@ def _load_sherpa_model() -> None:
             f"Run: pip install sherpa-onnx>=1.12.21"
         ) from e
     num_threads = int(os.getenv("SHERPA_NUM_THREADS", min(4, os.cpu_count() or 2)))
-    logger.info(f"PROGRESS: 50|Building recognizer (num_threads={num_threads})...")
+    _emit_progress(50, f"Building recognizer (num_threads={num_threads})...")
 
     # MedASR CTC only supports greedy_search (beam search aborts at C++ level)
     _recognizer = sherpa_onnx.OfflineRecognizer.from_medasr_ctc(
@@ -2199,11 +2236,10 @@ def _load_sherpa_model() -> None:
     if HOTWORDS_PATH.exists():
         logger.info(f"Hotwords vocabulary loaded ({HOTWORDS_PATH})")
     elapsed = time.time() - start
-    logger.info(f"PROGRESS: 90|sherpa-onnx recognizer ready in {elapsed:.2f}s")
+    _emit_progress(90, f"sherpa-onnx recognizer ready in {elapsed:.2f}s")
     logger.info(f"System — backend: sherpa-onnx | num_threads: {num_threads}")
     _write_warmup_flag()
-    ready_msg = {"type": "READY", "timestamp": time.time()}
-    print(json.dumps(ready_msg), flush=True)
+    _emit_event("ready", timestamp=time.time())
 
 
 def _log_system_info() -> None:
@@ -2384,8 +2420,8 @@ def load_model() -> None:
     if _is_hf_home_valid():
         manage_model_cache(hf_home)
     logger.info("=" * 60)
-    logger.info("PROGRESS: 0|Loading model...")
-    logger.info("PROGRESS: 10|Initializing AI engine...")
+    _emit_progress(0, "Loading model...")
+    _emit_progress(10, "Initializing AI engine...")
     logger.info(f"Loading LASR-CTC medical model from local directory: {MODEL_DIR}")
     start = time.time()
     # Ensure model directory exists
@@ -2795,12 +2831,16 @@ def stitch_transcripts(
 
 
 def preprocess_audio(
-    audio_path: Optional[str] = None, pcm_data: Optional[bytes] = None
+    audio_path: Optional[str] = None,
+    pcm_data: Optional[bytes] = None,
+    wav_bytes: Optional[bytes] = None,
 ) -> np.ndarray:
     """Preprocess audio - load and resample.
     Args:
-        audio_path: Path to audio file (or None if pcm_data is provided)
-        pcm_data: Raw PCM audio data (or None if audio_path is provided)
+        audio_path: Path to audio file (or None if pcm_data/wav_bytes provided)
+        pcm_data: Raw PCM16 audio data (or None if audio_path/wav_bytes provided)
+        wav_bytes: Complete WAV (RIFF) file bytes, decoded in memory (issue #12
+            protocol v2 binary frame — no disk round-trip)
     Returns:
         Audio array as float32 numpy array
     Raises:
@@ -2810,6 +2850,24 @@ def preprocess_audio(
     import soundfile as sf
     import numpy as np
 
+    if wav_bytes is not None:
+        try:
+            audio, samplerate = sf.read(io.BytesIO(wav_bytes), dtype="float32")
+        except Exception as e:
+            logger.error(f"Failed to decode WAV bytes: {e}")
+            raise ValueError("Invalid WAV frame data") from e
+        if samplerate != 16000:
+            import scipy.signal
+
+            try:
+                samples = len(audio) * 16000 // samplerate
+                audio = scipy.signal.resample(audio, int(samples))
+            except Exception as e:
+                logger.error(f"Failed to resample audio: {e}")
+                raise RuntimeError("Audio resampling failed") from e
+        if len(audio.shape) > 1:
+            audio = np.mean(audio, axis=1)
+        return audio
     if pcm_data is not None:
         try:
             audio = np.frombuffer(pcm_data, dtype=np.int16).astype(np.float32) / 32768.0
@@ -3145,11 +3203,14 @@ def postprocess_results(text: str) -> str:
 def transcribe(
     audio_path: Optional[str] = None,
     pcm_data: Optional[bytes] = None,
+    audio_data: Optional["np.ndarray"] = None,
 ) -> Dict[str, Any]:
     """Transcribe audio using LASR-CTC model via helper functions.
     Args:
         audio_path: Path to audio file (PCM data provided if None).
         pcm_data: Raw PCM audio data (path provided if None).
+        audio_data: Preprocessed float32 mono 16 kHz array (protocol v2 binary
+            frame path, issue #12 — skips preprocess_audio entirely).
     Returns:
         Dict with text, confidence, latency_ms, or error code.
         Structure: {"text": str, "confidence": float, "latency_ms": int}
@@ -3181,9 +3242,12 @@ def transcribe(
         return create_error_response(
             str(e), error_type="MODEL_LOAD", code="MODEL_LOAD_FAILED"
         )
-    # Load & resample audio via helper
+    # Load & resample audio via helper (or take the preprocessed frame array)
     try:
-        audio = preprocess_audio(audio_path, pcm_data)
+        if audio_data is not None:
+            audio = audio_data
+        else:
+            audio = preprocess_audio(audio_path, pcm_data)
     except Exception as e:
         logger.error(f"[transcribe] Audio load failed: {e}")
         RequestTracer.record_error(request_id, str(e))
@@ -3298,7 +3362,7 @@ def warmup() -> None:
             logger.info(
                 "Warmup already completed in previous run, skipping (model unchanged)"
             )
-            logger.info("PROGRESS: 100|Ready")
+            _emit_progress(100, "Ready")
             return
         else:
             logger.info("Model files updated since last warmup — re-running warmup")
@@ -3320,9 +3384,9 @@ def warmup() -> None:
     max_retries = 3
     base_delay = 1.0  # seconds
 
-    logger.info("PROGRESS: 80|Warming up engine...")
+    _emit_progress(80, "Warming up engine...")
     logger.debug("Warming up...")
-    logger.info("PROGRESS: 90|Warming up inference engine...")
+    _emit_progress(90, "Warming up inference engine...")
 
     # Attempt warmup with retry logic
     warmup_success = False
@@ -3371,14 +3435,14 @@ def warmup() -> None:
     else:
         # Do not save warmup flag on failure
         logger.warning(f"Warmup failed (non-fatal): {last_error}")
-        logger.info("PROGRESS: 95|Warmup failed - continuing without warmup")
-        logger.info("PROGRESS: 100|Warmup failed - continuing")
+        _emit_progress(95, "Warmup failed - continuing without warmup")
+        _emit_progress(100, "Warmup failed - continuing")
 
     # Only show success messages if warmup actually succeeded
     if warmup_success:
-        logger.info("PROGRESS: 95|Warmup complete")
-        logger.info("PROGRESS: 100|Warmup complete")
-        logger.info("PROGRESS: 100|Ready")
+        _emit_progress(95, "Warmup complete")
+        _emit_progress(100, "Warmup complete")
+        _emit_progress(100, "Ready")
         logger.info("Warmup complete")
 
 
@@ -3508,6 +3572,126 @@ def handle_status_request() -> Dict:
     }
 
 
+# ── Worker protocol v2 (issue #12) ─────────────────────────────────────────
+PROTOCOL_VERSION = 1
+_WORKER_EVENT_ID = "worker"
+_MAX_AUDIO_FRAME_BYTES = 100 * 1024 * 1024  # mirrors main's 100 MB guard
+
+
+def _emit_event(kind: str, **fields: Any) -> None:
+    """Emit a structured v2 event envelope on stdout (ready/progress/status)."""
+    envelope = {
+        "id": _WORKER_EVENT_ID,
+        "type": "event",
+        "payload": {"kind": kind, **fields},
+        "v": PROTOCOL_VERSION,
+    }
+    print(json.dumps(envelope), flush=True)
+
+
+def _emit_backend_status(status: str, message: str, error: Optional[str] = None) -> None:
+    """Emit a backend-status event (loading/warming/error transitions)."""
+    fields = {"status": status, "message": message}
+    if error is not None:
+        fields["error"] = error
+    _emit_event("backend-status", **fields)
+
+
+def _emit_progress(percent: int, message: str) -> None:
+    """Dual-emit progress: the historical stderr log line (unchanged format)
+    plus the structured stdout event envelope the main process now consumes."""
+    logger.info(f"PROGRESS: {percent}|{message}")
+    _emit_event("progress", percent=percent, message=message)
+
+
+def _envelope(req_id: str, kind: str, response: Dict[str, Any]) -> Dict[str, Any]:
+    """Wrap a handler response dict in a v2 envelope correlated to req_id."""
+    return {"id": req_id, "type": kind, "payload": response, "v": PROTOCOL_VERSION}
+
+
+def _error_envelope(req_id: str, code: str, error: str) -> Dict[str, Any]:
+    return _envelope(req_id, "error", {"error": error, "code": code})
+
+
+def _read_exact(n: int) -> Optional[bytes]:
+    """Read exactly n bytes from the worker's binary stdin; None on early EOF."""
+    chunks = []
+    remaining = n
+    while remaining > 0:
+        chunk = sys.stdin.buffer.read(remaining)
+        if not chunk:
+            return None
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    return b"".join(chunks)
+
+
+def _drain_frame_bytes(n: int) -> int:
+    """Read and discard n bytes (desync recovery) so a rejected or undecodable
+    frame cannot leave the stream mid-frame; the next envelope line is read at
+    a clean boundary afterwards."""
+    drained = 0
+    while drained < n:
+        chunk = sys.stdin.buffer.read(min(n - drained, 65536))
+        if not chunk:
+            break
+        drained += len(chunk)
+    return drained
+
+
+def _handle_audio_frame_request(request: Dict[str, Any]) -> Dict[str, Any]:
+    """Consume the length-prefixed binary audio frame announced by an audio
+    header envelope and transcribe it in memory (protocol v2, issue #12 —
+    the main process writes no temp WAV; audio never touches disk here)."""
+    announced = request.get("bytes")
+    if not isinstance(announced, int) or isinstance(announced, bool) or announced <= 0:
+        return {
+            "error": "audio frame header must carry a positive integer 'bytes' count",
+            "code": "INVALID_AUDIO_FRAME",
+        }
+    if announced > _MAX_AUDIO_FRAME_BYTES:
+        # Skip the oversized frame so the stream resyncs at the next envelope.
+        _drain_frame_bytes(announced)
+        return {
+            "error": f"audio frame too large ({announced} bytes)",
+            "code": "AUDIO_FRAME_TOO_LARGE",
+        }
+    audio_bytes = _read_exact(announced)
+    if audio_bytes is None:
+        return {
+            "error": "audio frame ended before the announced byte count",
+            "code": "AUDIO_FRAME_SHORT_READ",
+        }
+    try:
+        audio = preprocess_audio(wav_bytes=audio_bytes)
+    except (ValueError, OSError, RuntimeError) as e:
+        return {
+            "error": f"could not decode audio frame: {e}",
+            "code": "INVALID_AUDIO_FRAME",
+        }
+    return transcribe(audio_data=audio)
+
+
+def handle_v2_request(request: Dict[str, Any]) -> Dict[str, Any]:
+    """Dispatch one parsed v2 envelope; returns the correlated response."""
+    req_id = request["id"]
+    req_type = request["type"]
+    if req_type in ("audio", "transcribe-chunk"):
+        return _envelope(req_id, "result", _handle_audio_frame_request(request))
+    if req_type == "transcribe":
+        return _envelope(req_id, "result", handle_transcribe_request(request.get("payload") or {}))
+    if req_type == "ping":
+        return _envelope(req_id, "result", handle_ping_request())
+    if req_type == "reload_vocab":
+        return _envelope(req_id, "result", handle_reload_vocab_request())
+    if req_type == "status":
+        return _envelope(req_id, "result", handle_status_request())
+    if req_type == "shutdown":
+        _sweep_temp_audio()
+        return _envelope(req_id, "result", {"status": "bye", "shutdown": True})
+    return _error_envelope(req_id, "INVALID_ACTION", f"Unknown request type: {req_type}")
+
+
 def main() -> None:
     """Main entry point for the inference worker process.
     Runs message loop with extracted handlers.
@@ -3602,40 +3786,80 @@ def main() -> None:
     else:
         # Emit a structured error on stdout so Electron can surface it quickly
         # without waiting for the full startup timeout (35 min on first run).
-        print(
-            json.dumps(
-                {
-                    "type": "STARTUP_ERROR",
-                    "error": _model_load_error or "Model failed to load at startup",
-                    "code": "MODEL_LOAD_FAILED",
-                }
-            ),
-            flush=True,
+        _emit_backend_status(
+            "error",
+            "Model failed to load at startup",
+            error=_model_load_error or "Model failed to load at startup",
         )
         logger.warning(
             "Worker running but model not loaded — transcription will fail until model is available"
         )
     logger.info("=" * 60)
-    # Main message loop
-    for line in sys.stdin:
+    # Worker owns its temp_audio base under protocol v2 (create at startup,
+    # sweep at shutdown/exit — issue #12 AC2).
+    _ensure_temp_audio_base()
+    # Main message loop — protocol v2 (issue #12): newline-delimited JSON
+    # envelopes correlated by id, binary audio via length-prefixed frames.
+    # sys.stdin.buffer is used EXCLUSIVELY (mixing text reads with binary
+    # reads on the same fd desyncs the streams); envelope lines are decoded
+    # as UTF-8 after the read.
+    req_id = "unknown"
+    for line in sys.stdin.buffer:
         line = line.strip()
         if not line:
             continue
         try:
-            request = json.loads(line)
-            action = request.get("action", "transcribe")
-            # Only validate schema for transcribe requests (ping/status/reload_vocab
-            # don't carry audio_path and would be falsely rejected)
-            if action == "transcribe":
+            request = json.loads(line.decode("utf-8", errors="replace"))
+            if not isinstance(request, dict):
+                raise json.JSONDecodeError("envelope must be a JSON object", "", 0)
+            req_id = request.get("id")
+            req_type = request.get("type")
+            payload = request.get("payload") or {}
+            if (
+                not isinstance(req_id, str)
+                or not req_id
+                or not isinstance(req_type, str)
+                or not req_type
+            ):
+                print(
+                    json.dumps(
+                        _error_envelope(
+                            "unknown",
+                            "INVALID_ENVELOPE",
+                            "envelope requires non-empty string 'id' and 'type'",
+                        )
+                    ),
+                    flush=True,
+                )
+                continue
+            if request.get("v") != PROTOCOL_VERSION:
+                print(
+                    json.dumps(
+                        _error_envelope(
+                            req_id,
+                            "INVALID_ENVELOPE",
+                            f"unsupported protocol version: {request.get('v')}",
+                        )
+                    ),
+                    flush=True,
+                )
+                continue
+            # Only validate schema for path-based transcribe requests (ping/
+            # status/reload_vocab/audio frames don't carry audio_path and would
+            # be falsely rejected). The sandbox catch MUST stay ahead of the
+            # generic ValueError catch so escapes emit PATH_OUTSIDE_SANDBOX.
+            if req_type == "transcribe":
                 try:
-                    validate_transcription_request(request)
+                    validate_transcription_request(
+                        {"audio_path": payload.get("audio_path")}
+                    )
                 except (TranscriptionPathOutsideSandbox, OSError, RuntimeError) as e:
                     logger.warning(f"Request validation failed: {e}")
                     response = {
                         "error": f"Invalid request format: {e}",
                         "code": "PATH_OUTSIDE_SANDBOX",
                     }
-                    print(json.dumps(response), flush=True)
+                    print(json.dumps(_envelope(req_id, "result", response)), flush=True)
                     continue
                 except ValueError as e:
                     logger.warning(f"Request validation failed: {e}")
@@ -3643,33 +3867,36 @@ def main() -> None:
                         "error": f"Invalid request format: {e}",
                         "code": "INVALID_REQUEST_FORMAT",
                     }
-                    print(json.dumps(response), flush=True)
+                    print(json.dumps(_envelope(req_id, "result", response)), flush=True)
                     continue
-            # Dispatch to appropriate handler
-            if action == "transcribe":
-                response = handle_transcribe_request(request)
-            elif action == "reload_vocab":
-                response = handle_reload_vocab_request()
-            elif action == "ping":
-                response = handle_ping_request()
-            elif action == "status":
-                response = handle_status_request()
-            else:
-                response = {
-                    "error": f"Unknown action: {action}",
-                    "code": "INVALID_ACTION",
-                }
+            response = handle_v2_request(request)
             print(json.dumps(response), flush=True)
+            if isinstance(response.get("payload"), dict) and response["payload"].get(
+                "shutdown"
+            ):
+                break
         except json.JSONDecodeError as e:
-            logger.error(f"Invalid JSON received: {line}. Error: {e}")
-            response = {
-                "error": "Invalid JSON format",
-                "code": "INVALID_REQUEST_FORMAT",
-            }
-            print(json.dumps(response), flush=True)
+            logger.error(f"Invalid request line received. Error: {e}")
+            print(
+                json.dumps(
+                    _error_envelope(
+                        "unknown", "INVALID_ENVELOPE", f"Malformed request line: {e}"
+                    )
+                ),
+                flush=True,
+            )
         except Exception as e:
             logger.exception(f"Fatal error processing request: {e}")
-            print(json.dumps({"error": str(e), "code": "FATAL_ERROR"}), flush=True)
+            print(
+                json.dumps(
+                    _error_envelope(
+                        req_id if isinstance(req_id, str) else "unknown",
+                        "FATAL_ERROR",
+                        str(e),
+                    )
+                ),
+                flush=True,
+            )
 
 
 def _cleanup_on_exit() -> None:
