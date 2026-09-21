@@ -3743,15 +3743,12 @@ def main() -> None:
         error_msg += f"\nPython executable: {sys.executable}\n"
         error_msg += f"Python prefix: {sys.prefix}"
         logger.critical(error_msg)
-        print(
-            json.dumps(
-                {
-                    "error": f"Missing {len(dep_failures)} required package(s): {', '.join(n for n, _ in dep_failures)}",
-                    "code": "IMPORT_FAILED",
-                    "details": {name: err for name, err in dep_failures},
-                }
-            ),
-            flush=True,
+        # Protocol v2 (issue #12): structured backend-status event — the main
+        # process no longer parses bare stdout dicts.
+        _emit_backend_status(
+            "error",
+            f"Missing {len(dep_failures)} required package(s): {', '.join(n for n, _ in dep_failures)}",
+            error="IMPORT_FAILED",
         )
         sys.exit(1)
     logger.info("All required dependencies verified")
@@ -3960,8 +3957,12 @@ if __name__ == "__main__":
         )
         sys.stderr.flush()
         try:
+            # Protocol v2 (issue #12): correlated error envelope (id "worker-crash"
+            # — the crash is not attributable to a single request id).
             print(
-                json.dumps({"error": f"Worker crashed: {e}", "code": "WORKER_CRASH"}),
+                json.dumps(
+                    _error_envelope("worker-crash", "WORKER_CRASH", f"Worker crashed: {e}")
+                ),
                 flush=True,
             )
         except Exception:
