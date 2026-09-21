@@ -15,11 +15,16 @@ interface BackendInfo {
   message: string
 }
 
+// Worker protocol v2 (issue #12): transcription results/errors arrive as the
+// payload of a correlated {"id","type","result","v":1} envelope over the
+// worker's stdio; main unwraps them before this IPC surface sees them.
 interface InferenceResult {
   text?: string
-  confidence?: number
+  confidence?: number | null
   latency_ms?: number
   error?: string
+  code?: string
+  error_type?: string
 }
 
 // Custom API structure

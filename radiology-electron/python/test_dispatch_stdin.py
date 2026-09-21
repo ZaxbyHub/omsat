@@ -85,9 +85,11 @@ class _DispatchLoopProtocolTest(unittest.TestCase):
         import ast
 
         block = self._main_block()
-        # Find the `for line in sys.stdin:` loop and isolate its body.
-        loop_idx = block.find("for line in sys.stdin:")
-        self.assertNotEqual(loop_idx, -1, "stdin message loop not found in main()")
+        # Find the binary stdin loop and isolate its body. Protocol v2 (issue
+        # #12) reads sys.stdin.buffer exclusively — text/binary mixing on the
+        # same fd desyncs — so the loop header is the binary form now.
+        loop_idx = block.find("for line in sys.stdin.buffer:")
+        self.assertNotEqual(loop_idx, -1, "binary stdin message loop not found in main()")
         # Take everything from the loop start to the end of the function block.
         loop_body = block[loop_idx:]
         tree = ast.parse(loop_body)

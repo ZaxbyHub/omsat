@@ -10,7 +10,7 @@ describe('handleTranscribe Logic Tests', () => {
     //   return { error: 'BUSY_TRY_LATER' }
     // }
     
-    const MAX_IN_FLIGHT = 5
+    const MAX_IN_FLIGHT = 2  // mirrors production (index.ts); PR #28 review F13
     const inFlightCount = MAX_IN_FLIGHT
     
     const result = inFlightCount >= MAX_IN_FLIGHT ? { error: 'BUSY_TRY_LATER' } : null
