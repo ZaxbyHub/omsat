@@ -2202,7 +2202,13 @@ app.on("before-quit", (event) => {
 			// process down before the shutdown request/response/sweep completes.
 			event.preventDefault();
 			workerShutdownStarted = true;
+			// Idempotent and reachable from EVERY post-preventDefault path —
+			// including a synchronous stdin.write throw — so a held quit can
+			// never be stranded (final-critic round 3, issue #12).
+			let finishRan = false;
 			const finishShutdown = () => {
+				if (finishRan) return;
+				finishRan = true;
 				killWorkerTree();
 				app.quit();
 			};
@@ -2211,7 +2217,12 @@ app.on("before-quit", (event) => {
 				onTimeout: finishShutdown,
 			});
 			shutdown.promise.then(finishShutdown).catch(finishShutdown);
-			pythonWorker.stdin.write(encodeRequest(shutdown.id, "shutdown"));
+			try {
+				pythonWorker.stdin.write(encodeRequest(shutdown.id, "shutdown"));
+			} catch (writeErr) {
+				console.error("[Main] Shutdown write failed:", writeErr);
+				finishShutdown();
+			}
 			return;
 		}
 	} catch (shutdownErr) {
