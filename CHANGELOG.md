@@ -6,10 +6,13 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 - Worker protocol v2: correlated JSON envelopes, binary stdin audio framing, structured status events (refs #6 C5; #9 E-IPC-*, E-IO-*, E-STARTUP-003; #5 HIGH-2/3) (issue #12)
+- IPC surface truth: exposed getBackendStatus in preload, removed the dead getAudioDevices stub and the three never-emitted event channels (audio-level, transcription-chunk, recording-state), preload `on()` now returns a working unsubscribe, electronAPI.d.ts is the single type source, MedASR-truthful model strings in getBackendInfo (refs #6 C14/C17; #8 1X-ipc-registry-001, F-aislop-012; #9 F-aislop-008/015/016; #10 A-preload-023/024, A-ipc-004) (issue #14)
 
 ### Fixed
 - Transcription requests: replaced absolute-path rejection with userData/temp_audio containment validation (issue #7 A-ipc-001, #11)
 - Process lifecycle: PID identity verification before cross-session cleanup, real Unix process groups (detached spawn + guarded group-kill escalation), jittered restart backoff, spawn-time startup-timeout precedence, real Windows CPU metrics, bounded batch-drained log queue, startup-timeout stdout diagnostics, probe kill reaping (frontier-audit D1/D2; #10 A-startup-021/022, E-RETRY-001; #8 E-METRICS-001; #6 C10) (issue #13)
+- Vocabulary: add/delete now refresh the cache the get path serves, user_vocab.json writes are atomic (temp+rename), and the write→cache→worker-notify order is enforced by one store primitive (refs #6 C2; #9 A-ipc-002, A-vocab-008/009, E-CACHE-002, E-IO-002, A-cross-038; #10 A-cross-038) (issue #14)
+- IPC security: sender validation now requires the main window's webContents identity (not just "not destroyed"), navigation guard (will-navigate prevented), shell.openExternal restricted to http(s), runtime appId set to com.omsat.clinical matching electron-builder.yml, transcription input requires a real binary view, the eleven copy-pasted handler preambles are one registrar (refs #6 C11; #8 1X-config-appid-002; #9 A-validate-030/031, A-appid-029; #10 F-aislop-025/026) (issue #14)
 
 ## [1.0.23] - 2026-03-27
 

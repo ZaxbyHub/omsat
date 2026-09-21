@@ -40,39 +40,18 @@ await window.electronAPI.startRecording();
 
 ---
 
-### `stopRecording(): Promise<string>`
+### `stopRecording(): Promise<{ success: boolean }>`
 
-Stops recording and returns the transcription.
+Acknowledges the stop request. Recording is chunked: audio is transcribed
+during recording via `transcribeAudio`, and stopping intentionally keeps the
+worker alive.
 
 **Returns:**
-- `Promise<string>` - Transcribed text from the audio chunk
-
-**Behavior:**
-- Flushes any pending audio buffer
-- Transcribes the audio using the Whisper model
-- Applies post-processing (stitching, vocabulary corrections)
+- `Promise<{ success: boolean }>` - Acknowledgement that stop was processed
 
 **Example:**
 ```typescript
-const transcription = await window.electronAPI.stopRecording();
-console.log('Transcription:', transcription);
-```
-
----
-
-### `getAudioDevices(): Promise<AudioDevice[]>`
-
-Returns a list of available audio input devices.
-
-**Returns:**
-- `Promise<AudioDevice[]>` - Array of audio devices with `deviceId`, `label`, and `kind`
-
-**Example:**
-```typescript
-const devices = await window.electronAPI.getAudioDevices();
-devices.forEach(device => {
-  console.log(`${device.label}: ${device.deviceId}`);
-});
+await window.electronAPI.stopRecording();
 ```
 
 ---
@@ -292,17 +271,15 @@ await window.electronAPI.clearTranscript();
 
 ## Event Listeners
 
-### `on(channel: string, callback: (event, ...args) => void): void`
+### `on(channel: string, callback: (event, ...args) => void): () => void`
 
-Registers an event listener.
+Registers an event listener and returns an unsubscribe function.
 
-**Valid Channels:**
+**Valid Channels** (the only channels the main process emits; audio levels
+are computed renderer-side from WebAudio — there is no `audio-level` event):
 
 | Channel | Description | Data |
 |---------|-------------|------|
-| `audio-level` | Audio level updates | `number` (0-255) |
-| `transcription-chunk` | Partial transcription | `string` |
-| `recording-state` | Recording status changes | `{ isRecording: boolean }` |
 | `backend-status` | Backend status updates | `{ status, ready, running }` |
 | `backend-progress` | Progress updates | `{ percent, message }` |
 
