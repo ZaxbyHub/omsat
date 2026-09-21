@@ -83,7 +83,7 @@ function validateIpcNamespace(channel: string): boolean {
 // Hash is computed over LF-normalized content so it is platform-independent
 // (Windows git autocrlf produces CRLF on checkout; we normalize before hashing)
 const _PYTHON_WORKER_HASH = "SHA256_HASH_PLACEHOLDER";
-const EXPECTED_PYTHON_WORKER_HASH = "6329e0016e75043e6f29c94a7348cf0d4c08b2c481c12c22f46008b88ac0a993";
+const EXPECTED_PYTHON_WORKER_HASH = "b932f635e1c4d16ee8a4cab10945ffdfe21188bdbdc54223805b0194aecb21c4";
 
 // Helper function to verify Python worker script integrity
 async function verifyWorkerScriptIntegrity(
@@ -377,6 +377,7 @@ let inFlightCount = 0;
 const TRANSCRIBE_TIMEOUT_MS = 10000;
 const PING_TIMEOUT_MS = 15000;
 const GENERIC_REQUEST_TIMEOUT_MS = 10000;
+const GRACEFUL_SHUTDOWN_TIMEOUT_MS = 2000;
 
 // Worker protocol v2 (issue #12): the single reader owning the worker's
 // stdout, and the startup gate every request awaits instead of a fixed sleep.
@@ -2188,6 +2189,23 @@ app.whenReady().then(async () => {
 // explicitly with Cmd + Q.
 app.on("before-quit", () => {
 	stopWorkerHealthCheck();
+	// Graceful worker shutdown (issue #12 AC2): send a correlated shutdown
+	// request so the worker sweeps its temp_audio dir on a clean exit, with a
+	// bounded timeout before the forced tree kill (atexit cannot run on a
+	// hard-terminated process).
+	try {
+		if (pythonWorker?.stdin && workerProtocolReader) {
+			const shutdown = workerProtocolReader.createRequest({
+				timeoutMs: GRACEFUL_SHUTDOWN_TIMEOUT_MS,
+				onTimeout: () => killWorkerTree(),
+			});
+			pythonWorker.stdin.write(encodeRequest(shutdown.id, "shutdown"));
+			shutdown.promise.then(() => killWorkerTree()).catch(() => killWorkerTree());
+			return;
+		}
+	} catch (shutdownErr) {
+		console.error("[Main] Graceful shutdown request failed:", shutdownErr);
+	}
 	killWorkerTree();
 });
 

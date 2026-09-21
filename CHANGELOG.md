@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Changed
-- Worker protocol v2: correlated JSON envelopes, binary stdin audio framing, structured status events (closes #6 C5; #9 E-IPC-*, E-IO-*, E-STARTUP-003; #5 HIGH-2/3) (issue #12)
+- Worker protocol v2: correlated JSON envelopes, binary stdin audio framing, structured status events (refs #6 C5; #9 E-IPC-*, E-IO-*, E-STARTUP-003; #5 HIGH-2/3) (issue #12)
 
 ### Fixed
 - Transcription requests: replaced absolute-path rejection with userData/temp_audio containment validation (issue #7 A-ipc-001, #11)

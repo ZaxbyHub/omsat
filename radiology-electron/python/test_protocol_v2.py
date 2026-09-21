@@ -177,6 +177,54 @@ class TestBinaryFraming(unittest.TestCase):
             sys.stdin = sys.__stdin__
         self.assertEqual(resp["payload"].get("code"), "AUDIO_FRAME_SHORT_READ")
 
+    def test_missing_frame_bytes_resync_to_next_envelope(self):
+        """Final-critic regression (issue #12): after a frame whose payload is
+        corrupt (or whose announced bytes were never really audio — a sender
+        bug), the recovery must skip forward past the mangled region —
+        including a request line whose head was consumed as frame bytes — and
+        dispatch the NEXT intact envelope. A single bad frame never strands
+        later requests."""
+        # announced frame of 100 bytes arrives as garbage; the "ping-next"
+        # envelope's head was consumed as part of those bytes (mangled line);
+        # the following envelope is intact and MUST survive.
+        stream = (
+            b"\xff" * 100
+            + b'g-next","type":"ping","payload":{},"v":1}\n'  # head-eaten line
+            + b'{"id":"ping-next2","type":"ping","payload":{},"v":1}\n'
+        )
+        iw.sys.stdin = _FakeStdin(stream)
+        try:
+            with patch.object(
+                iw, "preprocess_audio", side_effect=ValueError("bad wav")
+            ):
+                err = iw.handle_v2_request(
+                    _envelope("trunc-1", "transcribe-chunk", bytes=100)
+                )
+                recovered = None
+                if err.get("payload", {}).get("code") in (
+                    "INVALID_AUDIO_FRAME",
+                    "AUDIO_FRAME_SHORT_READ",
+                ):
+                    recovered = iw._resync_to_envelope()
+        finally:
+            sys.stdin = sys.__stdin__
+        self.assertEqual(err["payload"].get("code"), "INVALID_AUDIO_FRAME")
+        self.assertIsNotNone(recovered, "recovery must find the next envelope")
+        self.assertEqual(recovered["id"], "ping-next2")
+        pong = iw.handle_v2_request(recovered)
+        self.assertEqual(pong["payload"].get("status"), "pong")
+
+    def test_shutdown_request_sweeps_and_signals(self):
+        """Quit-time lifecycle (issue #12 AC2, final-critic finding): a
+        correlated shutdown request sweeps temp_audio and answers bye."""
+        base = iw._ensure_temp_audio_base()
+        leftover = base / "omsat_leftover.wav"
+        leftover.write_bytes(b"RIFF----")
+        self.assertTrue(leftover.exists())
+        resp = iw.handle_v2_request(_envelope("bye-1", "shutdown"))
+        self.assertEqual(resp["payload"].get("shutdown"), True)
+        self.assertFalse(leftover.exists(), "shutdown must sweep temp_audio")
+
 
 class TestWireShapes(unittest.TestCase):
     def test_event_envelopes_are_v2(self):

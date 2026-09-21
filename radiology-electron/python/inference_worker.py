@@ -3639,6 +3639,32 @@ def _drain_frame_bytes(n: int) -> int:
     return drained
 
 
+def _resync_to_envelope(max_lines: int = 64) -> Optional[Dict[str, Any]]:
+    """After a corrupted/truncated audio frame, scan forward (bounded) for the
+    next line that parses as a v2 envelope and return it UNCONSUMED-by-the-
+    caller — i.e. the caller dispatches it directly. This preserves the next
+    valid request even when a sender moved on before delivering the announced
+    frame bytes (final-critic finding, issue #12)."""
+    for _ in range(max_lines):
+        line = sys.stdin.buffer.readline()
+        if not line:
+            return None
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            parsed = json.loads(line.decode("utf-8", errors="replace"))
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            continue
+        if (
+            isinstance(parsed, dict)
+            and isinstance(parsed.get("id"), str)
+            and isinstance(parsed.get("type"), str)
+        ):
+            return parsed
+    return None
+
+
 def _handle_audio_frame_request(request: Dict[str, Any]) -> Dict[str, Any]:
     """Consume the length-prefixed binary audio frame announced by an audio
     header envelope and transcribe it in memory (protocol v2, issue #12 —
@@ -3872,6 +3898,28 @@ def main() -> None:
                 "shutdown"
             ):
                 break
+            # Frame-error recovery: the announced bytes may have been truncated
+            # or corrupted in a way that consumed the next envelope's head.
+            # Scan forward (bounded) for the next valid envelope and dispatch
+            # it, so a single bad frame never strands later requests.
+            if (
+                response.get("type") == "result"
+                and isinstance(response.get("payload"), dict)
+                and response["payload"].get("code")
+                in ("INVALID_AUDIO_FRAME", "AUDIO_FRAME_SHORT_READ")
+            ):
+                recovered = _resync_to_envelope()
+                if recovered is not None:
+                    logger.warning(
+                        f"Resynced stream to next envelope after frame error "
+                        f"(recovered id={recovered.get('id')})"
+                    )
+                    response = handle_v2_request(recovered)
+                    print(json.dumps(response), flush=True)
+                    if isinstance(response.get("payload"), dict) and response[
+                        "payload"
+                    ].get("shutdown"):
+                        break
         except json.JSONDecodeError as e:
             logger.error(f"Invalid request line received. Error: {e}")
             print(
