@@ -299,6 +299,7 @@ describe('POSIX process groups', () => {
 			pid: 900,
 			allowGroupKill: true,
 			signalChild,
+			waitForChildExit: async () => false, // worker ignores every signal
 			deps,
 		});
 
@@ -321,6 +322,7 @@ describe('POSIX process groups', () => {
 			pid: 901,
 			allowGroupKill: false, // spawn was not detached (Windows path)
 			signalChild,
+			waitForChildExit: async () => false,
 			deps,
 		});
 
@@ -345,6 +347,7 @@ describe('POSIX process groups', () => {
 					if (p) p.alive = false;
 				}
 			},
+			waitForChildExit: async () => !deps.isProcessAlive(902),
 			deps,
 		});
 
@@ -787,6 +790,7 @@ describe('group-kill fidelity (review follow-ups)', () => {
 			pid: 900,
 			allowGroupKill: true,
 			signalChild: (signal) => signals.push(signal),
+			waitForChildExit: async () => !deps.isProcessAlive(900),
 			deps,
 		});
 
@@ -839,5 +843,72 @@ describe('log engine recovery (review follow-ups)', () => {
 
 		expect(writes).toStrictEqual(['recovered\n']);
 		expect(engine.pendingCount()).toBe(0);
+	});
+});
+
+
+describe('PID-recycling guard (final-critic CS-1)', () => {
+	it('cross-session escalation stops before group signals when the target identity changes mid-kill', async () => {
+		const originalStart = '555555';
+		const recycledStart = '999999';
+		let currentStart = originalStart;
+		const stat = () =>
+			`850 (python3) ${Array.from({ length: 30 }, (_, i) => (i === 19 ? currentStart : `${i}`)).join(' ')}`;
+		const deps = makeDeps({
+			platform: 'linux',
+			// The ORIGINAL worker; its PID gets recycled mid-escalation.
+			processes: new Map([[850, proc(850, '/app/runtime/python3', originalStart)]]),
+			files: new Map([
+				[PID_FILE, serializePidRecord({ pid: 850, start_time: originalStart, exe: '/app/runtime/python3' })],
+				['/proc/850/stat', stat()],
+				['/proc/850/cmdline', '/app/runtime/python3 '],
+			]),
+		});
+		// The /proc reader must reflect the LIVE machine state (stat() is
+		// dynamic), not the snapshot taken at makeDeps construction.
+		deps.readTextFile = (path: string) =>
+			path === '/proc/850/stat' ? stat() : (deps.files.get(path) ?? null);
+		// Simulate the worker dying and its PID being recycled: after the
+		// direct SIGTERM, /proc/<pid> describes a DIFFERENT live process.
+		deps.killProcess = (pid, signal) => {
+			deps.signals.push({ pid, signal, group: false });
+			if (signal === 'SIGTERM') currentStart = recycledStart;
+		};
+
+		const result = await cleanupStaleWorker({ pidFile: PID_FILE, deps });
+
+		// Escalation must stop BEFORE any group signal hits the recycled PID.
+		expect(result.killed).toBe(true);
+		expect(result.reason).toBe('exited-during-escalation');
+		expect(deps.signals.filter((s) => s.group)).toStrictEqual([]);
+	});
+
+	it('group SIGKILL throw + exit reports exited-during-escalation, not an undelivered sigkill', async () => {
+		const start = '666666';
+		const stat = Array.from({ length: 30 }, (_, i) => (i === 19 ? start : `${i}`)).join(' ');
+		const deps = makeDeps({
+			platform: 'linux',
+			processes: new Map([[860, proc(860, '/app/runtime/python3', start)]]),
+			files: new Map([
+				[PID_FILE, serializePidRecord({ pid: 860, start_time: start, exe: '/app/runtime/python3' })],
+				['/proc/860/stat', `860 (python3) ${stat}`],
+				['/proc/860/cmdline', '/app/runtime/python3 '],
+			]),
+		});
+		// Group signal fails AND the worker exits in the same window: the
+		// outcome must not claim the undelivered 'sigkill' was what killed it.
+		deps.killProcessGroup = (pid, signal) => {
+			deps.signals.push({ pid, signal, group: true });
+			if (signal === 'SIGKILL') {
+				const proc = deps.processes.get(pid);
+				if (proc) proc.alive = false; // exits concurrently with the failed group call
+				throw new Error('group vanished mid-kill');
+			}
+		};
+
+		const result = await cleanupStaleWorker({ pidFile: PID_FILE, deps });
+
+		expect(result.killed).toBe(true);
+		expect(result.reason).toBe('exited-during-escalation');
 	});
 });

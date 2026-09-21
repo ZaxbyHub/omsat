@@ -1455,6 +1455,10 @@ async function killWorkerTree(): Promise<void> {
 			// on POSIX — the spawn mode and the kill mode cannot diverge.
 			allowGroupKill: lastWorkerGroupKillAllowed,
 			signalChild: (signal) => worker.kill(signal),
+			// Exit-event wait (not PID polling): PID recycling can make a
+			// liveness poll hit a replacement process and aim the group stage
+			// at its process group (review CS-1).
+			waitForChildExit: (graceMs) => waitForExit(worker, graceMs),
 			deps: lifecycleDeps,
 		});
 	} catch (e) {

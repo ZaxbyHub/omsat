@@ -276,6 +276,20 @@ export async function cleanupStaleWorker(opts: {
 	deps.info(
 		`[Main] Previous-session worker identity verified (pid ${record.pid}); terminating`,
 	);
+	// PID-recycling guard (CS-1): a raw liveness poll can be fooled when the
+	// worker dies mid-escalation and its PID is recycled — every SUBSEQUENT
+	// signal therefore re-verifies the target's identity first and stops the
+	// escalation if the pid now belongs to someone else.
+	const targetStillOurs = (): boolean =>
+		verifyPidIdentity(record, deps) === "verified";
+	const stopEscalation = (): { killed: boolean; reason: string } => {
+		deps.info(
+			`[Main] Previous-session worker ${record.pid} exited during escalation (or PID replaced) — no further signals sent`,
+		);
+		// The cleanup goal is met either way: our worker is gone, and an
+		// unrelated replacement is deliberately untouched.
+		return { killed: true, reason: "exited-during-escalation" };
+	};
 	try {
 		deps.killProcess(record.pid, "SIGTERM");
 	} catch {
@@ -288,6 +302,7 @@ export async function cleanupStaleWorker(opts: {
 		// The verified record was written by a previous run of THIS app, which
 		// (post-fix) spawned its worker detached — the negative-PID forms are
 		// guarded by that spawn mode (AC2). Pre-upgrade records never get here.
+		if (!targetStillOurs()) return stopEscalation();
 		let groupTermDelivered = true;
 		try {
 			deps.killProcessGroup(record.pid, "SIGTERM");
@@ -301,6 +316,7 @@ export async function cleanupStaleWorker(opts: {
 				reason: groupTermDelivered ? "group-sigterm" : "sigterm",
 			};
 		}
+		if (!targetStillOurs()) return stopEscalation();
 		let groupKillDelivered = true;
 		try {
 			deps.killProcessGroup(record.pid, "SIGKILL");
@@ -319,10 +335,12 @@ export async function cleanupStaleWorker(opts: {
 		}
 		return {
 			killed: true,
-			reason: groupKillDelivered ? "group-sigkill" : "sigkill",
+			reason: groupKillDelivered ? "group-sigkill" : "exited-during-escalation",
 		};
 	}
-	// Windows: taskkill /F /T is tree-correct for a verified pid.
+	// Windows: taskkill /F /T is tree-correct for a verified pid — but only
+	// for OUR pid, never for a recycled one.
+	if (!targetStillOurs()) return stopEscalation();
 	const taskkillOutput = deps.exec(`taskkill /F /T /PID ${record.pid}`);
 	if (taskkillOutput === null) {
 		// taskkill failed (process gone between verify and kill, or blocked).
@@ -351,27 +369,34 @@ export async function escalateKillTree(opts: {
 	pid: number;
 	allowGroupKill: boolean;
 	signalChild: (signal: NodeJS.Signals) => void;
+	/**
+	 * Resolves true when OUR child exited within `graceMs` (child exit/error
+	 * event), false on timeout. Exit-event binding is deliberate (CS-1): a
+	 * raw PID liveness poll can be fooled by PID recycling, which would aim
+	 * the later group signal at an unrelated process group.
+	 */
+	waitForChildExit: (graceMs: number) => Promise<boolean>;
 	deps: LifecycleDeps;
 	escalation?: EscalationOpts;
 }): Promise<void> {
-	const { pid, allowGroupKill, signalChild, deps } = opts;
+	const { pid, allowGroupKill, signalChild, waitForChildExit, deps } = opts;
 	const esc = { ...ESCALATION_DEFAULTS, ...(opts.escalation ?? {}) };
 
 	try {
 		signalChild("SIGTERM");
 	} catch {
-		/* fall through to liveness wait — the SIGKILL stages remain armed */
+		/* fall through to the exit wait — the SIGKILL stages remain armed */
 	}
-	if (await waitUntilGone(pid, deps, esc)) {
+	if (await waitForChildExit(esc.graceMs)) {
 		deps.info(`[Main] Worker terminated on SIGTERM (pid ${pid})`);
 		return;
 	}
 	try {
 		signalChild("SIGKILL");
 	} catch {
-		/* fall through to liveness wait */
+		/* fall through to the exit wait */
 	}
-	if (await waitUntilGone(pid, deps, esc)) {
+	if (await waitForChildExit(esc.graceMs)) {
 		deps.info(`[Main] Worker terminated on SIGKILL (pid ${pid})`);
 		return;
 	}
@@ -383,7 +408,7 @@ export async function escalateKillTree(opts: {
 			/* group already gone */
 			groupKillDelivered = false;
 		}
-		const gone = await waitUntilGone(pid, deps, esc);
+		const gone = await waitForChildExit(esc.graceMs);
 		if (gone) {
 			deps.info(`[Main] Worker group killed (pid ${pid})`);
 		} else {
