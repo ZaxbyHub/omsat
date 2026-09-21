@@ -1,0 +1,574 @@
+/**
+ * Worker lifecycle regression tests (issue #13).
+ *
+ * These drive the REAL exported functions from `worker-lifecycle.ts` with
+ * injected OS dependencies — no mock-module theater: every assertion runs
+ * production logic and would fail if the corresponding fix line were
+ * reverted. Test titles containing the issue-named fragments are frozen
+ * contract surfaces gated by repro/check C1-C3 (and the suite gate C4).
+ */
+
+import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import {
+ captureProcessIdentity,
+ cleanupStaleWorker,
+ computeCpuPercentage,
+ computeRestartDelayMs,
+ createLogEngine,
+ createStartupLineBuffer,
+ escalateKillTree,
+ parsePidRecord,
+ serializePidRecord,
+ verifyPidIdentity,
+ waitForExit,
+ type LifecycleDeps,
+} from '../worker-lifecycle';
+
+// ---------------------------------------------------------------------------
+// Helpers: deterministic fake OS
+// ---------------------------------------------------------------------------
+
+interface FakeProcess {
+	pid: number;
+	exe: string;
+	startTime: string;
+	alive: boolean;
+}
+
+function makeDeps(opts?: {
+	platform?: NodeJS.Platform;
+	processes?: Map<number, FakeProcess>;
+	execResults?: Record<string, string>;
+	files?: Map<string, string>;
+	unlinked?: string[];
+	execCalls?: string[];
+	signals?: Array<{ pid: number; signal: number | string; group: boolean }>;
+	scheduledDelays?: number[];
+}): LifecycleDeps & {
+	processes: Map<number, FakeProcess>;
+	files: Map<string, string>;
+	unlinked: string[];
+	execCalls: string[];
+	signals: Array<{ pid: number; signal: number | string; group: boolean }>;
+	warnings: string[];
+	infos: string[];
+} {
+	const processes = opts?.processes ?? new Map<number, FakeProcess>();
+	const files = opts?.files ?? new Map<string, string>();
+	const unlinked = opts?.unlinked ?? [];
+	const execCalls = opts?.execCalls ?? [];
+	const signals = opts?.signals ?? [];
+	const warnings: string[] = [];
+	const infos: string[] = [];
+	return {
+		platform: opts?.platform ?? 'linux',
+		processes,
+		files,
+		unlinked,
+		execCalls,
+		signals,
+		warnings,
+		infos,
+		exec(command: string): string | null {
+			execCalls.push(command);
+			const results = opts?.execResults ?? {};
+			for (const key of Object.keys(results)) {
+				if (command.includes(key)) return results[key] ?? null;
+			}
+			return null;
+		},
+		readTextFile(path: string): string | null {
+			return files.get(path) ?? null;
+		},
+		fileExists(path: string): boolean {
+			return files.has(path);
+		},
+		unlinkFile(path: string): void {
+			unlinked.push(path);
+			files.delete(path);
+		},
+		writeTextFile(path: string, data: string): void {
+			files.set(path, data);
+		},
+		renameFile(from: string, to: string): void {
+			const data = files.get(from);
+			if (data === undefined) throw new Error(`rename source missing: ${from}`);
+			files.delete(from);
+			files.set(to, data);
+		},
+		killProcess(pid: number, signal: number | string): void {
+			signals.push({ pid, signal, group: false });
+			if (signal !== 0 && typeof signal === 'string') {
+				const proc = processes.get(pid);
+				if (!proc) throw new Error(`ESRCH ${pid}`);
+				if (signal === 'SIGKILL') proc.alive = false;
+			}
+		},
+		isProcessAlive(pid: number): boolean {
+			return processes.get(pid)?.alive ?? false;
+		},
+		killProcessGroup(pid: number, signal: number | string): void {
+			signals.push({ pid, signal, group: true });
+			if (signal === 'SIGKILL') {
+				for (const proc of processes.values()) {
+					if (proc.pid === pid) proc.alive = false;
+				}
+			}
+		},
+		sleep: (ms: number) => {
+			(opts?.scheduledDelays ?? []).push(ms);
+			return Promise.resolve();
+		},
+		warn: (message: string) => warnings.push(message),
+		info: (message: string) => infos.push(message),
+	};
+}
+
+function proc(pid: number, exe: string, startTime: string, alive = true): FakeProcess {
+	return { pid, exe, startTime, alive };
+}
+
+const PID_FILE = '/mock/userData/worker.pid';
+
+// ---------------------------------------------------------------------------
+// AC1: identity-guarded kill
+// ---------------------------------------------------------------------------
+
+describe('cleanupStaleWorker (pid identity guard)', () => {
+	it('stale pid wrong identity never kills a recycled process (windows)', async () => {
+		const deps = makeDeps({
+			platform: 'win32',
+			processes: new Map([[4242, proc(4242, 'C:\\Windows\\System32\\notepad.exe', '2026-09-21T10:00:00.000Z')]]),
+			// One PowerShell call captures image path + UTC creation date.
+			execResults: {
+				'Get-Process -Id 4242':
+					'C:\\Windows\\System32\\notepad.exe\n2026-09-21T10:00:00.000Z',
+			},
+			files: new Map([
+				// Recorded worker: python.exe at a different start time.
+				[PID_FILE, serializePidRecord({ pid: 4242, start_time: '2026-09-20T08:00:00.000Z', exe: 'C:\\app\\python-runtime\\python.exe' })],
+			]),
+		});
+
+		const result = await cleanupStaleWorker({ pidFile: PID_FILE, deps });
+
+		expect(result.killed).toBe(false);
+		// The identity PROBE may call PowerShell, but no kill command may run.
+		expect(deps.execCalls.filter((c) => c.includes('taskkill'))).toStrictEqual([]);
+		expect(deps.signals.filter((s) => !s.group && s.signal !== 0)).toStrictEqual([]);
+		expect(deps.unlinked).toStrictEqual([PID_FILE]);
+		expect(deps.warnings.join('\n')).toMatch(/NOT killed/);
+	});
+
+	it('stale pid wrong identity never kills (posix exe mismatch)', async () => {
+		const stat = Array.from({ length: 30 }, (_, i) => (i === 19 ? '999999999' : `${i}`)).join(' ');
+		const deps = makeDeps({
+			platform: 'linux',
+			processes: new Map([[777, proc(777, '/usr/bin/python3', '999999999')]]),
+			files: new Map([
+				[PID_FILE, serializePidRecord({ pid: 777, start_time: '999999999', exe: '/app/runtime/python3' })],
+				['/proc/777/stat', `777 (some comm name) ${stat}`],
+				['/proc/777/cmdline', '/usr/bin/python3\0'],
+			]),
+		});
+
+		const result = await cleanupStaleWorker({ pidFile: PID_FILE, deps });
+
+		expect(result.killed).toBe(false);
+		expect(deps.signals.filter((s) => !s.group && s.signal !== 0)).toStrictEqual([]);
+		expect(deps.unlinked).toStrictEqual([PID_FILE]);
+	});
+
+	it('windows same-second creation delta is unverifiable and never kills', async () => {
+		const deps = makeDeps({
+			platform: 'win32',
+			processes: new Map([[500, proc(500, 'C:\\app\\python-runtime\\python.exe', '2026-09-21T10:00:00.000Z')]]),
+			// Same exe, creation within 2s of the stored stamp → suspect reuse.
+			execResults: {
+				'Get-Process -Id 500':
+					'C:\\app\\python-runtime\\python.exe\n2026-09-21T10:00:01.000Z',
+			},
+			files: new Map([
+				[PID_FILE, serializePidRecord({ pid: 500, start_time: '2026-09-21T10:00:00.000Z', exe: 'C:\\app\\python-runtime\\python.exe' })],
+			]),
+		});
+
+		const result = await cleanupStaleWorker({ pidFile: PID_FILE, deps });
+
+		expect(result.killed).toBe(false);
+		expect(deps.execCalls.filter((c) => c.includes('taskkill'))).toStrictEqual([]);
+		expect(deps.unlinked).toStrictEqual([PID_FILE]);
+	});
+
+	it('verified windows identity runs the tree kill via taskkill', async () => {
+		const deps = makeDeps({
+			platform: 'win32',
+			processes: new Map([[600, proc(600, 'C:\\app\\python-runtime\\python.exe', '2026-09-01T00:00:00.000Z')]]),
+			execResults: {
+				'Get-Process -Id 600':
+					'C:\\app\\python-runtime\\python.exe\n2026-09-01T00:00:00.000Z',
+			},
+			files: new Map([
+				[PID_FILE, serializePidRecord({ pid: 600, start_time: '2026-09-01T00:00:00.000Z', exe: 'C:\\app\\python-runtime\\python.exe' })],
+			]),
+		});
+
+		const result = await cleanupStaleWorker({ pidFile: PID_FILE, deps });
+
+		expect(result.killed).toBe(true);
+		expect(result.reason).toBe('taskkill');
+		expect(deps.execCalls.join('\n')).toMatch(/taskkill \/F \/T \/PID 600/);
+		// The PowerShell identity probe used the pinned UTC ISO-8601 shape.
+		expect(deps.execCalls.filter((c) => c.includes('Get-Process')).length).toBeGreaterThan(0);
+	});
+
+	it('verified posix identity escalates direct term then group term then group kill', async () => {
+		const stat = Array.from({ length: 30 }, (_, i) => (i === 19 ? '424242' : `${i}`)).join(' ');
+		const deps = makeDeps({
+			platform: 'linux',
+			processes: new Map([[800, proc(800, '/app/runtime/python3', '424242')]]),
+			files: new Map([
+				[PID_FILE, serializePidRecord({ pid: 800, start_time: '424242', exe: '/app/runtime/python3' })],
+				['/proc/800/stat', `800 (python3) ${stat}`],
+				['/proc/800/cmdline', '/app/runtime/python3\0'],
+			]),
+		});
+
+		const result = await cleanupStaleWorker({ pidFile: PID_FILE, deps });
+
+		expect(result.killed).toBe(true);
+		const kills = deps.signals.filter((s) => s.signal !== 0);
+		// Direct SIGTERM first; then group TERM; then group KILL (child never dies).
+		expect(kills[0]).toMatchObject({ pid: 800, signal: 'SIGTERM', group: false });
+		expect(kills[1]).toMatchObject({ pid: 800, signal: 'SIGTERM', group: true });
+		expect(kills[2]).toMatchObject({ pid: 800, signal: 'SIGKILL', group: true });
+	});
+});
+
+// ---------------------------------------------------------------------------
+// AC2: detached spawn + group-kill order
+// ---------------------------------------------------------------------------
+
+describe('POSIX process groups', () => {
+	it('unix spawn detached and group kill order (direct term, wait, direct kill, wait, group kill)', async () => {
+		// The process ignores everything until the group SIGKILL.
+		const deps = makeDeps({
+			platform: 'linux',
+			processes: new Map([[900, proc(900, '/app/runtime/python3', '1')]]),
+		});
+		const signals: string[] = [];
+		const signalChild = (signal: NodeJS.Signals): void => {
+			signals.push(signal);
+		};
+
+		await escalateKillTree({
+			pid: 900,
+			allowGroupKill: true,
+			signalChild,
+			deps,
+		});
+
+		// Stage order: direct SIGTERM → direct SIGKILL → group SIGKILL.
+		expect(signals).toStrictEqual(['SIGTERM', 'SIGKILL']);
+		const group = deps.signals.filter((s) => s.group);
+		expect(group).toHaveLength(1);
+		expect(group[0]).toMatchObject({ pid: 900, signal: 'SIGKILL', group: true });
+		expect(deps.signals.filter((s) => s.signal === 'SIGTERM' && s.group)).toStrictEqual([]);
+	});
+
+	it('group kill is guarded: never signalled when the spawn was not detached', async () => {
+		const deps = makeDeps({
+			platform: 'win32',
+			processes: new Map([[901, proc(901, 'python.exe', '1')]]),
+		});
+		const signalChild = (): void => {};
+
+		await escalateKillTree({
+			pid: 901,
+			allowGroupKill: false, // spawn was not detached (Windows path)
+			signalChild,
+			deps,
+		});
+
+		expect(deps.signals.filter((s) => s.group)).toStrictEqual([]);
+	});
+
+	it('early exit stops the escalation at stage 1 (no kill storms)', async () => {
+		const deps = makeDeps({
+			platform: 'linux',
+			processes: new Map([[902, proc(902, 'python3', '1')]]),
+		});
+		const signals: string[] = [];
+
+		await escalateKillTree({
+			pid: 902,
+			allowGroupKill: true,
+			// Simulate the worker dying on SIGTERM: the first direct signal ends it.
+			signalChild: (signal) => {
+				signals.push(signal);
+				if (signal === 'SIGTERM') {
+					const p = deps.processes.get(902);
+					if (p) p.alive = false;
+				}
+			},
+			deps,
+		});
+
+		expect(signals).toStrictEqual(['SIGTERM']);
+		expect(deps.signals.filter((s) => s.group)).toStrictEqual([]);
+	});
+
+	it('index.ts spawns detached exactly on non-Windows platforms (wiring guard)', () => {
+		const source = readFileSync(fileURLToPath(new URL('../index.ts', import.meta.url)), 'utf8');
+		expect(source).toMatch(/const posixDetached = process\.platform !== "win32";/);
+		expect(source).toMatch(/detached: posixDetached/);
+		expect(source).toMatch(/allowGroupKill: lastWorkerGroupKillAllowed/);
+	});
+});
+
+// ---------------------------------------------------------------------------
+// AC3: worker.pid JSON schema + unknown-identity cleanup
+// ---------------------------------------------------------------------------
+
+describe('worker pid file record', () => {
+	it('pid file schema round-trips pid, start_time, exe and rejects everything else', () => {
+		const record = { pid: 1234, start_time: '2026-09-21T10:00:00.000Z', exe: 'C:\\app\\python.exe' };
+		expect(parsePidRecord(serializePidRecord(record))).toStrictEqual(record);
+
+		// Legacy bare-pid file (pre-upgrade) and garbage are NOT the schema.
+		expect(parsePidRecord('4242')).toBeNull();
+		expect(parsePidRecord('')).toBeNull();
+		expect(parsePidRecord('{"pid": "4242"}')).toBeNull();
+		expect(parsePidRecord('{"pid": 0, "start_time": "x", "exe": "y"}')).toBeNull();
+		expect(parsePidRecord('{"pid": -1, "start_time": "x", "exe": "y"}')).toBeNull();
+		expect(parsePidRecord('{"pid": 1, "start_time": "", "exe": "y"}')).toBeNull();
+		expect(parsePidRecord('{"pid": 1, "start_time": "x", "exe": ""}')).toBeNull();
+		expect(parsePidRecord('not json at all')).toBeNull();
+	});
+
+	it('unparseable or legacy record: file deleted, no kill, warning logged', async () => {
+		for (const raw of ['4242', 'garbage{', '']) {
+			const deps = makeDeps({
+				platform: 'linux',
+				processes: new Map([[4242, proc(4242, 'python3', '1')]]),
+				files: new Map([[PID_FILE, raw]]),
+			});
+			const result = await cleanupStaleWorker({ pidFile: PID_FILE, deps });
+			expect(result.killed).toBe(false);
+			expect(deps.unlinked).toStrictEqual([PID_FILE]);
+			expect(deps.warnings.join('\n')).toMatch(/NOT killed/);
+		}
+	});
+
+	it('unreadable process metadata is unverifiable: no kill, file removed', async () => {
+		const deps = makeDeps({
+			platform: 'linux',
+			processes: new Map([[810, proc(810, '/app/runtime/python3', '424242')]]),
+			files: new Map([
+				[PID_FILE, serializePidRecord({ pid: 810, start_time: '424242', exe: '/app/runtime/python3' })],
+				// /proc files deliberately absent → identity unreadable.
+			]),
+		});
+
+		const result = await cleanupStaleWorker({ pidFile: PID_FILE, deps });
+
+		expect(result.killed).toBe(false);
+		expect(deps.signals.filter((s) => !s.group && s.signal !== 0)).toStrictEqual([]);
+		expect(deps.unlinked).toStrictEqual([PID_FILE]);
+	});
+
+	it('darwin identity captures command token and lstart in one wall-clock domain', () => {
+		const deps = makeDeps({
+			platform: 'darwin',
+			processes: new Map([[700, proc(700, '/app/runtime/python3', 'Sun Sep 20 10:00:00 2026')]]),
+			execResults: {
+				'ps -o command= -p 700': '/app/runtime/python3 -u worker.py',
+				'ps -o lstart= -p 700': 'Sun Sep 20 10:00:00 2026',
+			},
+		});
+		const identity = captureProcessIdentity(700, deps);
+		expect(identity).toStrictEqual({
+			exe: '/app/runtime/python3',
+			startTime: 'Sun Sep 20 10:00:00 2026',
+		});
+
+		const verified = verifyPidIdentity(
+			{ pid: 700, start_time: 'Sun Sep 20 10:00:00 2026', exe: '/app/runtime/python3' },
+			deps,
+		);
+		expect(verified).toBe('verified');
+	});
+
+	it('linux stat parser survives comm containing spaces and parens', () => {
+		const statBody = Array.from({ length: 30 }, (_, i) => (i === 19 ? '987654' : `f${i}`)).join(' ');
+		const deps = makeDeps({
+			platform: 'linux',
+			files: new Map([
+				// comm is "(weird (comm) name)" — the parser must anchor on the LAST ')'.
+				['/proc/950/stat', `950 (weird (comm) name) ${statBody}`],
+				['/proc/950/cmdline', '/app/runtime/python3\0'],
+			]),
+			processes: new Map([[950, proc(950, '/app/runtime/python3', '987654')]]),
+		});
+		const identity = captureProcessIdentity(950, deps);
+		expect(identity.startTime).toBe('987654');
+		expect(verifyPidIdentity({ pid: 950, start_time: '987654', exe: '/app/runtime/python3' }, deps)).toBe('verified');
+	});
+});
+
+// ---------------------------------------------------------------------------
+// AC4 suite-covered behaviors
+// ---------------------------------------------------------------------------
+
+describe('restart backoff', () => {
+	it('restart backoff has jitter and cap (bounded, phase-breaking, never zero)', () => {
+		for (let attempt = 0; attempt < 12; attempt++) {
+			for (const rng of [() => 0, () => 0.5, () => 0.999999]) {
+				const delay = computeRestartDelayMs(attempt, rng);
+				expect(delay).toBeGreaterThanOrEqual(1);
+				expect(delay).toBeLessThanOrEqual(16000);
+			}
+		}
+		// Jitter actually moves the delay (not deterministic): low vs high rng.
+		const low = computeRestartDelayMs(0, () => 0);
+		const high = computeRestartDelayMs(0, () => 0.999999);
+		expect(low).toBeLessThan(high);
+		// Base schedule shape: attempt 0 centers on 1000ms, attempt >= 4 caps at 16000ms.
+		expect(computeRestartDelayMs(0, () => 0.5)).toBe(1000);
+		expect(computeRestartDelayMs(1, () => 0.5)).toBe(2000);
+		expect(computeRestartDelayMs(4, () => 0.5)).toBe(16000);
+		expect(computeRestartDelayMs(10, () => 0.5)).toBe(16000);
+	});
+});
+
+describe('process metrics', () => {
+	it('cpu metrics use cpuusage not loadavg (idle 0%, busy scales by core capacity)', () => {
+		// Idle process over a 30s window on 8 cores → 0%.
+		expect(computeCpuPercentage(0, 30000, 8)).toBe(0);
+		// One full core busy for the whole window on 8 cores = 12.5% (>10 threshold).
+		expect(computeCpuPercentage(30_000_000, 30000, 8)).toBeCloseTo(12.5);
+		// Half a core on 4 cores = 12.5%; whole process on 1 core = 100%.
+		expect(computeCpuPercentage(15_000_000, 30000, 4)).toBeCloseTo(12.5);
+		expect(computeCpuPercentage(30_000_000, 30000, 1)).toBe(100);
+		// Degenerate windows never divide by zero.
+		expect(computeCpuPercentage(1000, 0, 8)).toBe(0);
+		expect(computeCpuPercentage(1000, 30000, 0)).toBe(0);
+
+		// Wiring guard: the os import no longer carries loadavg and metrics
+		// come from process.cpuUsage() deltas.
+		const source = readFileSync(fileURLToPath(new URL('../index.ts', import.meta.url)), 'utf8');
+		expect(source).toMatch(/import \{ cpus, freemem, totalmem \} from "node:os";/);
+		expect(source).toMatch(/process\.cpuUsage\(\)/);
+	});
+});
+
+describe('probe reaping', () => {
+	it('probe timeout awaits child exit instead of resolving immediately', async () => {
+		const closeHandlers: Array<() => void> = [];
+		const fakeChild = {
+			pid: 4321,
+			kill: () => true,
+			once(event: string, listener: () => void) {
+				if (event === 'close') closeHandlers.push(listener);
+				return this;
+			},
+		} as never;
+
+		const pending = waitForExit(fakeChild, 2000);
+		let settled = false;
+		void pending.then(() => {
+			settled = true;
+		});
+
+		// The close event (not the timer) is what resolves the wait.
+		await new Promise((r) => setTimeout(r, 5));
+		for (const handler of closeHandlers) handler();
+		const exited = await pending;
+		expect(exited).toBe(true);
+		expect(settled).toBe(true);
+	});
+
+	it('waitForExit times out when the child never exits', async () => {
+		const fakeChild = {
+			pid: 4322,
+			kill: () => true,
+			once: () => undefined,
+		} as never;
+		const exited = await waitForExit(fakeChild, 10);
+		expect(exited).toBe(false);
+	});
+});
+
+describe('bounded log engine', () => {
+	it('drains in batches, preserves FIFO order, drops oldest past the bound with a synchronous rate-limited report', async () => {
+		const writes: string[] = [];
+		let ticks = 0;
+		const syncErrors: string[] = [];
+		const engine = createLogEngine({
+			append: async (line) => {
+				writes.push(line);
+			},
+			scheduleTick: (fn) => {
+				ticks += 1;
+				fn();
+			},
+			syncError: (msg) => syncErrors.push(msg),
+			maxEntries: 10,
+			batchSize: 4,
+			dropReportInterval: 3,
+		});
+
+		// 25 enqueues against a 10-entry bound with an interleaved drain:
+		// line-0 is spliced into the first batch before the bound applies,
+		// lines 1-14 are dropped oldest-first, lines 15-24 survive in order.
+		for (let i = 0; i < 25; i++) engine.enqueue(`line-${i}\n`);
+		await new Promise((r) => setTimeout(r, 10));
+
+		expect(engine.pendingCount()).toBe(0);
+		const written = writes.join('');
+		expect(written).toMatch(/line-0\n/);
+		expect(written).toMatch(/line-15\n/);
+		for (const dropped of [1, 7, 14]) {
+			expect(written).not.toMatch(new RegExp(`line-${dropped}\\n`));
+		}
+		expect(written.indexOf('line-15')).toBeLessThan(written.indexOf('line-24'));
+		expect(engine.droppedCount()).toBe(14);
+		// Reports are synchronous (not queued) and rate-limited: drops at
+		// 1, 4, 7, 10, 13 → 5 reports for 14 drops.
+		expect(syncErrors.length).toBe(5);
+		expect(syncErrors[0]).toMatch(/Dropped 1 log line/);
+		expect(ticks).toBeGreaterThan(0);
+	});
+
+	it('append failures surface synchronously once per burst and never throw', async () => {
+		const syncErrors: string[] = [];
+		const engine = createLogEngine({
+			append: async () => {
+				throw new Error('disk full');
+			},
+			scheduleTick: (fn) => fn(),
+			syncError: (msg) => syncErrors.push(msg),
+			batchSize: 2,
+		});
+		engine.enqueue('a\n');
+		engine.enqueue('b\n');
+		await new Promise((r) => setTimeout(r, 10));
+		expect(engine.pendingCount()).toBe(0); // bounded queue drains, errors reported
+		expect(syncErrors.join('\n')).toMatch(/disk full/);
+	});
+});
+
+describe('startup stdout diagnostics buffer', () => {
+	it('keeps only non-envelope lines, last-N, in order, for the timeout report', () => {
+		const buffer = createStartupLineBuffer(3);
+		buffer.add('{"kind":"result","text":"PHI"}'); // envelope — never stored
+		buffer.add('DIAG warmup start');
+		buffer.add('{"kind":"ready"}');
+		buffer.add('banner line 1');
+		buffer.add('banner line 2');
+		expect(buffer.lines()).toStrictEqual(['DIAG warmup start', 'banner line 1', 'banner line 2']);
+		expect(buffer.text()).toBe('DIAG warmup start\nbanner line 1\nbanner line 2');
+	});
+});

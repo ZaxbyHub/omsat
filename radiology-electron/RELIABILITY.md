@@ -30,36 +30,40 @@ The reliability features ensure stable operation in clinical environments by:
 
 ### Process Tree Cleanup
 
-**Function:** `killWorkerTree()`
+**Function:** `killWorkerTree()` (escalation core: `escalateKillTree()` in `src/main/worker-lifecycle.ts`)
 
-**What it does:**
-- Sends SIGTERM to the parent Python worker process
-- Verifies termination using `process.kill(pid, 0)`
-- If still alive, forcefully kills the entire process tree using `taskkill /F /T /PID`
+**What it does — bounded three-stage escalation (issue #13):**
+1. Sends SIGTERM to the direct child and waits up to 2s for exit
+2. If still alive, sends SIGKILL to the direct child and waits up to 2s
+3. If still alive, performs the tree-level kill:
+   - **Windows:** `taskkill /F /T /PID` (tree-correct, no process groups needed)
+   - **POSIX:** SIGKILL to the process group (`-pid`) — valid because the worker is spawned `detached` on POSIX, so it leads its own group; the group signal is guarded by that spawn mode and can never fire for a non-detached child
 
 **When it's called:**
-- Manual restart via UI Retry button
-- Worker startup timeout exceeded (first run)
-- Application quit
-- Cross-session orphan cleanup
+- Manual restart via UI Retry button (awaited before respawn)
+- Worker startup timeout exceeded (fire-and-forget)
+- Application quit (quit is held until the bounded escalation completes)
 
 **Cleanup Files:**
-- `userData/worker.pid` - PID tracking file for cross-session cleanup
+- `userData/worker.pid` - identity record for cross-session cleanup (unlinked after our own worker is killed)
 - `userData/warmup-complete` - Flag file indicating successful warmup
 
 ### Cross-Session Orphan Cleanup
 
-**Function:** `cleanupPreviousSession()`
+**Function:** `cleanupPreviousSession()` (core: `cleanupStaleWorker()` in `src/main/worker-lifecycle.ts`)
 
-**Behavior:**
-1. Reads `userData/worker.pid` file
-2. Checks if process with that PID is still alive
-3. If alive, terminates it using `taskkill /F /T`
-4. Deletes the PID file
+**Behavior — identity-verified, fail-safe (issue #13 FA-D1):**
+1. Reads `userData/worker.pid` — a JSON record `{pid, start_time, exe}` written atomically at spawn
+2. Verifies the recorded process identity against the LIVE process before any signal:
+   - **Windows:** one PowerShell probe (`Get-Process`) compares image path and the UTC creation date; a creation delta under 2 seconds is treated as unverifiable (PID-reuse guard)
+   - **Linux:** `/proc/<pid>/cmdline` arg0 and `/proc/<pid>/stat` starttime (parsed after the last `)`)
+   - **macOS:** `ps -o command=` first token and `ps -o lstart=`
+3. Kills ONLY on a full match (direct SIGTERM first, then the POSIX group escalation / Windows `taskkill /F /T`)
+4. On ANY mismatch, unparseable/legacy record, or unreadable process metadata: deletes the file, logs a warning, and kills NOTHING
 
 **Purpose:**
-- Ensures no orphaned worker processes remain
-- Prevents resource conflicts between sessions
+- Ensures orphaned worker processes from a previous session are cleaned up
+- Guarantees a recycled PID is never force-killed (the pre-#13 liveness-only check could kill an unrelated process tree after crash/power-loss + PID reuse)
 - Clean shutdown on application restart
 
 ### First-Run Detection
@@ -68,9 +72,12 @@ The reliability features ensure stable operation in clinical environments by:
 
 **Detection Logic:**
 - Checks for existence of `userData/warmup-complete` file
-- If file doesn't exist, it's a first run
+- Validates non-empty content and freshness against model file mtimes
+- If validation fails, it's treated as a first run
 
-**Dynamic Timeout Configuration:**
+**Dynamic Timeout Configuration (issue #10 A-startup-022):**
+
+The startup budget is chosen per spawn from a FRESH `isFirstRun()` call inside `spawnPythonWorker` — never at module load:
 
 | Scenario | Timeout | Reasoning |
 |----------|---------|-----------|
@@ -79,9 +86,10 @@ The reliability features ensure stable operation in clinical environments by:
 
 **Key Implementation:**
 ```typescript
-const WORKER_STARTUP_TIMEOUT_MS = isFirstRun()
-  ? 2100000  // 35 minutes
-  : 180000;  // 3 minutes
+const isFirstRunStartup = isFirstRun();          // fresh at spawn time
+const startupTimeoutMs = isFirstRunStartup
+  ? FIRST_RUN_STARTUP_TIMEOUT_MS                 // 2100000 (35 min)
+  : SUBSEQUENT_STARTUP_TIMEOUT_MS;               // 180000 (3 min)
 ```
 
 ### Model Change Detection

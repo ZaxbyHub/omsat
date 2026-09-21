@@ -1,5 +1,17 @@
 import { createHash } from "node:crypto";
-import { cpus, freemem, loadavg, totalmem } from "node:os";
+import { cpus, freemem, totalmem } from "node:os";
+import {
+	captureProcessIdentity,
+	computeCpuPercentage,
+	computeRestartDelayMs,
+	createLogEngine,
+	createStartupLineBuffer,
+	cleanupStaleWorker,
+	escalateKillTree,
+	serializePidRecord,
+	waitForExit,
+	type LifecycleDeps,
+} from "./worker-lifecycle";
 import {
 	app,
 	BrowserWindow,
@@ -35,6 +47,75 @@ import icon from "../../resources/icon.png?asset";
 
 // PID file path for cross-session orphan cleanup
 const PID_FILE = join(app.getPath("userData"), "worker.pid");
+
+// Injected OS boundary for the worker-lifecycle core (issue #13): keeps the
+// Windows/POSIX branches unit-testable from any host.
+const lifecycleDeps: LifecycleDeps = {
+	platform: process.platform,
+	exec(command) {
+		try {
+			return execSync(command, { windowsHide: true, stdio: "pipe" })
+				.toString()
+				.trim();
+		} catch {
+			return null;
+		}
+	},
+	readTextFile(path) {
+		try {
+			return readFileSync(path, "utf8");
+		} catch {
+			return null;
+		}
+	},
+	fileExists: (path) => existsSync(path),
+	unlinkFile(path) {
+		try {
+			unlinkSync(path);
+		} catch {
+			/* already gone */
+		}
+	},
+	writeTextFile: (path, data) => writeFileSync(path, data, "utf8"),
+	renameFile: (from, to) => renameSync(from, to),
+	killProcess(pid, signal) {
+		process.kill(pid, signal as NodeJS.Signals);
+	},
+	isProcessAlive(pid) {
+		try {
+			process.kill(pid, 0);
+			return true;
+		} catch {
+			return false;
+		}
+	},
+	killProcessGroup(pid, signal) {
+		process.kill(-pid, signal as NodeJS.Signals);
+	},
+	sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+	warn: (message) => console.warn(message),
+	info: (message) => console.log(message),
+};
+
+/** Writes the identity-bearing pid record atomically (tmp + rename). */
+function writePidRecord(pid: number, exe: string): void {
+	try {
+		const { startTime } = captureProcessIdentity(pid, lifecycleDeps);
+		if (startTime === null) {
+			console.error(
+				`[PID file] Could not capture process identity for pid ${pid} — cross-session cleanup will treat the record as unverifiable (no kill)`,
+			);
+			return;
+		}
+		const tmp = `${PID_FILE}.tmp`;
+		writeFileSync(tmp, serializePidRecord({ pid, start_time: startTime, exe }), "utf8");
+		renameSync(tmp, PID_FILE);
+	} catch (err) {
+		// CRITICAL: Never swallow exceptions — log the failure
+		const errorMsg = err instanceof Error ? err.message : String(err);
+		console.error(`[PID file write failed]: ${errorMsg}. PID: ${pid}`);
+	}
+}
 
 // Vocabulary cache (declared early to avoid TDZ - used in logging setup)
 let vocabularyCache: { version?: string; corrections?: Record<string, string>; error?: string } | null = null;
@@ -123,18 +204,35 @@ async function verifyWorkerScriptIntegrity(
 }
 
 /**
- * Reports current process CPU% and RSS (resident set size)
- * Uses os module for memory info - no external dependencies needed
+ * Reports this process's self-CPU% and RSS (resident set size)
+ * Uses node:os memory info + process.cpuUsage() deltas — no external deps.
  * Logs CPU% and memory periodically (every 30 seconds)
  * Uses console.log only when threshold exceeded (>10% CPU or >100MB RSS change)
+ *
+ * CPU% is measured as a process.cpuUsage() delta over the reporting window,
+ * normalized to percent of total core capacity — real values on every
+ * platform. The previous os.loadavg()[0] source was always 0 on Windows
+ * (issue #8 E-METRICS-001), which is why cpuUsage semantics (self-CPU of the
+ * Electron main process) are intentional here.
  */
+let lastCpuUsage: NodeJS.CpuUsage | null = null;
+let lastMetricsAtMs = 0;
 function reportProcessMetrics(): void {
 	try {
-		// Get CPU load average (1-minute average) - convert to percentage
-		const cpuLoad = loadavg()[0];
-		const cpuCount = cpus().length;
-		const cpuPercentage =
-			cpuCount > 0 ? Math.min(100, (cpuLoad / cpuCount) * 100) : 0;
+		const now = Date.now();
+		const usage = process.cpuUsage();
+		let cpuPercentage = 0;
+		if (lastCpuUsage !== null && lastMetricsAtMs > 0) {
+			const deltaMicros =
+				usage.user - lastCpuUsage.user + (usage.system - lastCpuUsage.system);
+			cpuPercentage = computeCpuPercentage(
+				deltaMicros,
+				now - lastMetricsAtMs,
+				cpus().length,
+			);
+		}
+		lastCpuUsage = usage;
+		lastMetricsAtMs = now;
 
 		// Get memory info
 		const freeMemory = freemem();
@@ -155,32 +253,8 @@ function reportProcessMetrics(): void {
 	}
 }
 
-function cleanupPreviousSession(): void {
-	if (!existsSync(PID_FILE)) return;
-	try {
-		const oldPid = parseInt(readFileSync(PID_FILE, "utf8").trim(), 10);
-		if (oldPid && !Number.isNaN(oldPid)) {
-			try {
-				process.kill(oldPid, 0); // Verify process exists
-				if (process.platform === "win32") {
-					execSync(`taskkill /F /T /PID ${oldPid}`, {
-						windowsHide: true,
-						stdio: "ignore",
-					});
-				} else {
-					execSync(`kill -TERM -${oldPid}`, { stdio: "ignore" });
-				}
-				console.log(`[Main] Cleaned up previous session worker PID: ${oldPid}`);
-			} catch {
-				/* process already gone — happy path */
-			}
-		}
-	} catch {
-		/* file read failed — happy path */
-	}
-	try {
-		unlinkSync(PID_FILE);
-	} catch {}
+async function cleanupPreviousSession(): Promise<void> {
+	await cleanupStaleWorker({ pidFile: PID_FILE, deps: lifecycleDeps });
 }
 
 // Setup persistent file logging to userData for crash diagnostics
@@ -198,33 +272,16 @@ loadVocabularyCache();
 // Override console methods to also write to file
 const originalConsoleError = console.error;
 const originalConsoleWarn = console.warn;
-const originalConsoleLog = console.log;
 
-// Simple log queue for async writes
-const logQueue: Array<() => void> = [];
-let logQueueProcessing = false;
-
-async function processLogQueue(): Promise<void> {
-	if (logQueueProcessing || logQueue.length === 0) {
-		return;
-	}
-
-	logQueueProcessing = true;
-	const nextLog = logQueue.shift();
-	if (nextLog) {
-		try {
-			await fs.appendFile(mainLogFile, nextLog());
-		} catch (err) {
-			// CRITICAL: Never swallow exceptions — log to console
-			const errorMsg = err instanceof Error ? err.message : String(err);
-			originalConsoleError(
-				`[File write failed]: ${errorMsg}`,
-			);
-		}
-	}
-	setImmediate(processLogQueue);
-	logQueueProcessing = false;
-}
+// Bounded async log queue (issue #9 E-MEM-001 / #10 E-LOG-001): drains in
+// batches, drops oldest past a hard bound with a synchronous rate-limited
+// report, and keeps a single write path on append failure. INFO lines are
+// file-only; warn/error still echo to the real console (single console write).
+const logEngine = createLogEngine({
+	append: (line) => fs.appendFile(mainLogFile, line),
+	scheduleTick: (fn) => setImmediate(fn),
+	syncError: (message) => originalConsoleError(message),
+});
 
 function writeToLog(level: string, ...args: unknown[]) {
 	const timestamp = new Date().toISOString();
@@ -233,14 +290,13 @@ function writeToLog(level: string, ...args: unknown[]) {
 		.join(" ");
 	const logLine = `[${timestamp}] [${level}] ${message}\n`;
 
-	// Add to queue instead of writing directly
-	logQueue.push(() => logLine);
-	setImmediate(processLogQueue);
+	// Queue for the file write; INFO is no longer echoed to the real console
+	// (it duplicates the terminal/output stream — E-LOG-001).
+	logEngine.enqueue(logLine);
 
-	// Also log to console immediately
+	// Also log warnings and errors to console immediately
 	if (level === "ERROR") originalConsoleError.apply(console, args);
 	else if (level === "WARN") originalConsoleWarn.apply(console, args);
-	else originalConsoleLog.apply(console, args);
 }
 
 console.log = (...args: unknown[]) => writeToLog("INFO", ...args);
@@ -365,10 +421,12 @@ interface BackendStatusResponse {
 
 let mainWindow: BrowserWindow | null = null;
 let pythonWorker: ChildProcess | null = null;
+// Set at spawn (issue #13 AC2): negative-PID group signals are issued only
+// when the CURRENT worker was spawned as a POSIX group leader.
+let lastWorkerGroupKillAllowed = false;
 let shouldRestartWorker = true;
 let restartAttempts = 0;
 const MAX_RESTART_ATTEMPTS = 5;
-const BASE_DELAY = 1000;
 const MAX_IN_FLIGHT = 2;
 let inFlightCount = 0;
 
@@ -399,7 +457,7 @@ let lastBackendStatus: { status: string; message: string } = {
  * Use this instead of mainWindow?.webContents.send("backend-status", ...) directly
  * so the renderer can always retrieve the latest state via getBackendInfo.
  */
-function sendBackendStatus(payload: { status: string; message: string; error?: unknown }): void {
+function sendBackendStatus(payload: { status: string; message: string; error?: unknown; detail?: string }): void {
 	lastBackendStatus = { status: payload.status, message: payload.message };
 	mainWindow?.webContents.send("backend-status", payload);
 }
@@ -489,7 +547,11 @@ function isFirstRun(): boolean {
 
 // 35 min for first run (JIT compile + warmup on 10th gen i5)
 // 3 min for subsequent runs (should be <90s; 3 min is a generous safety net)
-const WORKER_STARTUP_TIMEOUT_MS = isFirstRun() ? 2100000 : 180000;
+// The choice between them is made per-spawn from a fresh isFirstRun() call
+// (issue #10 A-startup-022) — never at module load, where the flag state can
+// be stale by the time the worker actually starts.
+const FIRST_RUN_STARTUP_TIMEOUT_MS = 2100000;
+const SUBSEQUENT_STARTUP_TIMEOUT_MS = 180000;
 let workerHealthCheckInterval: NodeJS.Timeout | null = null;
 let backendReady = false;
 let workerStartupTimeout: NodeJS.Timeout | null = null;
@@ -819,6 +881,7 @@ async function probePythonExecutable(
 	executablePath: string,
 ): Promise<{ valid: boolean; reason?: string }> {
 	const PROBE_TIMEOUT_MS = 15000;
+	const PROBE_REAP_WAIT_MS = 2000;
 
 	return new Promise((resolve) => {
 		let stdout = "";
@@ -848,9 +911,13 @@ async function probePythonExecutable(
 						/* already dead — ignore */
 					}
 				}
-				resolve({
-					valid: false,
-					reason: `Timeout after ${PROBE_TIMEOUT_MS}ms - process hung or unresponsive`,
+				// Await the OS reaping the child before resolving (issue #10
+				// A-startup-021): child.kill() is a signal, not a wait.
+				void waitForExit(child, PROBE_REAP_WAIT_MS).then(() => {
+					resolve({
+						valid: false,
+						reason: `Timeout after ${PROBE_TIMEOUT_MS}ms - process hung or unresponsive`,
+					});
 				});
 			}
 		}, PROBE_TIMEOUT_MS);
@@ -986,7 +1053,7 @@ async function findSystemPython(isWindows: boolean): Promise<string | null> {
  *
  * Error handling and restart logic:
  * - Logs script not found errors immediately
- * - Implements exponential backoff restart on process exit (BASE_DELAY * 2^attempts)
+ * - Implements jittered exponential backoff restart on process exit (1s base, 2x per attempt, capped 16s)
  * - Max restart attempts: 5, after which worker will not auto-restart
  * - Resets restartAttempts counter on successful "Worker ready" message
  * - Closes stderr stream and unregisters handlers on errors
@@ -1062,11 +1129,18 @@ async function spawnPythonWorker(): Promise<void> {
 	console.log(`[Main]   Script: ${scriptPath}`);
 	console.log(`[Main]   Working directory: ${is.dev ? process.cwd() : process.resourcesPath}`);
 
+	// Detached on POSIX only (issue #13 FA-D2): the worker must LEAD its own
+	// process group for the negative-PID escalation in killWorkerTree to have
+	// real targets. Windows stays non-detached — taskkill /F /T is already
+	// tree-correct there. lastWorkerGroupKillAllowed records the spawn mode so
+	// group signals can never diverge from it.
+	const posixDetached = process.platform !== "win32";
 	pythonWorker = spawn(pythonExe, ["-u", scriptPath], {
 		stdio: ["pipe", "pipe", "pipe"],
 		cwd: is.dev ? process.cwd() : process.resourcesPath,
 		// Hide window on Windows
 		windowsHide: true,
+		detached: posixDetached,
 		env: {
 			...process.env,
 			PYTHONUNBUFFERED: "1", // belt-and-suspenders with -u flag
@@ -1091,18 +1165,14 @@ async function spawnPythonWorker(): Promise<void> {
 	// from any earlier worker so a stale callback cannot clobber the new
 	// spawn's reader/ready-gate (restart race, PR #28 review F3).
 	const thisWorker = pythonWorker;
+	lastWorkerGroupKillAllowed = posixDetached;
 
-	// Record PID for cross-session orphan cleanup
+	// Record pid + identity for cross-session orphan cleanup (issue #13
+	// FA-D1): identity capture can fail (fast-exit race) — the record then
+	// says so by its absence and the next cleanup safely kills nothing.
 	if (pythonWorker.pid) {
-		const pidStr = String(pythonWorker.pid);
-		console.log(`[Main] Worker spawned successfully with PID: ${pidStr}`);
-		try {
-			writeFileSync(PID_FILE, pidStr, "utf8");
-		} catch (err) {
-			// CRITICAL: Never swallow exceptions — log the failure
-			const errorMsg = err instanceof Error ? err.message : String(err);
-			console.error(`[PID file write failed]: ${errorMsg}. PID: ${pidStr}`);
-		}
+		console.log(`[Main] Worker spawned successfully with PID: ${pythonWorker.pid}`);
+		writePidRecord(pythonWorker.pid, pythonExe);
 	} else {
 		console.error(`[Main] Worker spawned but PID is undefined - process may have failed immediately`);
 	}
@@ -1110,6 +1180,9 @@ async function spawnPythonWorker(): Promise<void> {
 	// Track early stdout lines for diagnostics (capped to avoid flooding)
 	let stdoutLineCount = 0;
 	const MAX_STARTUP_STDOUT_LINES = 50;
+	// Ring of non-JSON startup lines for the timeout report (issue #9
+	// E-OBS-001): the renderer/log previously got only a bare line count.
+	const startupLines = createStartupLineBuffer(20);
 
 	// Worker protocol v2 (issue #12): recreate the ready gate for this spawn
 	// and route ALL worker stdout through the single protocol reader.
@@ -1129,6 +1202,7 @@ async function spawnPythonWorker(): Promise<void> {
 				// not diagnostic. Non-JSON lines (banners, DIAG) still log.
 				if (!line.startsWith("{")) {
 					console.log(`[Python Out] ${line}`);
+					startupLines.add(line);
 					if (stdoutLineCount === MAX_STARTUP_STDOUT_LINES) {
 						console.log("[Python Out] ... (stdout logging throttled after 50 lines)");
 					}
@@ -1187,10 +1261,15 @@ async function spawnPythonWorker(): Promise<void> {
 		reader.feed(data);
 	});
 
-	// Start worker startup timeout
+	// Start worker startup timeout — the budget comes from a FRESH first-run
+	// classification taken at spawn time (issue #10 A-startup-022), not the
+	// module-load constant removed with this change.
 	const isFirstRunStartup = isFirstRun();
+	const startupTimeoutMs = isFirstRunStartup
+		? FIRST_RUN_STARTUP_TIMEOUT_MS
+		: SUBSEQUENT_STARTUP_TIMEOUT_MS;
 	console.log(
-		`[Main] Starting worker startup timeout: ${WORKER_STARTUP_TIMEOUT_MS}ms (${isFirstRunStartup ? 'first-run' : 'subsequent-run'})`,
+		`[Main] Starting worker startup timeout: ${startupTimeoutMs}ms (${isFirstRunStartup ? 'first-run' : 'subsequent-run'})`,
 	);
 	workerStartupTimeout = setTimeout(() => {
 		if (!backendReady && pythonWorker) {
@@ -1199,11 +1278,15 @@ async function spawnPythonWorker(): Promise<void> {
 				? "first-run AI engine setup exceeded limit"
 				: "recovery from incomplete startup state exceeded limit";
 			console.error(
-				`[Main] Worker startup timeout after ${WORKER_STARTUP_TIMEOUT_MS}ms — ${timeoutContext}`,
+				`[Main] Worker startup timeout after ${startupTimeoutMs}ms — ${timeoutContext}`,
 			);
-			// Log captured stdout for diagnostics
+			// Log the captured startup stdout (issue #9 E-OBS-001): the lines
+			// that explain the hang, not just how many of them there were.
+			const captured = startupLines.lines();
 			if (stdoutLineCount > 0) {
-				console.log(`[Main] Captured ${stdoutLineCount} stdout lines before timeout`);
+				console.log(
+					`[Main] Captured ${stdoutLineCount} stdout lines before timeout; last ${captured.length} non-envelope lines:\n${startupLines.text()}`,
+				);
 			}
 			// Disable restart: timing out means JIT is still running; restarting would compound CPU pressure
 			shouldRestartWorker = false;
@@ -1216,11 +1299,15 @@ async function spawnPythonWorker(): Promise<void> {
 			sendBackendStatus( {
 				status: "error",
 				message: timeoutMessage,
+				// Additive diagnostics payload (E-OBS-001). Non-envelope lines
+				// only; the renderer currently ignores unknown fields — the
+				// operator-visible surface is main.log (see above).
+				detail: captured.length > 0 ? startupLines.text() : undefined,
 			});
 			// Kill the worker after disabling restart
-			killWorkerTree(); // kills parent + all OpenVINO JIT child processes
+			void killWorkerTree(); // kills parent + all OpenVINO JIT child processes
 		}
-	}, WORKER_STARTUP_TIMEOUT_MS);
+	}, startupTimeoutMs);
 
 	// Python logging stays on stderr (issue #12: it is no longer parsed for
 	// control flow — readiness/progress/status arrive as structured stdout
@@ -1257,7 +1344,10 @@ async function spawnPythonWorker(): Promise<void> {
 		}
 
 		if (shouldRestartWorker && restartAttempts < MAX_RESTART_ATTEMPTS) {
-			const delay = BASE_DELAY * 2 ** restartAttempts;
+			// Jittered exponential backoff (issue #10 E-RETRY-001): ±25% around
+			// min(BASE_DELAY * 2^attempt, 16s) so repeated crashes do not
+			// phase-lock; reset happens on the ready envelope.
+			const delay = computeRestartDelayMs(restartAttempts);
 			restartAttempts++;
 			console.log(
 				`[Main] Restarting Python worker in ${delay}ms (attempt ${restartAttempts}/${MAX_RESTART_ATTEMPTS})...`,
@@ -1319,97 +1409,55 @@ function stopPythonWorker(): void {
 /**
  * Kills the Python worker process and all its child processes.
  *
- * This function ensures complete cleanup of the Python worker tree:
- * 1. Sends SIGTERM to the direct child process via pythonWorker.kill()
- * 2. Verifies the process is dead using kill(pid, 0) check
- * 3. If still alive, forcefully kills the entire process tree using taskkill
- * 4. Cleans up any PID file if present
- *
- * Handles edge cases:
- * - Already dead process (no-op)
- * - Hung process (force kill via taskkill)
- * - Missing PID (graceful handling)
+ * Async bounded escalation (issue #13 FA-D2):
+ * 1. Direct SIGTERM to the child, bounded wait
+ * 2. Direct SIGKILL, bounded wait
+ * 3. Tree-level kill — POSIX: process-group SIGKILL to -pid (guarded by the
+ *    detached spawn mode recorded at spawn); Windows: taskkill /F /T, which
+ *    is tree-correct without process-group semantics
+ * 4. Cleans up the PID file
  */
-function killWorkerTree(): void {
+async function killWorkerTree(): Promise<void> {
 	if (!pythonWorker) {
 		// Worker not running, nothing to kill
 		return;
 	}
 
 	const pid = pythonWorker.pid;
+	const worker = pythonWorker;
+	pythonWorker = null;
 	if (!pid) {
 		// No PID available, just kill the direct child
-		pythonWorker.kill();
-		pythonWorker = null;
+		worker.kill();
 		return;
 	}
 
 	try {
-		// First, send SIGTERM to the direct child process
-		pythonWorker.kill();
+		await escalateKillTree({
+			pid,
+			// Negative-PID signals only when this worker was spawned detached
+			// on POSIX — the spawn mode and the kill mode cannot diverge.
+			allowGroupKill: lastWorkerGroupKillAllowed,
+			signalChild: (signal) => worker.kill(signal),
+			deps: lifecycleDeps,
+		});
 	} catch (e) {
-		console.error(`[Main] Failed to kill Python worker (kill):`, e);
+		console.error(`[Main] Failed to kill Python worker:`, e);
 	}
 
-	// Give the process a moment to terminate gracefully
-	// Check if process is still alive using kill(pid, 0)
-	try {
-		process.kill(pid, 0);
-		// If we get here, process is still alive - force kill the entire tree
-		try {
-			// Validate pid is a positive number before shell command to prevent command injection
-			if (
-				process.platform === "win32" &&
-				pid &&
-				typeof pid === "number" &&
-				pid > 0
-			) {
-				try {
-					// Verify process is still alive
-					process.kill(pid, 0);
-					execSync(`taskkill /F /T /PID ${pid}`, {
-						windowsHide: true,
-						stdio: "ignore",
-					});
-					console.log(
-						`[Main] Forcefully killed Python worker tree (PID: ${pid})`,
-					);
-				} catch {
-					/* process already gone — happy path */
-				}
-			} else if (
-				(process.platform === "linux" || process.platform === "darwin") &&
-				pid &&
-				typeof pid === "number" &&
-				pid > 0
-			) {
-				try {
-					// Verify process is still alive
-					process.kill(pid, 0);
-					execSync(`kill -TERM -${pid}`, {
-						stdio: "ignore",
-					});
-					console.log(
-						`[Main] Forcefully killed Python worker tree (PID: ${pid}) on Unix`,
-					);
-				} catch {
-					/* process already gone — happy path */
-				}
-			}
-		} catch (_e) {
-			// Process might have died between checks or taskkill failed for other reasons
-			// This is expected if process already terminated
-			console.log(
-				`[Main] Python worker tree may have already terminated (PID: ${pid})`,
+	if (lifecycleDeps.isProcessAlive(pid)) {
+		if (process.platform === "win32") {
+			lifecycleDeps.exec(`taskkill /F /T /PID ${pid}`);
+			console.log(`[Main] Forcefully killed Python worker tree (PID: ${pid})`);
+		} else {
+			console.warn(
+				`[Main] Worker still alive after kill escalation (PID: ${pid})`,
 			);
 		}
-	} catch (_e) {
-		// process.kill(pid, 0) threw ESRCH - process is dead
-		console.log(`[Main] Python worker terminated gracefully (PID: ${pid})`);
+	} else {
+		console.log(`[Main] Python worker tree terminated (PID: ${pid})`);
 	}
 
-	// Clean up worker reference
-	pythonWorker = null;
 	try {
 		unlinkSync(PID_FILE);
 	} catch {}
@@ -1514,11 +1562,11 @@ const handleVocabularyWithErrorBoundary = withErrorBoundary(
 const handleRestartBackendWithErrorBoundary = withErrorBoundary(async () => {
 	console.log("[Main] Manual backend restart requested via IPC");
 	stopWorkerHealthCheck();
-	killWorkerTree();
+	await killWorkerTree();
 	restartAttempts = 0;
 	shouldRestartWorker = true;
 	backendReady = false;
-	cleanupPreviousSession();
+	await cleanupPreviousSession();
 	await spawnPythonWorker();
 	startWorkerHealthCheck();
 	return { success: true };
@@ -2186,8 +2234,8 @@ app.whenReady().then(async () => {
 
 	createWindow();
 
-	// Clean up any orphaned worker from previous session
-	cleanupPreviousSession();
+	// Clean up any orphaned worker from previous session (identity-guarded)
+	await cleanupPreviousSession();
 
 	// Start worker immediately
 	await spawnPythonWorker();
@@ -2228,8 +2276,12 @@ app.on("before-quit", (event) => {
 			const finishShutdown = () => {
 				if (finishRan) return;
 				finishRan = true;
-				killWorkerTree();
-				app.quit();
+				// The kill escalation is async and bounded; hold the quit until
+				// it completes so the (detached, POSIX) worker cannot outlive us
+				// mid-escalation (issue #13 FA-D2).
+				void killWorkerTree().finally(() => {
+					app.quit();
+				});
 			};
 			const shutdown = workerProtocolReader.createRequest({
 				timeoutMs: GRACEFUL_SHUTDOWN_TIMEOUT_MS,
@@ -2247,7 +2299,14 @@ app.on("before-quit", (event) => {
 	} catch (shutdownErr) {
 		console.error("[Main] Graceful shutdown request failed:", shutdownErr);
 	}
-	killWorkerTree();
+	// Fallback kill without a graceful path: hold the quit for the bounded
+	// escalation the same way (issue #13); the workerShutdownStarted guard
+	// lets the re-entrant app.quit() pass proceed.
+	workerShutdownStarted = true;
+	event.preventDefault();
+	void killWorkerTree().finally(() => {
+		app.quit();
+	});
 });
 
 app.on("window-all-closed", () => {

@@ -9,6 +9,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 - Transcription requests: replaced absolute-path rejection with userData/temp_audio containment validation (issue #7 A-ipc-001, #11)
+- Process lifecycle: PID identity verification before cross-session cleanup, real Unix process groups (detached spawn + guarded group-kill escalation), jittered restart backoff, spawn-time startup-timeout precedence, real Windows CPU metrics, bounded batch-drained log queue, startup-timeout stdout diagnostics, probe kill reaping (frontier-audit D1/D2; #10 A-startup-021/022, E-RETRY-001; #8 E-METRICS-001; #6 C10) (issue #13)
 
 ## [1.0.23] - 2026-03-27
 
