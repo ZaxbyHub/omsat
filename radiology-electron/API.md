@@ -333,25 +333,20 @@ All API methods return Promises that can reject. Always use `try/catch` to handl
 | Surface | Codes | Notes |
 |---------|-------|-------|
 | `transcribeAudio` result fields | `AUDIO_LOAD_FAILED`, `INFERENCE_FAILED`, … | Worker failures arrive as RESOLVED result objects with `error`/`code`/`error_type` fields — check `result.error`, not a rejected promise |
-| Unhandled main-process exception | `INTERNAL_ERROR` | The error boundary wraps every handler; a rejected invoke carries `{ error, code: "INTERNAL_ERROR", message }` |
+| Any invoke method's result | `INTERNAL_ERROR` | The error boundary catches unhandled handler exceptions and the invoke RESOLVES with `{ error: "Internal error in <name>", code: "INTERNAL_ERROR", message }` — it does not reject |
 | `backend-status` events | `PYTHON_NOT_FOUND`, startup errors | Worker startup failures arrive as event payloads (`{ status, message, error, detail? }`), not invoke results |
 
 **Example:**
 ```typescript
-try {
-  const wavBuffer = encodeAudioToWav(audioData); // Custom function
-  const result = await window.electronAPI.transcribeAudio(wavBuffer);
-  if (result.error) {
-    // Worker failures resolve here with structured fields
-    console.error('Transcription failed:', result.error, result.code, result.error_type);
-  }
-} catch (error) {
-  // Unhandled main-process errors reject with the error-boundary envelope
-  if (error.code === 'INTERNAL_ERROR') {
-    alert('Unexpected error: ' + error.message);
-  } else {
-    alert('An error occurred: ' + error.message);
-  }
+const wavBuffer = encodeAudioToWav(audioData); // Custom function
+const result = await window.electronAPI.transcribeAudio(wavBuffer);
+if (result.code === 'INTERNAL_ERROR') {
+  // Unhandled main-process exception: the invoke RESOLVED with the
+  // error-boundary envelope rather than rejecting.
+  alert('Unexpected error: ' + result.message);
+} else if (result.error) {
+  // Worker failures resolve here with structured fields
+  console.error('Transcription failed:', result.error, result.code, result.error_type);
 }
 ```
 

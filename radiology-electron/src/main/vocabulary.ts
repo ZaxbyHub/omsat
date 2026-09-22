@@ -18,7 +18,13 @@
  *    the cache already reflects the mutation.
  */
 
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	readFileSync,
+	renameSync,
+	unlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { z } from "zod";
 
 export interface VocabularyData {
