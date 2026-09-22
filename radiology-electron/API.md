@@ -332,7 +332,7 @@ All API methods return Promises that can reject. Always use `try/catch` to handl
 
 | Surface | Codes | Notes |
 |---------|-------|-------|
-| `transcribeAudio` result fields | `AUDIO_LOAD_FAILED`, `INFERENCE_FAILED`, … | Worker failures arrive as RESOLVED result objects with `error`/`code`/`error_type` fields — check `result.error`, not a rejected promise |
+| `transcribeAudio` result fields | `AUDIO_LOAD_FAILED`, `INFERENCE_FAILED`, `REQUEST_TOO_LARGE`, … | Worker failures arrive as RESOLVED result objects with `error`/`code`/`error_type` fields — check `result.error`, not a rejected promise. `REQUEST_TOO_LARGE` (issue #15) is emitted when a stdin envelope line exceeds 1 MiB |
 | Any invoke method's result | `INTERNAL_ERROR` | The error boundary catches unhandled handler exceptions and the invoke RESOLVES with `{ error: "Internal error in <name>", code: "INTERNAL_ERROR", message }` — it does not reject |
 | `backend-status` events | `PYTHON_NOT_FOUND`, startup errors | Worker startup failures arrive as event payloads (`{ status, message, error, detail? }`), not invoke results |
 

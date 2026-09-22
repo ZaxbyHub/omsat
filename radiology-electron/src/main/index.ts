@@ -1218,6 +1218,26 @@ async function spawnPythonWorker(): Promise<void> {
 				} else {
 					sendBackendStatus({ status, message });
 				}
+			} else if (payload.kind === "backend-changed") {
+				// Issue #15: the worker flipped inference backend (e.g. sherpa-onnx
+				// import failure → openvino). Surface the flip on the renderer's
+				// existing backend-status channel via a DIRECT send — deliberately
+				// not through sendBackendStatus, so the transient "loading" state
+				// is not cached into lastBackendStatus/getBackendInfo; the later
+				// ready event records the terminal state.
+				const from = typeof payload.from === "string" ? payload.from : "unknown";
+				const to = typeof payload.to === "string" ? payload.to : "unknown";
+				const reason = typeof payload.reason === "string" ? payload.reason : "";
+				console.warn(`[Main] Worker backend changed: ${from} -> ${to} (${reason})`);
+				mainWindow?.webContents.send("backend-status", {
+					status: "loading",
+					message: `Inference backend changed: ${from} → ${to} (${reason})`,
+				});
+			} else if (payload.kind === "metrics") {
+				// Issue #15: periodic/shutdown worker metrics snapshots (throttled
+				// to one per 30s by the worker). Log-only for now; renderer-side
+				// observability is tracked separately (omsat#17).
+				console.log("[Main] Worker metrics event:", JSON.stringify(payload));
 			} else {
 				console.warn(`[Main] Dropped worker event with unknown kind:`, payload);
 			}

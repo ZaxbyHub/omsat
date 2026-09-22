@@ -929,5 +929,108 @@ class TestLegacyMigrationBehavior:
                     assert failure_logged, "Expected migration failure to be logged"
 
 
+class TestWarmupFlagOrderingIssue15:
+    """Issue #15 contract: the warmup flag is written exactly once, atomically,
+    and only AFTER successful warmup inference — never at model-load time.
+    (The sherpa loader historically wrote the flag before warmup() ran any
+    inference, and warmup()'s valid-flag skip then suppressed the warmup.)"""
+
+    def _run_warmup_sherpa(self, temp_app_data, inference_side_effect=None):
+        """Run warmup() with the sherpa backend and instrumented call order."""
+        import inference_worker as worker
+
+        order = []
+        real_write = worker._write_warmup_flag
+
+        def spy_write():
+            order.append("write")
+            real_write()
+
+        def spy_infer(audio):
+            order.append("infer")
+            if inference_side_effect is not None:
+                return inference_side_effect(audio)
+            return {"text": "ok"}
+
+        with patch('inference_worker.app_data_dir', temp_app_data), \
+             patch('inference_worker.INFERENCE_BACKEND', 'sherpa'), \
+             patch('inference_worker._recognizer', MagicMock()), \
+             patch('inference_worker._write_warmup_flag', side_effect=spy_write), \
+             patch('inference_worker._run_sherpa_inference', side_effect=spy_infer), \
+             patch('inference_worker.logger'), \
+             patch('time.sleep'):
+            worker.warmup()
+        return order
+
+    def test_flag_not_written_before_inference(self, temp_app_data):
+        """Flag write happens strictly AFTER the warmup inference call."""
+        order = self._run_warmup_sherpa(temp_app_data)
+        assert "infer" in order and "write" in order, f"order was: {order}"
+        assert order.index("infer") < order.index("write"), (
+            f"flag written before warmup inference: {order}"
+        )
+        assert order.count("write") == 1, f"flag written {order.count('write')}x"
+
+    def test_flag_not_written_when_warmup_fails(self, temp_app_data):
+        """All attempts fail -> no flag write at all."""
+
+        def always_fail(audio):
+            return {"error": "simulated warmup failure"}
+
+        order = self._run_warmup_sherpa(temp_app_data, inference_side_effect=always_fail)
+        assert "infer" in order
+        assert "write" not in order, f"flag written despite total warmup failure: {order}"
+
+    def test_flag_write_is_atomic(self, temp_app_data):
+        """The writer leaves no .tmp residue and uses os.replace."""
+        self._run_warmup_sherpa(temp_app_data)
+        residue = [f for f in os.listdir(temp_app_data) if f.endswith(".tmp")]
+        assert not residue, f"atomic writer left temp residue: {residue}"
+        flag_path = os.path.join(temp_app_data, 'warmup-complete')
+        assert os.path.exists(flag_path)
+        source = (Path(__file__).parent / "inference_worker.py").read_text(encoding="utf-8")
+        assert "os.replace(temp_path, warmup_flag_path)" in source, (
+            "_write_warmup_flag no longer uses atomic os.replace"
+        )
+
+    def test_loader_does_not_write_flag(self, temp_app_data):
+        """The sherpa model loader must not write the warmup flag (issue #15)."""
+        source = (Path(__file__).parent / "inference_worker.py").read_text(encoding="utf-8")
+        start = source.index("def _load_sherpa_model(")
+        end = source.index("\ndef ", start + 10)
+        body = source[start:end]
+        assert "_write_warmup_flag()" not in body, (
+            "_load_sherpa_model still writes the warmup flag before warmup inference"
+        )
+
+    def test_warmup_is_the_sole_production_writer(self, temp_app_data):
+        """Issue design 2: `warmup()` ALONE writes the flag — exactly one
+        production call site (inside warmup), zero in the model loaders."""
+        source = (Path(__file__).parent / "inference_worker.py").read_text(encoding="utf-8")
+        lines = source.splitlines()
+        call_sites = []
+        for i, ln in enumerate(lines):
+            code = ln.split("#", 1)[0]
+            if "_write_warmup_flag()" in code and "def _write_warmup_flag" not in code:
+                call_sites.append(i + 1)  # 1-based line numbers
+        assert len(call_sites) == 1, (
+            f"expected exactly one production _write_warmup_flag() call site, "
+            f"found {len(call_sites)}: "
+            f"{[(n, lines[n - 1].strip()) for n in call_sites]}"
+        )
+        # The sole site must live inside warmup()'s body.
+        warmup_start = next(
+            i for i, ln in enumerate(lines) if ln.startswith("def warmup(")
+        )
+        warmup_end = next(
+            i
+            for i in range(warmup_start + 1, len(lines))
+            if lines[i].startswith("def ")
+        )
+        assert warmup_start < call_sites[0] <= warmup_end, (
+            "the sole _write_warmup_flag() call site is not inside warmup()"
+        )
+
+
 if __name__ == '__main__':
     pytest.main([__file__, '-v'])
