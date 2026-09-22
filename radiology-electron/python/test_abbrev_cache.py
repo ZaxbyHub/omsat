@@ -38,9 +38,11 @@ def abbrev_file(iw, tmp_path):
     with patch.object(iw, "ABBREV_PATH", path):
         iw._abbreviations_cache = None
         iw._abbreviations_mtime = 0.0
+        iw._abbreviations_size = -1
         yield path
     iw._abbreviations_cache = None
     iw._abbreviations_mtime = 0.0
+    iw._abbreviations_size = -1
 
 
 class TestAbbreviationsCache:
@@ -70,6 +72,29 @@ class TestAbbreviationsCache:
         abbrev_file.write_text(json.dumps({"new": "term"}), encoding="utf-8")
         reloaded = iw.load_abbreviations()
         assert reloaded == {"new": "term"}
+
+    def test_same_mtime_different_size_triggers_reload(self, iw, abbrev_file):
+        """Issue design 5: the cache is mtime+SIZE keyed — a replacement file
+        that keeps the mtime but changes size must not be served stale."""
+        # Pin the mtime to a whole second: exact round-trip through os.utime
+        # on Windows (fractional st_mtime values lose precision in utime).
+        st = abbrev_file.stat()
+        pinned = float(int(st.st_mtime))
+        os.utime(abbrev_file, (pinned, pinned))
+        assert abbrev_file.stat().st_mtime == pinned
+        original_size = abbrev_file.stat().st_size
+        first = iw.load_abbreviations()
+        assert first == ABBREVS
+        # Same pinned mtime, different content (different size).
+        abbrev_file.write_text(json.dumps({"swapped": "content here"}), encoding="utf-8")
+        os.utime(abbrev_file, (pinned, pinned))
+        st2 = abbrev_file.stat()
+        assert st2.st_mtime == pinned, "mtime pin failed (cannot test size key)"
+        assert st2.st_size != original_size
+        reloaded = iw.load_abbreviations()
+        assert reloaded == {"swapped": "content here"}, (
+            "stale abbreviations served after a same-mtime, different-size replacement"
+        )
 
     def test_reload_vocab_invalidates_abbreviations(self, iw, abbrev_file):
         iw.load_abbreviations()

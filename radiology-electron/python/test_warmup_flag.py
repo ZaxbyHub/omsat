@@ -1003,6 +1003,34 @@ class TestWarmupFlagOrderingIssue15:
             "_load_sherpa_model still writes the warmup flag before warmup inference"
         )
 
+    def test_warmup_is_the_sole_production_writer(self, temp_app_data):
+        """Issue design 2: `warmup()` ALONE writes the flag — exactly one
+        production call site (inside warmup), zero in the model loaders."""
+        source = (Path(__file__).parent / "inference_worker.py").read_text(encoding="utf-8")
+        lines = source.splitlines()
+        call_sites = []
+        for i, ln in enumerate(lines):
+            code = ln.split("#", 1)[0]
+            if "_write_warmup_flag()" in code and "def _write_warmup_flag" not in code:
+                call_sites.append(i + 1)  # 1-based line numbers
+        assert len(call_sites) == 1, (
+            f"expected exactly one production _write_warmup_flag() call site, "
+            f"found {len(call_sites)}: "
+            f"{[(n, lines[n - 1].strip()) for n in call_sites]}"
+        )
+        # The sole site must live inside warmup()'s body.
+        warmup_start = next(
+            i for i, ln in enumerate(lines) if ln.startswith("def warmup(")
+        )
+        warmup_end = next(
+            i
+            for i in range(warmup_start + 1, len(lines))
+            if lines[i].startswith("def ")
+        )
+        assert warmup_start < call_sites[0] <= warmup_end, (
+            "the sole _write_warmup_flag() call site is not inside warmup()"
+        )
+
 
 if __name__ == '__main__':
     pytest.main([__file__, '-v'])

@@ -889,9 +889,10 @@ _user_vocab_cache = None
 _user_vocab_mtime = 0
 _user_vocab_path = None
 _vocab_regex_cache: dict = {}  # Pre-compiled patterns keyed by lowercased wrong term
-# Abbreviations cache (issue #15: mirrors the user-vocab mtime cache pattern)
+# Abbreviations cache (issue #15: mtime+size keyed per the issue design)
 _abbreviations_cache = None  # type: Optional[Dict[str, str]]
 _abbreviations_mtime = 0.0
+_abbreviations_size = -1
 # Transcription session tracking (issue #15: audio-tail session boundary)
 _last_transcription_activity = None  # type: Optional[float]
 # Operator-facing metrics emission throttle (issue #15)
@@ -2217,10 +2218,10 @@ def compile_model(model_dir: Path, ov_config: dict, start_time: float) -> None:
     elapsed = time.time() - start_time
     logger.info(f"Model loaded successfully in {elapsed:.2f}s")
     logger.info("=" * 60)
-    # Write warmup flag now so it survives even if the process is killed
-    # immediately after emitting READY.  warmup() will see the flag and skip
-    # re-running inference on the next call.
-    _write_warmup_flag()
+    # Issue #15: this loader no longer writes the warmup flag either —
+    # warmup() is the single production writer, and it writes only after its
+    # own warmup inference succeeds (with the retry logic applied uniformly
+    # to both backends).
     _emit_event("ready", timestamp=time.time())
 
 
@@ -2544,20 +2545,23 @@ def load_abbreviations() -> Dict[str, str]:
     Returns:
         Dictionary mapping abbreviation → expansion, or empty dict on error.
     """
-    global _abbreviations_cache, _abbreviations_mtime
+    global _abbreviations_cache, _abbreviations_mtime, _abbreviations_size
     if not ABBREV_PATH.exists():
         logger.warning(
             f"Abbreviation file not found: {ABBREV_PATH}, returning empty dict"
         )
         return {}
     try:
-        current_mtime = ABBREV_PATH.stat().st_mtime
+        stat = ABBREV_PATH.stat()
+        current_mtime = stat.st_mtime
+        current_size = stat.st_size
     except OSError as e:
         logger.warning(f"Failed to stat abbreviation file {ABBREV_PATH}: {e}")
         return {}
     if (
         _abbreviations_cache is not None
         and current_mtime == _abbreviations_mtime
+        and current_size == _abbreviations_size
     ):
         return _abbreviations_cache
     try:
@@ -2570,6 +2574,7 @@ def load_abbreviations() -> Dict[str, str]:
             abbrevs = data
         _abbreviations_cache = abbrevs
         _abbreviations_mtime = current_mtime
+        _abbreviations_size = current_size
         logger.debug(f"Loaded {len(abbrevs)} abbreviations")
         return abbrevs
     except Exception as e:
@@ -2579,9 +2584,10 @@ def load_abbreviations() -> Dict[str, str]:
 
 def invalidate_abbreviations_cache() -> None:
     """Invalidate the abbreviations cache to force reload on next access."""
-    global _abbreviations_cache, _abbreviations_mtime
+    global _abbreviations_cache, _abbreviations_mtime, _abbreviations_size
     _abbreviations_cache = None
     _abbreviations_mtime = 0.0
+    _abbreviations_size = -1
 
 
 def load_user_vocab(force_reload: bool = False) -> Dict[str, str]:
