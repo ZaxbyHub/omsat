@@ -99,9 +99,11 @@ Returns information about the backend runtime.
 ```typescript
 {
   runtime: string          // "Electron/Node"
-  device: string           // "CPU/OpenVINO"
+  device: string           // "CPU (sherpa-onnx)" or "CPU (OpenVINO)"
   model: string            // "MedASR CTC INT8 (sherpa-onnx)" or "MedASR LASR-CTC FP32 (OpenVINO)"
   ready: boolean           // Is backend ready for transcription?
+  status: string           // Cached status message ('ready' | 'loading' | 'stopped' | ...)
+  message: string          // Cached human-readable status detail
 }
 ```
 
@@ -161,18 +163,23 @@ Transcribes audio data using the MedASR model.
 ```typescript
 {
   text?: string           // Transcribed text
-  confidence?: number     // Confidence score (0.0 - 1.0)
+  confidence?: number | null  // Confidence score (0.0 - 1.0; null when unavailable)
   latency_ms?: number     // Processing time in milliseconds
   error?: string          // Error message (if transcription failed)
+  code?: string           // Structured error code (e.g. AUDIO_LOAD_FAILED, INFERENCE_FAILED)
+  error_type?: string     // Structured error classification from the worker
 }
 ```
 
 **Behavior:**
-1. Validates audio buffer (max 100MB, WAV format)
-2. Saves buffer to temp file
-3. Sends request to Python worker
-4. Waits for transcription response (10s timeout)
-5. Cleans up temp file
+1. Validates audio buffer (max 100MB, WAV `RIFF` magic bytes)
+2. Streams the WAV bytes to the Python worker over stdin with a correlated
+   request id (binary framing — the main process writes NO temp file;
+   any `temp_audio` files are owned and swept by the worker)
+3. Waits for the worker's transcription response; the per-request timeout
+   scales with in-flight load (`TRANSCRIBE_TIMEOUT_MS × max(1, inFlight)`)
+4. Returns the worker's structured result, or an error object with
+   `error`/`code`/`error_type` fields on failure
 
 **Example:**
 ```typescript
@@ -277,7 +284,7 @@ are computed renderer-side from WebAudio — there is no `audio-level` event):
 
 | Channel | Description | Data |
 |---------|-------------|------|
-| `backend-status` | Backend status updates | `{ status, ready, running }` |
+| `backend-status` | Backend status updates | `{ status, message, error?, detail? }` |
 | `backend-progress` | Progress updates | `{ percent, message }` |
 
 **Example:**
@@ -321,16 +328,13 @@ window.electronAPI.off('backend-status', callback);
 
 All API methods return Promises that can reject. Always use `try/catch` to handle errors.
 
-**Common Error Codes:**
+**Error surfaces** (how error codes actually reach the renderer):
 
-| Code | Description |
-|------|-------------|
-| `PYTHON_NOT_FOUND` | Python interpreter not found |
-| `PYTHON_INVALID` | Python executable is invalid |
-| `PYTHON_EXEC_FAILED` | Failed to execute Python script |
-| `PYTHON_TIMEOUT` | Worker startup exceeded timeout |
-| `AUDIO_LOAD_FAILED` | Audio file cannot be loaded |
-| `INFERENCE_FAILED` | Model inference failed |
+| Surface | Codes | Notes |
+|---------|-------|-------|
+| `transcribeAudio` result fields | `AUDIO_LOAD_FAILED`, `INFERENCE_FAILED`, … | Worker failures arrive as RESOLVED result objects with `error`/`code`/`error_type` fields — check `result.error`, not a rejected promise |
+| Unhandled main-process exception | `INTERNAL_ERROR` | The error boundary wraps every handler; a rejected invoke carries `{ error, code: "INTERNAL_ERROR", message }` |
+| `backend-status` events | `PYTHON_NOT_FOUND`, startup errors | Worker startup failures arrive as event payloads (`{ status, message, error, detail? }`), not invoke results |
 
 **Example:**
 ```typescript
@@ -338,14 +342,13 @@ try {
   const wavBuffer = encodeAudioToWav(audioData); // Custom function
   const result = await window.electronAPI.transcribeAudio(wavBuffer);
   if (result.error) {
-    console.error('Transcription failed:', result.error);
+    // Worker failures resolve here with structured fields
+    console.error('Transcription failed:', result.error, result.code, result.error_type);
   }
 } catch (error) {
-  // Handle specific error types
-  if (error.code === 'PYTHON_NOT_FOUND') {
-    alert('Python is not installed or not in PATH');
-  } else if (error.code === 'AUDIO_LOAD_FAILED') {
-    alert('Failed to load audio file');
+  // Unhandled main-process errors reject with the error-boundary envelope
+  if (error.code === 'INTERNAL_ERROR') {
+    alert('Unexpected error: ' + error.message);
   } else {
     alert('An error occurred: ' + error.message);
   }

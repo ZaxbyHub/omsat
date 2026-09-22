@@ -43,6 +43,8 @@ export interface VocabularyDeps {
 	fileExists(path: string): boolean;
 	writeTextFile(path: string, data: string): void;
 	renameFile(from: string, to: string): void;
+	/** Optional: staged-tmp cleanup after a failed write/rename (best effort). */
+	unlinkFile?(path: string): void;
 }
 
 export interface VocabularyStoreOptions {
@@ -65,6 +67,75 @@ export const VocabularyResponseSchema = z
 	})
 	.strict();
 
+// Input validation schemas (S2-03) — moved here from index.ts with the
+// issue #14 feedback fixes (PRR F9): the add/delete payloads are OBJECTS,
+// matching these z.object schemas. The pre-fix middleware parsed the raw
+// rest-args ARRAY against z.object, which zod always rejects — every
+// addVocabularyTerm/deleteVocabularyTerm IPC call returned
+// { error: "Invalid vocabulary input" } and vocabulary persistence via the
+// UI never worked. validateVocabularyAction now builds the object shape.
+export const VocabularyActionSchema = z.enum(["get", "add", "delete"]);
+export const VocabularyAddInputSchema = z.object({
+	spoken: z.string().min(1).max(100),
+	correct: z.string().min(1).max(100),
+});
+export const VocabularyDeleteInputSchema = z.object({
+	spoken: z.string().min(1),
+});
+
+/**
+ * CRITICAL: Input validation middleware for vocabulary handlers (S2-03).
+ * `args` are the positional renderer arguments (excluding the event):
+ * (spoken, correct) for "add", (spoken) for "delete".
+ */
+export function validateVocabularyAction(
+	action: unknown,
+	...args: unknown[]
+): { valid: boolean; sanitized?: unknown[] } {
+	// Validate action
+	const actionResult = VocabularyActionSchema.safeParse(action);
+	if (!actionResult.success) {
+		console.warn("[Security] Invalid vocabulary action:", actionResult.error);
+		return { valid: false };
+	}
+
+	// Validate arguments based on action type
+	if (actionResult.data === "get") {
+		return { valid: true, sanitized: [] };
+	}
+
+	if (actionResult.data === "add") {
+		const addResult = VocabularyAddInputSchema.safeParse({
+			spoken: args[0],
+			correct: args[1],
+		});
+		if (!addResult.success) {
+			console.warn("[Security] Invalid vocabulary add input:", addResult.error);
+			return { valid: false };
+		}
+		return {
+			valid: true,
+			sanitized: [addResult.data.spoken, addResult.data.correct],
+		};
+	}
+
+	if (actionResult.data === "delete") {
+		const deleteResult = VocabularyDeleteInputSchema.safeParse({
+			spoken: args[0],
+		});
+		if (!deleteResult.success) {
+			console.warn(
+				"[Security] Invalid vocabulary delete input:",
+				deleteResult.error,
+			);
+			return { valid: false };
+		}
+		return { valid: true, sanitized: [deleteResult.data.spoken] };
+	}
+
+	return { valid: false };
+}
+
 export function createVocabularyStore(options: VocabularyStoreOptions) {
 	const { vocabPath, notifyWorker } = options;
 	const deps: VocabularyDeps = options.deps ?? {
@@ -78,6 +149,13 @@ export function createVocabularyStore(options: VocabularyStoreOptions) {
 		fileExists: (path) => existsSync(path),
 		writeTextFile: (path, data) => writeFileSync(path, data, "utf8"),
 		renameFile: (from, to) => renameSync(from, to),
+		unlinkFile(path) {
+			try {
+				unlinkSync(path);
+			} catch {
+				/* nothing to clean */
+			}
+		},
 	};
 
 	// In-memory cache; null means "not yet read from disk".
@@ -134,8 +212,20 @@ export function createVocabularyStore(options: VocabularyStoreOptions) {
 	): Promise<VocabularySnapshot> {
 		const next = normalize(fn(getVocabulary()));
 		const tmpPath = `${vocabPath}.tmp`;
-		deps.writeTextFile(tmpPath, JSON.stringify(next, null, 2));
-		deps.renameFile(tmpPath, vocabPath);
+		try {
+			deps.writeTextFile(tmpPath, JSON.stringify(next, null, 2));
+			deps.renameFile(tmpPath, vocabPath);
+		} catch (err) {
+			// Staged-tmp hygiene (mirrors writePidRecord): a failed write or
+			// rename must not leave debris beside the real file. The original
+			// bytes and the cache are untouched; the error still propagates.
+			try {
+				deps.unlinkFile?.(tmpPath);
+			} catch {
+				/* nothing to clean */
+			}
+			throw err;
+		}
 		cache = next;
 		notifyWorker();
 		return next;

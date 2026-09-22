@@ -13,7 +13,12 @@ import {
 	waitForExit,
 	type LifecycleDeps,
 } from "./worker-lifecycle";
-import { createVocabularyStore, type VocabularyData } from "./vocabulary";
+import {
+	createVocabularyStore,
+	validateVocabularyAction,
+	VocabularyActionSchema,
+	type VocabularyData,
+} from "./vocabulary";
 import {
 	createIpcGuard,
 	createIpcHandlerRegistrar,
@@ -345,15 +350,6 @@ function validateTranscriptionEnvelope(payload: Record<string, unknown>): boolea
 // Vocabulary schema + mutation primitive moved to ./vocabulary (issue #14)
 
 // Input validation schemas (S2-03)
-const VocabularyActionSchema = z.enum(["get", "add", "delete"]);
-const VocabularyAddInputSchema = z.object({
-	spoken: z.string().min(1).max(100),
-	correct: z.string().min(1).max(100),
-});
-const VocabularyDeleteInputSchema = z.object({
-	spoken: z.string().min(1),
-});
-
 // IPC namespace validation (S2-04): the ValidIpcNamespaces registry moved to
 // ./ipc-registry (issue #14, single registry source)
 
@@ -1477,52 +1473,6 @@ function validateTranscribeInput(
 	}
 	const length = (audioBuffer as { length: unknown }).length;
 	return typeof length === "number" && length >= 0;
-}
-
-/**
- * CRITICAL: Input validation middleware for vocabulary handlers (S2-03)
- */
-function validateVocabularyAction(
-	action: unknown,
-	...args: unknown[]
-): { valid: boolean; sanitized?: unknown[] } {
-	// Validate action
-	const actionResult = VocabularyActionSchema.safeParse(action);
-	if (!actionResult.success) {
-		console.warn("[Security] Invalid vocabulary action:", actionResult.error);
-		return { valid: false };
-	}
-
-	// Validate arguments based on action type
-	if (actionResult.data === "get") {
-		return { valid: true, sanitized: [] };
-	}
-
-	if (actionResult.data === "add") {
-		const addResult = VocabularyAddInputSchema.safeParse(args);
-		if (!addResult.success) {
-			console.warn("[Security] Invalid vocabulary add input:", addResult.error);
-			return { valid: false };
-		}
-		return {
-			valid: true,
-			sanitized: [addResult.data.spoken, addResult.data.correct],
-		};
-	}
-
-	if (actionResult.data === "delete") {
-		const deleteResult = VocabularyDeleteInputSchema.safeParse(args);
-		if (!deleteResult.success) {
-			console.warn(
-				"[Security] Invalid vocabulary delete input:",
-				deleteResult.error,
-			);
-			return { valid: false };
-		}
-		return { valid: true, sanitized: [deleteResult.data.spoken] };
-	}
-
-	return { valid: false };
 }
 
 /**
