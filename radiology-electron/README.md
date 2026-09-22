@@ -487,7 +487,7 @@ All Electron APIs are exposed via `window.electronAPI` with namespaced `omsat:` 
 #### Backend Control
 
 **`restartBackend()`**
-- **Returns:** `Promise<void>`
+- **Returns:** `Promise<{ success: boolean }>`
 - **Description:** Manually restarts the Python worker process
 - **Use Case:** Recovery from worker errors, after model updates
 - **Example:**
@@ -502,22 +502,20 @@ All Electron APIs are exposed via `window.electronAPI` with namespaced `omsat:` 
 
 #### Audio Recording
 
-**`startRecording(deviceId?: string)`**
+**`startRecording()`**
 - **Returns:** `Promise<void>`
-- **Parameters:** Optional `deviceId` to specify audio input device
-- **Description:** Starts audio capture with high-pass filtering (100Hz cutoff)
+- **Description:** Starts audio capture with high-pass filtering (100Hz cutoff); the renderer selects the input device itself via `navigator.mediaDevices`
 - **Example:**
   ```typescript
   await window.electronAPI.startRecording();
   ```
 
 **`stopRecording()`**
-- **Returns:** `Promise<string>` (transcription result text)
-- **Description:** Stops audio capture and returns the transcription
+- **Returns:** `Promise<{ success: boolean }>`
+- **Description:** Acknowledges the stop request and keeps the worker running; transcription arrives per audio chunk via `transcribeAudio` while recording
 - **Example:**
   ```typescript
-  const transcription = await window.electronAPI.stopRecording();
-  console.log('Transcription:', transcription);
+  await window.electronAPI.stopRecording();
   ```
 
 #### Backend Status
@@ -575,11 +573,8 @@ All Electron APIs are exposed via `window.electronAPI` with namespaced `omsat:` 
 
 **`on(event: string, callback: (event, ...args) => void)`**
 
-Valid event channels:
-- `audio-level` - Audio level (0-255)
-- `transcription-chunk` - Partial transcription text
-- `recording-state` - Recording status changes
-- `backend-status` - Backend status updates ('ready' | 'loading' | 'stopped')
+Valid event channels (the only ones the main process emits; audio levels are computed renderer-side from WebAudio):
+- `backend-status` - Backend status updates
 - `backend-progress` - Progress updates with percent and message
 
 **Example:**

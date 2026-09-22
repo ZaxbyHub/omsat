@@ -1,46 +1,21 @@
-import { contextBridge, ipcRenderer, IpcRendererEvent } from 'electron'
+import { contextBridge, ipcRenderer } from 'electron'
+import type { BackendInfo, BackendStatus, InferenceResult, VocabularyData } from './electronAPI'
 
-interface AudioDevice {
-  deviceId: string
-  label: string
-  kind: MediaDeviceKind
-}
+// Channels the main process actually emits via webContents.send (issue #14:
+// the three never-emitted entries — audio-level, transcription-chunk,
+// recording-state — were removed; the renderer computes audio levels locally).
+const validChannels = ['backend-status', 'backend-progress']
 
-interface BackendInfo {
-  runtime: string
-  device: string
-  model: string
-  ready: boolean
-  status: string
-  message: string
-}
-
-// Worker protocol v2 (issue #12): transcription results/errors arrive as the
-// payload of a correlated {"id","type","result","v":1} envelope over the
-// worker's stdio; main unwraps them before this IPC surface sees them.
-interface InferenceResult {
-  text?: string
-  confidence?: number | null
-  latency_ms?: number
-  error?: string
-  code?: string
-  error_type?: string
-}
-
-// Custom API structure
+// Custom API structure — the single bridge to the omsat:* IPC registry.
+// Types come from electronAPI.d.ts, the single source of truth (issue #14).
 const api = {
-  getAudioDevices: (): Promise<AudioDevice[]> => {
-    // In Electron, we can use navigator.mediaDevices in renderer directly
-    // This method is kept for API compatibility if needed, or can be removed
-    // But since the frontend hooks use navigator, this might be unused.
-    return Promise.resolve([])
-  },
-
   startRecording: (): Promise<void> => ipcRenderer.invoke('omsat:startRecording'),
 
-  stopRecording: (): Promise<string> => ipcRenderer.invoke('omsat:stopRecording'),
+  stopRecording: (): Promise<{ success: boolean }> => ipcRenderer.invoke('omsat:stopRecording'),
 
   getBackendInfo: (): Promise<BackendInfo> => ipcRenderer.invoke('omsat:getBackendInfo'),
+
+  getBackendStatus: (): Promise<BackendStatus> => ipcRenderer.invoke('omsat:getBackendStatus'),
 
   transcribeAudio: (audioBuffer: Uint8Array): Promise<InferenceResult> =>
     ipcRenderer.invoke('omsat:transcribeAudio', audioBuffer),
@@ -51,24 +26,30 @@ const api = {
   deleteVocabularyTerm: (spoken: string): Promise<void> =>
     ipcRenderer.invoke('omsat:deleteVocabularyTerm', spoken),
 
-  getVocabularyTerms: (): Promise<any> => ipcRenderer.invoke('omsat:getVocabularyTerms'),
+  getVocabularyTerms: (): Promise<VocabularyData> => ipcRenderer.invoke('omsat:getVocabularyTerms'),
 
   clearTranscript: (): Promise<void> => ipcRenderer.invoke('omsat:clearTranscript'),
 
-  restartBackend: (): Promise<void> => ipcRenderer.invoke('omsat:restartBackend'),
+  restartBackend: (): Promise<{ success: boolean }> => ipcRenderer.invoke('omsat:restartBackend'),
 
-  setAlwaysOnTop: (enabled: boolean): Promise<void> => ipcRenderer.invoke('omsat:setAlwaysOnTop', enabled),
+  setAlwaysOnTop: (enabled: boolean): Promise<{ success: boolean }> =>
+    ipcRenderer.invoke('omsat:setAlwaysOnTop', enabled),
 
-  // Event listeners
-  on: (channel: string, callback: (event: IpcRendererEvent, ...args: any[]) => void): void => {
-    const validChannels = ['audio-level', 'transcription-chunk', 'recording-state', 'backend-status', 'backend-progress']
+  // Event listeners — `on` returns a working unsubscribe closure (issue #14);
+  // `off` is retained for back-compat with existing renderer call sites.
+  on: (...args: unknown[]) => {
+    const [channel, callback] = args as [string, (event: unknown, ...rest: unknown[]) => void]
     if (validChannels.includes(channel)) {
       ipcRenderer.on(channel, callback)
+      return () => {
+        ipcRenderer.removeListener(channel, callback)
+      }
     }
+    return () => {}
   },
-  
-  off: (channel: string, callback: (event: IpcRendererEvent, ...args: any[]) => void): void => {
-    const validChannels = ['audio-level', 'transcription-chunk', 'recording-state', 'backend-status', 'backend-progress']
+
+  off: (...args: unknown[]) => {
+    const [channel, callback] = args as [string, (event: unknown, ...rest: unknown[]) => void]
     if (validChannels.includes(channel)) {
       ipcRenderer.removeListener(channel, callback)
     }

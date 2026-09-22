@@ -20,12 +20,9 @@ All Electron APIs are namespaced with the `omsat:` prefix for security and isola
 
 ## Audio Recording
 
-### `startRecording(deviceId?: string): Promise<void>`
+### `startRecording(): Promise<void>`
 
 Starts audio recording with the microphone.
-
-**Parameters:**
-- `deviceId` (optional) - Specific audio device ID
 
 **Behavior:**
 - Requests microphone access via system dialog
@@ -40,39 +37,18 @@ await window.electronAPI.startRecording();
 
 ---
 
-### `stopRecording(): Promise<string>`
+### `stopRecording(): Promise<{ success: boolean }>`
 
-Stops recording and returns the transcription.
+Acknowledges the stop request. Recording is chunked: audio is transcribed
+during recording via `transcribeAudio`, and stopping intentionally keeps the
+worker alive.
 
 **Returns:**
-- `Promise<string>` - Transcribed text from the audio chunk
-
-**Behavior:**
-- Flushes any pending audio buffer
-- Transcribes the audio using the Whisper model
-- Applies post-processing (stitching, vocabulary corrections)
+- `Promise<{ success: boolean }>` - Acknowledgement that stop was processed
 
 **Example:**
 ```typescript
-const transcription = await window.electronAPI.stopRecording();
-console.log('Transcription:', transcription);
-```
-
----
-
-### `getAudioDevices(): Promise<AudioDevice[]>`
-
-Returns a list of available audio input devices.
-
-**Returns:**
-- `Promise<AudioDevice[]>` - Array of audio devices with `deviceId`, `label`, and `kind`
-
-**Example:**
-```typescript
-const devices = await window.electronAPI.getAudioDevices();
-devices.forEach(device => {
-  console.log(`${device.label}: ${device.deviceId}`);
-});
+await window.electronAPI.stopRecording();
 ```
 
 ---
@@ -85,7 +61,7 @@ Manually restarts the Python worker process.
 
 **When to Use:**
 - Worker crashes or becomes unresponsive
-- After updating the Whisper model to trigger warmup recreation
+- After updating the MedASR model to trigger warmup recreation
 - Manual recovery via UI Retry button
 
 **Returns:**
@@ -123,9 +99,11 @@ Returns information about the backend runtime.
 ```typescript
 {
   runtime: string          // "Electron/Node"
-  device: string           // "CPU/OpenVINO"
-  model: string            // "OMSAT-C Medical Whisper"
+  device: string           // "CPU (sherpa-onnx)" or "CPU (OpenVINO)"
+  model: string            // "MedASR CTC INT8 (sherpa-onnx)" or "MedASR LASR-CTC FP32 (OpenVINO)"
   ready: boolean           // Is backend ready for transcription?
+  status: string           // Cached status message ('ready' | 'loading' | 'stopped' | ...)
+  message: string          // Cached human-readable status detail
 }
 ```
 
@@ -176,7 +154,7 @@ switch (status.status) {
 
 ### `transcribeAudio(audioBuffer: Uint8Array): Promise<InferenceResult>`
 
-Transcribes audio data using the Whisper model.
+Transcribes audio data using the MedASR model.
 
 **Parameters:**
 - `audioBuffer` - WAV-formatted audio as `Uint8Array`
@@ -185,18 +163,23 @@ Transcribes audio data using the Whisper model.
 ```typescript
 {
   text?: string           // Transcribed text
-  confidence?: number     // Confidence score (0.0 - 1.0)
+  confidence?: number | null  // Confidence score (0.0 - 1.0; null when unavailable)
   latency_ms?: number     // Processing time in milliseconds
   error?: string          // Error message (if transcription failed)
+  code?: string           // Structured error code (e.g. AUDIO_LOAD_FAILED, INFERENCE_FAILED)
+  error_type?: string     // Structured error classification from the worker
 }
 ```
 
 **Behavior:**
-1. Validates audio buffer (max 100MB, WAV format)
-2. Saves buffer to temp file
-3. Sends request to Python worker
-4. Waits for transcription response (10s timeout)
-5. Cleans up temp file
+1. Validates audio buffer (max 100MB, WAV `RIFF` magic bytes)
+2. Streams the WAV bytes to the Python worker over stdin with a correlated
+   request id (binary framing — the main process writes NO temp file;
+   any `temp_audio` files are owned and swept by the worker)
+3. Waits for the worker's transcription response; the per-request timeout
+   scales with in-flight load (`TRANSCRIBE_TIMEOUT_MS × max(1, inFlight)`)
+4. Returns the worker's structured result, or an error object with
+   `error`/`code`/`error_type` fields on failure
 
 **Example:**
 ```typescript
@@ -292,18 +275,16 @@ await window.electronAPI.clearTranscript();
 
 ## Event Listeners
 
-### `on(channel: string, callback: (event, ...args) => void): void`
+### `on(channel: string, callback: (event, ...args) => void): () => void`
 
-Registers an event listener.
+Registers an event listener and returns an unsubscribe function.
 
-**Valid Channels:**
+**Valid Channels** (the only channels the main process emits; audio levels
+are computed renderer-side from WebAudio — there is no `audio-level` event):
 
 | Channel | Description | Data |
 |---------|-------------|------|
-| `audio-level` | Audio level updates | `number` (0-255) |
-| `transcription-chunk` | Partial transcription | `string` |
-| `recording-state` | Recording status changes | `{ isRecording: boolean }` |
-| `backend-status` | Backend status updates | `{ status, ready, running }` |
+| `backend-status` | Backend status updates | `{ status, message, error?, detail? }` |
 | `backend-progress` | Progress updates | `{ percent, message }` |
 
 **Example:**
@@ -312,16 +293,6 @@ Registers an event listener.
 window.electronAPI.on('backend-progress', (event, data) => {
   console.log(`Progress: ${data.percent}% - ${data.message}`);
   updateProgressBar(data.percent);
-});
-
-// Audio level
-window.electronAPI.on('audio-level', (event, level) => {
-  setAudioLevel(level);
-});
-
-// Recording state
-window.electronAPI.on('recording-state', (event, state) => {
-  setIsRecording(state.isRecording);
 });
 
 // Backend status
@@ -342,10 +313,13 @@ const callback = (event, data) => {
   console.log(data);
 };
 
-window.electronAPI.on('audio-level', callback);
+// `on` returns a unsubscribe closure...
+const unsubscribe = window.electronAPI.on('backend-status', callback);
+unsubscribe();
 
-// Later, remove the listener
-window.electronAPI.off('audio-level', callback);
+// ...or remove a listener with `off` (retained for back-compat)
+window.electronAPI.on('backend-status', callback);
+window.electronAPI.off('backend-status', callback);
 ```
 
 ---
@@ -354,33 +328,25 @@ window.electronAPI.off('audio-level', callback);
 
 All API methods return Promises that can reject. Always use `try/catch` to handle errors.
 
-**Common Error Codes:**
+**Error surfaces** (how error codes actually reach the renderer):
 
-| Code | Description |
-|------|-------------|
-| `PYTHON_NOT_FOUND` | Python interpreter not found |
-| `PYTHON_INVALID` | Python executable is invalid |
-| `PYTHON_EXEC_FAILED` | Failed to execute Python script |
-| `PYTHON_TIMEOUT` | Worker startup exceeded timeout |
-| `AUDIO_LOAD_FAILED` | Audio file cannot be loaded |
-| `INFERENCE_FAILED` | Model inference failed |
+| Surface | Codes | Notes |
+|---------|-------|-------|
+| `transcribeAudio` result fields | `AUDIO_LOAD_FAILED`, `INFERENCE_FAILED`, … | Worker failures arrive as RESOLVED result objects with `error`/`code`/`error_type` fields — check `result.error`, not a rejected promise |
+| Any invoke method's result | `INTERNAL_ERROR` | The error boundary catches unhandled handler exceptions and the invoke RESOLVES with `{ error: "Internal error in <name>", code: "INTERNAL_ERROR", message }` — it does not reject |
+| `backend-status` events | `PYTHON_NOT_FOUND`, startup errors | Worker startup failures arrive as event payloads (`{ status, message, error, detail? }`), not invoke results |
 
 **Example:**
 ```typescript
-try {
-  const transcription = await window.electronAPI.stopRecording();
-  console.log('Transcription:', transcription);
-} catch (error) {
-  console.error('Recording error:', error);
-
-  // Handle specific error types
-  if (error.code === 'PYTHON_NOT_FOUND') {
-    alert('Python is not installed or not in PATH');
-  } else if (error.code === 'AUDIO_LOAD_FAILED') {
-    alert('Failed to load audio file');
-  } else {
-    alert('An error occurred: ' + error.message);
-  }
+const wavBuffer = encodeAudioToWav(audioData); // Custom function
+const result = await window.electronAPI.transcribeAudio(wavBuffer);
+if (result.code === 'INTERNAL_ERROR') {
+  // Unhandled main-process exception: the invoke RESOLVED with the
+  // error-boundary envelope rather than rejecting.
+  alert('Unexpected error: ' + result.message);
+} else if (result.error) {
+  // Worker failures resolve here with structured fields
+  console.error('Transcription failed:', result.error, result.code, result.error_type);
 }
 ```
 
@@ -396,7 +362,6 @@ import { useState, useEffect } from 'react';
 export function RecordingComponent() {
   const [isRecording, setIsRecording] = useState(false);
   const [transcription, setTranscription] = useState('');
-  const [audioLevel, setAudioLevel] = useState(0);
   const [backendReady, setBackendReady] = useState(false);
   const [progress, setProgress] = useState(0);
 
@@ -418,13 +383,6 @@ export function RecordingComponent() {
     });
   }, []);
 
-  // Handle audio level
-  useEffect(() => {
-    window.electronAPI.on('audio-level', (event, level) => {
-      setAudioLevel(level);
-    });
-  }, []);
-
   const startRecording = async () => {
     try {
       await window.electronAPI.startRecording();
@@ -436,8 +394,9 @@ export function RecordingComponent() {
 
   const stopRecording = async () => {
     try {
-      const text = await window.electronAPI.stopRecording();
-      setTranscription(text);
+      // Stopping keeps the worker alive; transcription arrives per-chunk
+      // through `transcribeAudio` while recording.
+      await window.electronAPI.stopRecording();
       setIsRecording(false);
     } catch (error) {
       console.error('Failed to stop recording:', error);

@@ -1,19 +1,16 @@
 /**
  * OMSAT-C Electron API Type Definitions
  *
- * This file defines the TypeScript interfaces for the Electron IPC API
- * exposed via window.electronAPI. All API methods are namespaced with
- * the 'omsat:' prefix for channel isolation and security.
+ * Single source of truth for the renderer-facing IPC surface (issue #14):
+ * these interfaces describe what the main-process handlers ACTUALLY return,
+ * and src/preload/index.ts imports its types from here instead of
+ * redeclaring them. All API methods are namespaced with the 'omsat:'
+ * prefix for channel isolation and security.
+ *
+ * The static registry contract (src/main/__tests__/ipc-registry.test.ts)
+ * cross-checks this file against the preload bridge, the ValidIpcNamespaces
+ * registry, and API.md — keep the four layers in lockstep.
  */
-
-/**
- * Audio device information
- */
-export interface AudioDevice {
-  deviceId: string
-  label: string
-  kind: MediaDeviceKind
-}
 
 /**
  * Backend information response
@@ -23,16 +20,21 @@ export interface BackendInfo {
   device: string
   model: string
   ready: boolean
+  status: string
+  message: string
 }
 
 /**
- * Transcription result
+ * Transcription result (worker protocol v2, issue #12): errors carry the
+ * structured code/error_type the worker envelope provides.
  */
 export interface InferenceResult {
   text?: string
-  confidence?: number
+  confidence?: number | null
   latency_ms?: number
   error?: string
+  code?: string
+  error_type?: string
 }
 
 /**
@@ -72,21 +74,14 @@ export interface ElectronAPI {
 
   /**
    * Start audio recording
-   * @param deviceId - Optional specific audio device ID
    */
-  startRecording(deviceId?: string): Promise<void>
+  startRecording(): Promise<void>
 
   /**
-   * Stop audio recording and get transcription
-   * @returns Transcription result text
+   * Stop audio recording. The main-side handler is a deliberate no-op that
+   * keeps the worker running; it acknowledges with a success flag.
    */
-  stopRecording(): Promise<string>
-
-  /**
-   * Get list of available audio devices
-   * @returns Array of audio devices
-   */
-  getAudioDevices(): Promise<AudioDevice[]>
+  stopRecording(): Promise<{ success: boolean }>
 
   // --- Backend Control ---
 
@@ -122,7 +117,7 @@ export interface ElectronAPI {
 
   /**
    * Get backend information
-   * @returns BackendInfo with runtime, device, model, and ready status
+   * @returns BackendInfo with runtime, device, model, readiness, and cached status
    */
   getBackendInfo(): Promise<BackendInfo>
 
@@ -171,7 +166,8 @@ export interface ElectronAPI {
   deleteVocabularyTerm(spoken: string): Promise<void>
 
   /**
-   * Get all vocabulary corrections
+   * Get all vocabulary corrections (served live: an add/delete is visible
+   * to the next call without a restart)
    * @returns Vocabulary data with corrections dictionary
    */
   getVocabularyTerms(): Promise<VocabularyData>
@@ -187,35 +183,29 @@ export interface ElectronAPI {
    * Register an event listener
    * @param channel - Event channel name
    * @param callback - Callback function receiving event and data
+   * @returns An unsubscribe function that removes the listener
    *
-   * Valid channels:
-   * - 'audio-level' - Audio level (0-255)
-   * - 'transcription-chunk' - Partial transcription text
-   * - 'recording-state' - Recording status changes
+   * Valid channels (the only ones the main process emits):
    * - 'backend-status' - Backend status updates ('ready' | 'loading' | 'stopped')
    * - 'backend-progress' - Progress updates with percent and message
    *
    * @example
    * ```typescript
-   * window.electronAPI.on('backend-progress', (event, data) => {
+   * const unsubscribe = window.electronAPI.on('backend-progress', (event, data) => {
    *   console.log(`Progress: ${data.percent}% - ${data.message}`);
    * });
+   * // Later:
+   * unsubscribe();
    * ```
    */
-  on(
-    channel: string,
-    callback: (event: any, ...args: any[]) => void
-  ): void
+  on(channel: string, callback: (event: any, ...args: any[]) => void): () => void
 
   /**
    * Remove an event listener
    * @param channel - Event channel name
    * @param callback - Previously registered callback function
    */
-  off(
-    channel: string,
-    callback: (event: any, ...args: any[]) => void
-  ): void
+  off(channel: string, callback: (event: any, ...args: any[]) => void): void
 }
 
 // Type definition for global window object

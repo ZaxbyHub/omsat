@@ -14,6 +14,18 @@ import {
 	type LifecycleDeps,
 } from "./worker-lifecycle";
 import {
+	createVocabularyStore,
+	validateVocabularyAction,
+	VocabularyActionSchema,
+	type VocabularyData,
+} from "./vocabulary";
+import {
+	createIpcGuard,
+	createIpcHandlerRegistrar,
+	isSafeExternalUrl,
+	validateIpcNamespace,
+} from "./ipc-registry";
+import {
 	app,
 	BrowserWindow,
 	ipcMain,
@@ -131,9 +143,13 @@ function writePidRecord(pid: number, exe: string): void {
 	}
 }
 
-// Vocabulary cache (declared early to avoid TDZ - used in logging setup)
-let vocabularyCache: { version?: string; corrections?: Record<string, string>; error?: string } | null = null;
-let vocabCachePath: string | null = null;
+// Vocabulary store (issue #14): atomic tmp+rename writes, a live in-memory
+// cache that add/delete/get share, and the worker notification — one
+// primitive instead of three drifting code paths.
+const vocabularyStore = createVocabularyStore({
+	vocabPath: join(app.getPath("userData"), "user_vocab.json"),
+	notifyWorker: notifyPythonWorkerVocabChanged,
+});
 
 // Memory tracking for process metrics (tracks delta, not absolute value)
 let lastReportedMemoryMB = 0;
@@ -162,16 +178,8 @@ function withErrorBoundary<T>(
 	};
 }
 
-// CRITICAL: IPC handler isolation - validates namespaces before handling (S2-04)
-function validateIpcNamespace(channel: string): boolean {
-	if (!ValidIpcNamespaces.has(channel)) {
-		console.warn(
-			`[Security] Attempt to access unauthorized IPC channel: ${channel}`,
-		);
-		return false;
-	}
-	return true;
-}
+// CRITICAL: IPC handler isolation - namespace validation moved to
+// ./ipc-registry (issue #14, the single registry source)
 
 // CRITICAL: Worker integrity verification (S2-05)
 // Pre-computed SHA-256 hash of the Python worker script (LF-normalized)
@@ -279,9 +287,8 @@ if (!existsSync(logDir)) {
 }
 const mainLogFile = join(logDir, "main.log");
 
-// Initialize vocabulary cache
-vocabCachePath = join(userDataPath, "user_vocab.json");
-loadVocabularyCache();
+// Initialize vocabulary (eager startup load; mutations keep the same cache live)
+vocabularyStore.load();
 
 // Override console methods to also write to file
 const originalConsoleError = console.error;
@@ -319,25 +326,6 @@ console.error = (...args: unknown[]) => writeToLog("ERROR", ...args);
 
 console.log(`[Main] Logging to ${mainLogFile}`);
 
-/**
- * Load vocabulary from cache file and return cached version
- * Parses JSON only once at startup
- */
-function loadVocabularyCache(): void {
-	try {
-		if (vocabCachePath && existsSync(vocabCachePath)) {
-			const data = JSON.parse(readFileSync(vocabCachePath, "utf-8"));
-			vocabularyCache = VocabularyResponseSchema.parse(data);
-			console.log(`[Vocabulary] Loaded ${Object.keys(vocabularyCache.corrections || {}).length} corrections from cache`);
-		} else {
-			vocabularyCache = { version: "1.0", corrections: {} };
-		}
-	} catch (err) {
-		console.error("[Vocabulary] Failed to load vocabulary cache, using empty dict:", err);
-		vocabularyCache = { version: "1.0", corrections: {} };
-	}
-}
-
 // IPC Type Definitions
 
 // CRITICAL: Zod schemas for type-safe JSON deserialization (S2-02)
@@ -359,38 +347,11 @@ function validateTranscriptionEnvelope(payload: Record<string, unknown>): boolea
 	return TranscriptionResponseSchema.safeParse(payload).success;
 }
 
-const VocabularyResponseSchema = z
-	.object({
-		version: z.string().optional(),
-		corrections: z.record(z.string()).optional(),
-		error: z.string().optional(),
-	})
-	.strict();
+// Vocabulary schema + mutation primitive moved to ./vocabulary (issue #14)
 
 // Input validation schemas (S2-03)
-const VocabularyActionSchema = z.enum(["get", "add", "delete"]);
-const VocabularyAddInputSchema = z.object({
-	spoken: z.string().min(1).max(100),
-	correct: z.string().min(1).max(100),
-});
-const VocabularyDeleteInputSchema = z.object({
-	spoken: z.string().min(1),
-});
-
-// IPC namespace validation (S2-04)
-const ValidIpcNamespaces = new Set([
-	"omsat:startRecording",
-	"omsat:stopRecording",
-	"omsat:transcribeAudio",
-	"omsat:getBackendInfo",
-	"omsat:getBackendStatus",
-	"omsat:addVocabularyTerm",
-	"omsat:deleteVocabularyTerm",
-	"omsat:getVocabularyTerms",
-	"omsat:clearTranscript",
-	"omsat:restartBackend",
-	"omsat:setAlwaysOnTop",
-]);
+// IPC namespace validation (S2-04): the ValidIpcNamespaces registry moved to
+// ./ipc-registry (issue #14, single registry source)
 
 // Startup Error Type Definition
 interface StartupError {
@@ -412,11 +373,7 @@ interface TranscriptionResponse {
 	code?: string;
 }
 
-interface VocabularyResponse {
-	version?: string;
-	corrections?: Record<string, string>;
-	error?: string;
-}
+// VocabularyData lives in ./vocabulary (single source, issue #14)
 
 interface BackendInfoResponse {
 	runtime: string;
@@ -1506,58 +1463,16 @@ const handleTranscribeWithErrorBoundary = withErrorBoundary(
 function validateTranscribeInput(
 	audioBuffer: unknown,
 ): audioBuffer is Uint8Array {
-	return (
-		audioBuffer !== null &&
-		typeof audioBuffer === "object" &&
-		typeof audioBuffer.length === "number" &&
-		audioBuffer.length >= 0
-	);
-}
-
-/**
- * CRITICAL: Input validation middleware for vocabulary handlers (S2-03)
- */
-function validateVocabularyAction(
-	action: unknown,
-	...args: unknown[]
-): { valid: boolean; sanitized?: unknown[] } {
-	// Validate action
-	const actionResult = VocabularyActionSchema.safeParse(action);
-	if (!actionResult.success) {
-		console.warn("[Security] Invalid vocabulary action:", actionResult.error);
-		return { valid: false };
+	if (audioBuffer === null || typeof audioBuffer !== "object") {
+		return false;
 	}
-
-	// Validate arguments based on action type
-	if (actionResult.data === "get") {
-		return { valid: true, sanitized: [] };
+	// CRITICAL: Require a real binary view or array (issue #14) — the old
+	// duck-typed `.length` check let any `{ length: N }` object through.
+	if (!ArrayBuffer.isView(audioBuffer) && !Array.isArray(audioBuffer)) {
+		return false;
 	}
-
-	if (actionResult.data === "add") {
-		const addResult = VocabularyAddInputSchema.safeParse(args);
-		if (!addResult.success) {
-			console.warn("[Security] Invalid vocabulary add input:", addResult.error);
-			return { valid: false };
-		}
-		return {
-			valid: true,
-			sanitized: [addResult.data.spoken, addResult.data.correct],
-		};
-	}
-
-	if (actionResult.data === "delete") {
-		const deleteResult = VocabularyDeleteInputSchema.safeParse(args);
-		if (!deleteResult.success) {
-			console.warn(
-				"[Security] Invalid vocabulary delete input:",
-				deleteResult.error,
-			);
-			return { valid: false };
-		}
-		return { valid: true, sanitized: [deleteResult.data.spoken] };
-	}
-
-	return { valid: false };
+	const length = (audioBuffer as { length: unknown }).length;
+	return typeof length === "number" && length >= 0;
 }
 
 /**
@@ -1769,8 +1684,8 @@ async function handleGetBackendInfo(): Promise<BackendInfoResponse> {
 		runtime: "Electron/Node",
 		device: isSherpa ? "CPU (sherpa-onnx)" : "CPU (OpenVINO)",
 		model: isSherpa
-			? "MedASR CTC INT8 — Clinical Dictation"
-			: "Whisper Small Medical (OpenVINO)",
+			? "MedASR CTC INT8 (sherpa-onnx)"
+			: "MedASR LASR-CTC FP32 (OpenVINO)",
 		ready: backendReady,
 		// Include cached status so renderer can recover state missed before listener registered
 		status: lastBackendStatus.status,
@@ -1849,9 +1764,7 @@ async function handleVocabulary(
 	_event: IpcMainInvokeEvent,
 	action: string,
 	...args: unknown[]
-): Promise<VocabularyResponse | boolean> {
-	const vocabPath = join(app.getPath("userData"), "user_vocab.json");
-
+): Promise<VocabularyData | boolean> {
 	// SECURITY: Parse and validate action using Zod schema
 	const actionResult = VocabularyActionSchema.safeParse(action);
 	if (!actionResult.success) {
@@ -1860,11 +1773,11 @@ async function handleVocabulary(
 
 	const validatedAction = actionResult.data;
 
- 	// Get: Return cached vocabulary
- 	if (validatedAction === "get") {
- 		// Return cached vocabulary instead of parsing file every time
- 		return vocabularyCache || { version: "1.0", corrections: {} };
- 	}
+	// Get: serve the live cache — add/delete mutate the same object this
+	// returns, so a mutation is visible to the very next get (issue #14).
+	if (validatedAction === "get") {
+		return vocabularyStore.getVocabulary();
+	}
 
 	// Add: Add new correction term
 	if (validatedAction === "add") {
@@ -1887,32 +1800,16 @@ async function handleVocabulary(
 		// biome-ignore lint/suspicious/noControlCharactersInRegex: Intentional security measure to block control characters
 		const sanitizedCorrect = correct.replace(/[\x00-\x1F\x7F]/g, "");
 
-		// Load existing vocabulary or create default
-		let vocab: VocabularyResponse;
-		if (existsSync(vocabPath)) {
-			try {
-				const data = JSON.parse(readFileSync(vocabPath, "utf-8"));
-				vocab = VocabularyResponseSchema.parse(data); // Use Zod to validate existing data
-			} catch {
-				vocab = { version: "1.0", corrections: {} as Record<string, string> };
-			}
-		} else {
-			vocab = { version: "1.0", corrections: {} as Record<string, string> };
-		}
-
-		// Add new term
-		vocab.corrections[sanitizedSpoken] = sanitizedCorrect;
-
-		// Write to file with error handling
+		// Atomic write + live cache + worker notification (issue #14)
 		try {
-			writeFileSync(vocabPath, JSON.stringify(vocab, null, 2));
+			await vocabularyStore.mutateVocabulary((vocab) => ({
+				...vocab,
+				corrections: { ...vocab.corrections, [sanitizedSpoken]: sanitizedCorrect },
+			}));
 		} catch (err) {
 			console.error("[Vocabulary] Failed to write vocabulary:", err);
 			return { error: "Failed to save vocabulary" };
 		}
-
-		// Notify Python worker to reload vocabulary
-		notifyPythonWorkerVocabChanged();
 
 		return true;
 	}
@@ -1927,31 +1824,23 @@ async function handleVocabulary(
 			return { error: "Invalid input type" };
 		}
 
-		if (existsSync(vocabPath)) {
-			try {
-				const data = JSON.parse(readFileSync(vocabPath, "utf-8"));
-				const vocab = VocabularyResponseSchema.parse(data);
-
-				if (vocab.corrections?.[spoken]) {
-					delete vocab.corrections[spoken];
-
-					try {
-						writeFileSync(vocabPath, JSON.stringify(vocab, null, 2));
-					} catch (err) {
-						console.error("[Vocabulary] Failed to write vocabulary:", err);
-						return { error: "Failed to save vocabulary" };
-					}
-
-					// Notify Python worker to reload vocabulary
-					notifyPythonWorkerVocabChanged();
-
-					return true;
-				}
-			} catch (err) {
-				console.error("[Vocabulary] Failed to read vocabulary:", err);
-			}
+		if (!vocabularyStore.getVocabulary().corrections?.[spoken]) {
+			return false;
 		}
-		return false;
+
+		// Atomic write + live cache + worker notification (issue #14)
+		try {
+			await vocabularyStore.mutateVocabulary((vocab) => {
+				const corrections = { ...vocab.corrections };
+				delete corrections[spoken];
+				return { ...vocab, corrections };
+			});
+		} catch (err) {
+			console.error("[Vocabulary] Failed to write vocabulary:", err);
+			return { error: "Failed to save vocabulary" };
+		}
+
+		return true;
 	}
 
 	// Unknown action
@@ -1984,8 +1873,18 @@ function createWindow(): void {
 	});
 
 	mainWindow.webContents.setWindowOpenHandler((details) => {
-		shell.openExternal(details.url);
+		// Only hand http(s) URLs to the OS shell (issue #14): file:, javascript:,
+		// data:, and custom application schemes must never reach openExternal.
+		if (isSafeExternalUrl(details.url)) {
+			shell.openExternal(details.url);
+		}
 		return { action: "deny" };
+	});
+
+	// Navigation guard (issue #14): the renderer is an app surface, not a
+	// browser — block in-page navigations to any other origin.
+	mainWindow.webContents.on("will-navigate", (event) => {
+		event.preventDefault();
 	});
 
 	// Handle permission requests (microphone, clipboard, etc)
@@ -2058,8 +1957,11 @@ app.whenReady().then(async () => {
 		console.log("[Main] Microphone permission check skipped on Linux");
 	}
 
-	// Set app user model id for windows
-	electronApp.setAppUserModelId("com.electron");
+	// Set the app user model id for Windows. This must match the packaged
+	// appId in electron-builder.yml ("appId": "com.omsat.clinical") so
+	// taskbar grouping and notifications use the app's real identity
+	// (issue #14: the Electron scaffold default appId leaked here before).
+	electronApp.setAppUserModelId("com.omsat.clinical");
 
 	// Default open or close DevTools by F12 in development
 	// and ignore CommandOrControl + R in production.
@@ -2069,68 +1971,34 @@ app.whenReady().then(async () => {
 	});
 
 	/**
-	 * Validates IPC sender for secure API access
-	 * Only allows requests from renderer process
+	 * Sender guard + registrar (issue #14): the guard authenticates the
+	 * sender's IDENTITY (the main window's webContents), not just liveness;
+	 * the registrar performs the namespace + sender checks once instead of
+	 * eleven copy-pasted preambles. Rejection payloads are unchanged.
 	 */
-	function validateIpcSender(event: IpcMainInvokeEvent): boolean {
-		// CRITICAL: Security - Only allow calls from renderer (webContents)
-		if (!event.sender) {
-			return false;
-		}
+	const validateIpcSender = createIpcGuard({
+		getMainWindowId: () => mainWindow?.webContents.id ?? null,
+	});
 
-		// Verify sender is a webContents instance and not destroyed
-		const webContents = event.sender;
-		if (typeof webContents.isDestroyed !== "function") {
-			return false;
-		}
-
-		if (webContents.isDestroyed()) {
-			return false;
-		}
-
-		return true;
-	}
+	const registerIpcHandler = createIpcHandlerRegistrar({
+		ipcMain,
+		isValidNamespace: validateIpcNamespace,
+		validateSender: validateIpcSender,
+	});
 
 	// Register IPC handlers with security layers
-	// CRITICAL: Namespace validation + error boundaries (S2-04, S2-08)
+	// CRITICAL: Namespace validation + sender identity + error boundaries (S2-04, S2-08)
 
 	// Start recording - spawns worker
-	ipcMain.handle("omsat:startRecording", async (event) => {
-		// Validate namespace
-		if (!validateIpcNamespace("omsat:startRecording")) {
-			return { error: "Unauthorized IPC channel" };
-		}
-		// Validate sender
-		if (!validateIpcSender(event)) {
-			console.warn("[Security] Unauthorized startRecording attempt");
-			return { error: "Unauthorized access" };
-		}
-		return await handleStartRecordingWithErrorBoundary(event);
-	});
+	registerIpcHandler("omsat:startRecording", async (event) =>
+		handleStartRecordingWithErrorBoundary(event),
+	);
 
 	// Stop recording - no-op (keep worker running)
-	ipcMain.handle("omsat:stopRecording", async (event) => {
-		if (!validateIpcNamespace("omsat:stopRecording")) {
-			return { error: "Unauthorized IPC channel" };
-		}
-		if (!validateIpcSender(event)) {
-			console.warn("[Security] Unauthorized stopRecording attempt");
-			return { error: "Unauthorized access" };
-		}
-		return { success: true }; // No-op handler
-	});
+	registerIpcHandler("omsat:stopRecording", () => ({ success: true }));
 
 	// Transcribe audio - with input validation and error boundary
-	ipcMain.handle("omsat:transcribeAudio", async (event, audioBuffer) => {
-		// Validate namespace
-		if (!validateIpcNamespace("omsat:transcribeAudio")) {
-			return { error: "Unauthorized IPC channel" };
-		}
-		// Validate sender
-		if (!validateIpcSender(event)) {
-			console.warn("[Security] Unauthorized transcribeAudio attempt");
-			return { error: "Unauthorized access" };
-		}
+	registerIpcHandler("omsat:transcribeAudio", async (event, audioBuffer) => {
 		// Validate input
 		if (!validateTranscribeInput(audioBuffer)) {
 			console.warn("[Security] Invalid transcribeAudio input");
@@ -2140,38 +2008,17 @@ app.whenReady().then(async () => {
 	});
 
 	// Get backend info
-	ipcMain.handle("omsat:getBackendInfo", async (event) => {
-		if (!validateIpcNamespace("omsat:getBackendInfo")) {
-			return { error: "Unauthorized IPC channel" };
-		}
-		if (!validateIpcSender(event)) {
-			console.warn("[Security] Unauthorized getBackendInfo attempt");
-			return { error: "Unauthorized access" };
-		}
-		return await handleGetBackendInfoWithErrorBoundary(event);
-	});
+	registerIpcHandler("omsat:getBackendInfo", async (event) =>
+		handleGetBackendInfoWithErrorBoundary(event),
+	);
 
 	// Get backend status
-	ipcMain.handle("omsat:getBackendStatus", async (event) => {
-		if (!validateIpcNamespace("omsat:getBackendStatus")) {
-			return { error: "Unauthorized IPC channel" };
-		}
-		if (!validateIpcSender(event)) {
-			console.warn("[Security] Unauthorized getBackendStatus attempt");
-			return { error: "Unauthorized access" };
-		}
-		return await handleGetBackendStatusWithErrorBoundary(event);
-	});
+	registerIpcHandler("omsat:getBackendStatus", async (event) =>
+		handleGetBackendStatusWithErrorBoundary(event),
+	);
 
 	// Add vocabulary term - with input validation
-	ipcMain.handle("omsat:addVocabularyTerm", async (event, spoken, correct) => {
-		if (!validateIpcNamespace("omsat:addVocabularyTerm")) {
-			return { error: "Unauthorized IPC channel" };
-		}
-		if (!validateIpcSender(event)) {
-			console.warn("[Security] Unauthorized vocabulary add attempt");
-			return { error: "Unauthorized access" };
-		}
+	registerIpcHandler("omsat:addVocabularyTerm", (event, spoken, correct) => {
 		// Input validation middleware
 		const { valid, sanitized } = validateVocabularyAction(
 			"add",
@@ -2181,75 +2028,34 @@ app.whenReady().then(async () => {
 		if (!valid || !sanitized) {
 			return { error: "Invalid vocabulary input" };
 		}
-		return await handleVocabularyWithErrorBoundary(event, "add", ...sanitized);
+		return handleVocabularyWithErrorBoundary(event, "add", ...sanitized);
 	});
 
 	// Delete vocabulary term - with input validation
-	ipcMain.handle("omsat:deleteVocabularyTerm", async (event, spoken) => {
-		if (!validateIpcNamespace("omsat:deleteVocabularyTerm")) {
-			return { error: "Unauthorized IPC channel" };
-		}
-		if (!validateIpcSender(event)) {
-			console.warn("[Security] Unauthorized vocabulary delete attempt");
-			return { error: "Unauthorized access" };
-		}
+	registerIpcHandler("omsat:deleteVocabularyTerm", (event, spoken) => {
 		// Input validation middleware
 		const { valid, sanitized } = validateVocabularyAction("delete", spoken);
 		if (!valid || !sanitized) {
 			return { error: "Invalid vocabulary input" };
 		}
-		return await handleVocabularyWithErrorBoundary(
-			event,
-			"delete",
-			...sanitized,
-		);
+		return handleVocabularyWithErrorBoundary(event, "delete", ...sanitized);
 	});
 
 	// Get vocabulary terms
-	ipcMain.handle("omsat:getVocabularyTerms", async (event) => {
-		if (!validateIpcNamespace("omsat:getVocabularyTerms")) {
-			return { error: "Unauthorized IPC channel" };
-		}
-		if (!validateIpcSender(event)) {
-			console.warn("[Security] Unauthorized vocabulary get attempt");
-			return { error: "Unauthorized access" };
-		}
-		return await handleVocabularyWithErrorBoundary(event, "get");
-	});
+	registerIpcHandler("omsat:getVocabularyTerms", (event) =>
+		handleVocabularyWithErrorBoundary(event, "get"),
+	);
 
 	// Clear transcript - no-op (frontend handles state)
-	ipcMain.handle("omsat:clearTranscript", async (event) => {
-		if (!validateIpcNamespace("omsat:clearTranscript")) {
-			return { error: "Unauthorized IPC channel" };
-		}
-		if (!validateIpcSender(event)) {
-			console.warn("[Security] Unauthorized clearTranscript attempt");
-			return { error: "Unauthorized access" };
-		}
-		return { success: true };
-	});
+	registerIpcHandler("omsat:clearTranscript", () => ({ success: true }));
 
 	// Restart backend - with error boundary
-	ipcMain.handle("omsat:restartBackend", async (event) => {
-		if (!validateIpcNamespace("omsat:restartBackend")) {
-			return { error: "Unauthorized IPC channel" };
-		}
-		if (!validateIpcSender(event)) {
-			console.warn("[Security] Unauthorized restart attempt");
-			return { error: "Unauthorized access" };
-		}
-		return await handleRestartBackendWithErrorBoundary(event);
-	});
+	registerIpcHandler("omsat:restartBackend", async (event) =>
+		handleRestartBackendWithErrorBoundary(event),
+	);
 
 	// Always-on-top toggle
-	ipcMain.handle("omsat:setAlwaysOnTop", (event, enabled: unknown) => {
-		if (!validateIpcNamespace("omsat:setAlwaysOnTop")) {
-			return { error: "Unauthorized IPC channel" };
-		}
-		if (!validateIpcSender(event)) {
-			console.warn("[Security] Unauthorized setAlwaysOnTop attempt");
-			return { error: "Unauthorized access" };
-		}
+	registerIpcHandler("omsat:setAlwaysOnTop", (_event, enabled: unknown) => {
 		const schema = z.boolean();
 		const result = schema.safeParse(enabled);
 		if (!result.success) {
