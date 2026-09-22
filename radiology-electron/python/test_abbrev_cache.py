@@ -1,0 +1,98 @@
+"""Regression tests for the abbreviations mtime cache (omsat issue #15).
+
+Historical defect: load_abbreviations() re-opened and re-parsed
+abbreviations.json on every transcription request. It now mirrors the
+load_user_vocab mtime-keyed cache and is invalidated by reload_vocab.
+"""
+
+import json
+import os
+import sys
+import tempfile
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).parent))
+
+ABBREVS = {"hpi": "history of present illness", "cc": "chief complaint"}
+
+
+@pytest.fixture
+def iw():
+    """Import the worker module with a throwaway app-data directory."""
+    os.environ.setdefault(
+        "ELECTRON_USER_DATA_PATH", tempfile.mkdtemp(prefix="omsat-abbrev-")
+    )
+    import inference_worker as worker
+
+    yield worker
+
+
+@pytest.fixture
+def abbrev_file(iw, tmp_path):
+    """A abbreviations.json plus a module state pointing at it."""
+    path = tmp_path / "abbreviations.json"
+    path.write_text(json.dumps(ABBREVS), encoding="utf-8")
+    with patch.object(iw, "ABBREV_PATH", path):
+        iw._abbreviations_cache = None
+        iw._abbreviations_mtime = 0.0
+        yield path
+    iw._abbreviations_cache = None
+    iw._abbreviations_mtime = 0.0
+
+
+class TestAbbreviationsCache:
+    """AC8 (issue #15): second same-mtime read hits the cache."""
+
+    def test_second_read_hits_mtime_cache(self, iw, abbrev_file):
+        first = iw.load_abbreviations()
+        assert first == ABBREVS
+        with patch("builtins.open", wraps=open) as open_spy:
+            second = iw.load_abbreviations()
+        assert second == ABBREVS
+        # The cached second read must not re-open the file. (builtins.open is
+        # also used elsewhere during the run — assert the abbreviations path
+        # was never opened again.)
+        opened_paths = [str(c.args[0]) for c in open_spy.call_args_list if c.args]
+        assert not any(str(abbrev_file) == p for p in opened_paths), (
+            f"second load_abbreviations() re-opened {abbrev_file}; "
+            f"mtime cache is not effective (opened: {opened_paths})"
+        )
+
+    def test_mtime_change_triggers_reload(self, iw, abbrev_file):
+        iw.load_abbreviations()
+        # Force a new mtime (whole-second granularity on some filesystems).
+        st = abbrev_file.stat()
+        future = st.st_atime + 10, st.st_mtime + 10
+        os.utime(abbrev_file, future)
+        abbrev_file.write_text(json.dumps({"new": "term"}), encoding="utf-8")
+        reloaded = iw.load_abbreviations()
+        assert reloaded == {"new": "term"}
+
+    def test_reload_vocab_invalidates_abbreviations(self, iw, abbrev_file):
+        iw.load_abbreviations()
+        with patch.object(
+            iw, "load_user_vocab", return_value={}
+        ):
+            result = iw.handle_reload_vocab_request()
+        assert result == {"status": "ok", "vocab_count": 0}
+        # Cache was invalidated: the next load must re-open the file (with
+        # the mtime unchanged), proving invalidation rather than mtime expiry.
+        with patch("builtins.open", wraps=open) as open_spy:
+            iw.load_abbreviations()
+        opened_paths = [str(c.args[0]) for c in open_spy.call_args_list if c.args]
+        assert str(abbrev_file) in opened_paths, (
+            "reload_vocab did not invalidate the abbreviations cache"
+        )
+
+    def test_missing_file_returns_empty_dict(self, iw, tmp_path):
+        with patch.object(iw, "ABBREV_PATH", tmp_path / "absent.json"):
+            iw._abbreviations_cache = None
+            iw._abbreviations_mtime = 0.0
+            assert iw.load_abbreviations() == {}
+
+
+if __name__ == "__main__":
+    raise SystemExit("Run with pytest: python -m pytest test_abbrev_cache.py -q")

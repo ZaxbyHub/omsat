@@ -877,6 +877,9 @@ def _migrate_legacy_startup_state() -> None:
 # Run migration after logger is initialized
 _migrate_legacy_startup_state()
 
+# Issue #15: gap (seconds) after which a transcription starts a new session
+_TRANSCRIPTION_SESSION_GAP_SECONDS = 2.0
+
 # Global variables for model/processor
 _model = None  # type: Optional[Any]  # Will be openvino.CompiledModel or Any
 _last_transcript = ""
@@ -886,6 +889,30 @@ _user_vocab_cache = None
 _user_vocab_mtime = 0
 _user_vocab_path = None
 _vocab_regex_cache: dict = {}  # Pre-compiled patterns keyed by lowercased wrong term
+# Abbreviations cache (issue #15: mirrors the user-vocab mtime cache pattern)
+_abbreviations_cache = None  # type: Optional[Dict[str, str]]
+_abbreviations_mtime = 0.0
+# Transcription session tracking (issue #15: audio-tail session boundary)
+_last_transcription_activity = None  # type: Optional[float]
+# Operator-facing metrics emission throttle (issue #15)
+_last_metrics_emit = None  # type: Optional[float]
+
+
+def _is_new_transcription_session(now: Optional[float] = None) -> bool:
+    """Return True when this transcription starts a new session (issue #15).
+
+    A session boundary is the first transcription ever (e.g. the first request
+    after ready) or a gap of more than _TRANSCRIPTION_SESSION_GAP_SECONDS
+    since the previous transcription request. Records the arrival time either
+    way; transcribe() resets _last_audio_tail on a True return so audio from
+    a previous dictation session never bleeds into the next transcript.
+    """
+    global _last_transcription_activity
+    if now is None:
+        now = time.time()
+    last = _last_transcription_activity
+    _last_transcription_activity = now
+    return last is None or (now - last) > _TRANSCRIPTION_SESSION_GAP_SECONDS
 
 # ── Phase 1: Medical spell checker ────────────────────────────────────────────
 _symspell = None  # SymSpell instance, or False (load failed/unavailable)
@@ -2238,7 +2265,10 @@ def _load_sherpa_model() -> None:
     elapsed = time.time() - start
     _emit_progress(90, f"sherpa-onnx recognizer ready in {elapsed:.2f}s")
     logger.info(f"System — backend: sherpa-onnx | num_threads: {num_threads}")
-    _write_warmup_flag()
+    # Issue #15: this loader no longer writes the warmup flag. The historical
+    # write here recorded warmup completion BEFORE warmup() ran any inference,
+    # and warmup()'s valid-flag skip then suppressed the warmup entirely on
+    # the sherpa path. warmup() alone writes the flag, after real inference.
     _emit_event("ready", timestamp=time.time())
 
 
@@ -2505,15 +2535,31 @@ def validate_and_cleanup_ov_cache(cache_dir: str) -> bool:
 # Task 3.1: Add error handling with decorator for load_abbreviations
 @handle_io_errors(default_return={})
 def load_abbreviations() -> Dict[str, str]:
-    """Load abbreviation mappings from JSON file.
+    """Load abbreviation mappings from JSON file with mtime-keyed caching.
+
+    Issue #15: this used to re-read and re-parse the JSON on every request
+    (called per transcription from postprocess_results); it now mirrors the
+    load_user_vocab cache pattern — the file is only re-opened when its
+    mtime changed or the cache was invalidated (reload_vocab).
     Returns:
         Dictionary mapping abbreviation → expansion, or empty dict on error.
     """
+    global _abbreviations_cache, _abbreviations_mtime
     if not ABBREV_PATH.exists():
         logger.warning(
             f"Abbreviation file not found: {ABBREV_PATH}, returning empty dict"
         )
         return {}
+    try:
+        current_mtime = ABBREV_PATH.stat().st_mtime
+    except OSError as e:
+        logger.warning(f"Failed to stat abbreviation file {ABBREV_PATH}: {e}")
+        return {}
+    if (
+        _abbreviations_cache is not None
+        and current_mtime == _abbreviations_mtime
+    ):
+        return _abbreviations_cache
     try:
         with open(ABBREV_PATH, "r", encoding="utf-8") as f:
             data = json.load(f)
@@ -2522,11 +2568,20 @@ def load_abbreviations() -> Dict[str, str]:
             abbrevs = data["abbreviations"]
         else:
             abbrevs = data
+        _abbreviations_cache = abbrevs
+        _abbreviations_mtime = current_mtime
         logger.debug(f"Loaded {len(abbrevs)} abbreviations")
         return abbrevs
     except Exception as e:
         logger.warning(f"Failed to load abbreviations from {ABBREV_PATH}: {e}")
         return {}
+
+
+def invalidate_abbreviations_cache() -> None:
+    """Invalidate the abbreviations cache to force reload on next access."""
+    global _abbreviations_cache, _abbreviations_mtime
+    _abbreviations_cache = None
+    _abbreviations_mtime = 0.0
 
 
 def load_user_vocab(force_reload: bool = False) -> Dict[str, str]:
@@ -2830,6 +2885,37 @@ def stitch_transcripts(
     return stitched
 
 
+def _resample_to_16k(audio: np.ndarray, samplerate: int) -> np.ndarray:
+    """Resample audio to 16 kHz, preferring polyphase filtering (issue #15).
+
+    scipy.signal.resample_poly is O(n) and artifact-free for the rational
+    16000/samplerate ratios of real audio devices; the historical Fourier-domain
+    scipy.signal.resample call is kept only as the exception fallback. The
+    output length exactly matches the historical floor computation
+    (len * 16000 // samplerate) so downstream chunk handling is unchanged.
+    """
+    from fractions import Fraction
+
+    expected = len(audio) * 16000 // samplerate
+    try:
+        import scipy.signal
+
+        ratio = Fraction(16000, int(samplerate))
+        resampled = scipy.signal.resample_poly(
+            audio, ratio.numerator, ratio.denominator
+        )
+        if len(resampled) > expected:
+            resampled = resampled[:expected]
+        elif len(resampled) < expected:
+            resampled = np.pad(resampled, (0, expected - len(resampled)))
+        return resampled
+    except Exception as e:
+        logger.warning(f"resample_poly failed ({e}); falling back to resample")
+        import scipy.signal
+
+        return scipy.signal.resample(audio, int(expected))
+
+
 def preprocess_audio(
     audio_path: Optional[str] = None,
     pcm_data: Optional[bytes] = None,
@@ -2857,11 +2943,8 @@ def preprocess_audio(
             logger.error(f"Failed to decode WAV bytes: {e}")
             raise ValueError("Invalid WAV frame data") from e
         if samplerate != 16000:
-            import scipy.signal
-
             try:
-                samples = len(audio) * 16000 // samplerate
-                audio = scipy.signal.resample(audio, int(samples))
+                audio = _resample_to_16k(audio, samplerate)
             except Exception as e:
                 logger.error(f"Failed to resample audio: {e}")
                 raise RuntimeError("Audio resampling failed") from e
@@ -2883,11 +2966,8 @@ def preprocess_audio(
         logger.error(f"Failed to read audio file {audio_path}: {e}")
         raise OSError(f"Failed to read audio file: {audio_path}") from e
     if samplerate != 16000:
-        import scipy.signal
-
         try:
-            samples = len(audio) * 16000 // samplerate
-            audio = scipy.signal.resample(audio, int(samples))
+            audio = _resample_to_16k(audio, samplerate)
         except Exception as e:
             logger.error(f"Failed to resample audio: {e}")
             raise RuntimeError("Audio resampling failed") from e
@@ -3021,42 +3101,102 @@ def _get_symspell():
 
 
 def medical_spell_correct(text: str) -> str:
-    """Apply clinical spell correction via SymSpell. Falls through unchanged on failure."""
+    """Apply clinical spell correction via SymSpell. Falls through unchanged on failure.
+
+    Issue #15: when the phrase contains no digits, contiguous runs of eligible
+    words (none of the skip-rule shapes below) are batched through SymSpell's
+    lookup_compound in a single call; a phrase containing any digit — or a run
+    containing an ineligible word, or any lookup_compound failure — falls back
+    to the historical per-word lookup. Exact vocabulary hits are preserved by
+    both paths (distance-0 suggestions leave the word as-is).
+    """
     checker = _get_symspell()
     if checker is None or not text.strip():
         return text
     try:
         from symspellpy import Verbosity
 
-        words = text.split()
-        corrected = []
-        for word in words:
-            # Strip trailing punctuation for lookup, reattach after
-            stripped = word.rstrip(".,;:!?)")
-            trailing = word[len(stripped) :]
-            # Skip short words, numbers, abbreviations (all-caps ≥2 chars), hyphenated
-            if (
+        # Issue #15: batching applies only to digit-free phrases (the frozen
+        # C13 contract: "no digits in the phrase"), mirroring the issue design.
+        phrase_has_digit = any(ch.isdigit() for ch in text)
+
+        def _is_eligible(stripped: str) -> bool:
+            """Invert the historical per-word skip rules."""
+            return not (
                 len(stripped) <= 2
                 or stripped.isnumeric()
                 or (stripped.isupper() and len(stripped) >= 2)
                 or "-" in stripped
                 or "/" in stripped
-            ):
+            )
+
+        words = text.split()
+        corrected = []
+        run = []  # contiguous eligible [stripped, trailing, original] triples
+
+        def _flush_run_per_word() -> None:
+            for stripped, trailing, original in run:
+                suggestions = checker.lookup(
+                    stripped.lower(), Verbosity.CLOSEST, max_edit_distance=2
+                )
+                if suggestions and suggestions[0].distance > 0:
+                    fix = suggestions[0].term
+                    # Preserve original capitalization pattern
+                    if stripped[0].isupper() and not stripped.isupper():
+                        fix = fix.capitalize()
+                    elif stripped.isupper():
+                        fix = fix.upper()
+                    corrected.append(fix + trailing)
+                else:
+                    corrected.append(original)
+
+        def _flush_run_compound() -> None:
+            phrase = " ".join(stripped for stripped, _, _ in run)
+            try:
+                compound = checker.lookup_compound(phrase, 2)
+            except Exception:
+                _flush_run_per_word()
+                return
+            if compound and compound[0].distance > 0:
+                fixed_tokens = compound[0].term.split()
+                if len(fixed_tokens) == len(run):
+                    for (_, trailing, original), fix in zip(run, fixed_tokens):
+                        stripped = original.rstrip(".,;:!?)")
+                        # Preserve original capitalization pattern
+                        if stripped[:1].isupper() and not stripped.isupper():
+                            fix = fix.capitalize()
+                        corrected.append(fix + trailing)
+                else:
+                    # SymSpell resegmented the run differently — fall back.
+                    _flush_run_per_word()
+                return
+            if compound and compound[0].distance == 0:
+                # Exact hit — SymSpell returns the phrase unchanged.
+                corrected.extend(original for _, _, original in run)
+                return
+            _flush_run_per_word()
+
+        def _flush_run() -> None:
+            """Flush the current run exactly once — sole owner of run.clear()."""
+            if not run:
+                return
+            if phrase_has_digit:
+                _flush_run_per_word()
+            else:
+                _flush_run_compound()
+            run.clear()
+
+        for word in words:
+            # Strip trailing punctuation for lookup, reattach after
+            stripped = word.rstrip(".,;:!?)")
+            trailing = word[len(stripped) :]
+            if not _is_eligible(stripped):
+                # Issue #15: an ineligible word breaks the batch run.
+                _flush_run()
                 corrected.append(word)
                 continue
-            suggestions = checker.lookup(
-                stripped.lower(), Verbosity.CLOSEST, max_edit_distance=2
-            )
-            if suggestions and suggestions[0].distance > 0:
-                fix = suggestions[0].term
-                # Preserve original capitalization pattern
-                if stripped[0].isupper() and not stripped.isupper():
-                    fix = fix.capitalize()
-                elif stripped.isupper():
-                    fix = fix.upper()
-                corrected.append(fix + trailing)
-            else:
-                corrected.append(word)
+            run.append((stripped, trailing, word))
+        _flush_run()
         return " ".join(corrected)
     except Exception as e:
         logger.debug(f"Spell correction skipped: {e}")
@@ -3216,6 +3356,12 @@ def transcribe(
         Structure: {"text": str, "confidence": float, "latency_ms": int}
         Or error response: {"error": str, "code": str}
     """
+    global _last_audio_tail
+    # Issue #15: a new dictation session (first transcription after ready, or
+    # a >2s gap since the previous request) must not inherit the previous
+    # session's audio tail — cross-session audio bled into the next transcript.
+    if _is_new_transcription_session():
+        _last_audio_tail = None
     # ── Task 3.13: Request Tracing ───────────────────────────────────────────────
     request_id = RequestTracer.start_request(action="transcribe")
     start = time.time()
@@ -3278,7 +3424,8 @@ def transcribe(
     # phonemes at chunk boundaries, e.g. "CPU" → "PU" when "C" is in prev chunk).
     # CTC models use a smaller overlap (100ms) vs attention models (500ms) because
     # large overlaps cause stuttering with CTC but small ones prevent boundary cuts.
-    global _last_audio_tail
+    # (_last_audio_tail's global declaration is at the top of this function,
+    # alongside the issue-15 session-boundary reset.)
     current_audio = audio
     if INFERENCE_BACKEND == "sherpa":
         tail_samples = int(16000 * 0.1)  # 100ms — just enough for leading consonants
@@ -3384,9 +3531,10 @@ def warmup() -> None:
     max_retries = 3
     base_delay = 1.0  # seconds
 
-    _emit_progress(80, "Warming up engine...")
-    logger.debug("Warming up...")
-    _emit_progress(90, "Warming up inference engine...")
+    # Issue #15: the historical _emit_progress(80/90) calls that used to run
+    # here (before the retry loop) claimed "warming up inference engine" even
+    # when every attempt then failed; they are now emitted only after a
+    # successful inference, inside the try block below.
 
     # Attempt warmup with retry logic
     warmup_success = False
@@ -3403,9 +3551,15 @@ def warmup() -> None:
                     raise RuntimeError(result["error"])
             else:
                 mel_features = extract_mel_features(dummy_audio)
-                result = _model(mel_features)
+                # Issue #15: wrap inputs exactly like run_inference() — warmup
+                # must exercise the same model contract as serving (the
+                # historical positional call validated a different one).
+                result = _model({"input_features": mel_features})
             warmup_ms = int((time.time() - start_time) * 1000)
             logger.info(f"WARMUP_MS={warmup_ms}")
+            logger.debug("Warming up...")
+            _emit_progress(80, "Warming up engine...")
+            _emit_progress(90, "Warming up inference engine...")
             warmup_success = True
             break  # Success, exit retry loop
         except Exception as e:
@@ -3427,8 +3581,10 @@ def warmup() -> None:
     # Save flag only on success
     if warmup_success:
         try:
-            with open(warmup_flag_path, "w") as f:
-                f.write(f"completed at {time.strftime('%Y-%m-%d %H:%M:%S')}")
+            # Issue #15: the flag is now written only here — after successful
+            # warmup inference — and always through the atomic writer (the
+            # historical plain open(w) here could leave a torn flag).
+            _write_warmup_flag()
             logger.info(f"Warmup completion flag saved to {warmup_flag_path}")
         except Exception as e:
             logger.warning(f"Could not save warmup flag file: {e}")
@@ -3540,6 +3696,8 @@ def handle_reload_vocab_request() -> Dict:
         JSON response dict
     """
     invalidate_vocab_cache()
+    # Issue #15: reload_vocab invalidates the abbreviations cache too.
+    invalidate_abbreviations_cache()
     vocab = load_user_vocab(force_reload=True)
     return {"status": "ok", "vocab_count": len(vocab)}
 
@@ -3549,6 +3707,9 @@ def handle_ping_request() -> Dict:
     Returns:
         JSON response dict
     """
+    # Issue #15: piggyback operator-facing metrics on the ping heartbeat,
+    # throttled to once per _METRICS_EMIT_INTERVAL_SECONDS.
+    _maybe_emit_metrics("ping")
     return {"status": "pong", "timestamp": time.time()}
 
 
@@ -3576,6 +3737,12 @@ def handle_status_request() -> Dict:
 PROTOCOL_VERSION = 1
 _WORKER_EVENT_ID = "worker"
 _MAX_AUDIO_FRAME_BYTES = 100 * 1024 * 1024  # mirrors main's 100 MB guard
+# Issue #15: hard cap on a single stdin envelope line, enforced before parsing
+_MAX_ENVELOPE_BYTES = 1024 * 1024
+# Issue #15: run the log rotator every N dispatched requests
+_ROTATE_EVERY_N_REQUESTS = 50
+# Issue #15: minimum interval between operator-facing metrics events
+_METRICS_EMIT_INTERVAL_SECONDS = 30.0
 
 
 def _emit_event(kind: str, **fields: Any) -> None:
@@ -3597,6 +3764,60 @@ def _emit_backend_status(status: str, message: str, error: Optional[str] = None)
     _emit_event("backend-status", **fields)
 
 
+def _emit_backend_changed(from_backend: str, to_backend: str, reason: str) -> None:
+    """Emit a backend-changed event (issue #15: the silent sherpa→openvino
+    fallback flip in main() is now visible to the main process, which forwards
+    it to the renderer over the existing backend-status channel)."""
+    _emit_event(
+        "backend-changed",
+        **{"from": from_backend, "to": to_backend, "reason": reason},
+    )
+
+
+def _metrics_snapshot() -> Dict[str, Any]:
+    """Collect the operator-facing observability snapshot (issue #15)."""
+    snapshot: Dict[str, Any] = {}
+    try:
+        snapshot["metrics"] = MetricsCollector.get_stats()
+    except Exception as e:
+        snapshot["metrics"] = {"error": str(e)}
+    try:
+        snapshot["errors"] = ErrorTracker.get_stats()
+    except Exception as e:
+        snapshot["errors"] = {"error": str(e)}
+    try:
+        snapshot["requests"] = RequestTracer.get_stats()
+    except Exception as e:
+        snapshot["requests"] = {"error": str(e)}
+    return snapshot
+
+
+def _emit_metrics_event(trigger: str) -> None:
+    """Emit collected metrics/traces as an event/metrics envelope (issue #15).
+
+    The MetricsCollector/ErrorTracker/RequestTracer data was historically
+    logged only; this is the operator-facing emission path over the v2 event
+    channel. Never raises — observability must not break the caller.
+    """
+    try:
+        _emit_event("metrics", trigger=trigger, **_metrics_snapshot())
+    except Exception as e:
+        logger.debug(f"Metrics event emission skipped: {e}")
+
+
+def _maybe_emit_metrics(trigger: str) -> None:
+    """Emit an event/metrics envelope, throttled to once per interval (issue #15)."""
+    global _last_metrics_emit
+    now = time.time()
+    if (
+        _last_metrics_emit is not None
+        and (now - _last_metrics_emit) < _METRICS_EMIT_INTERVAL_SECONDS
+    ):
+        return
+    _last_metrics_emit = now
+    _emit_metrics_event(trigger)
+
+
 def _emit_progress(percent: int, message: str) -> None:
     """Dual-emit progress: the historical stderr log line (unchanged format)
     plus the structured stdout event envelope the main process now consumes."""
@@ -3607,6 +3828,24 @@ def _emit_progress(percent: int, message: str) -> None:
 def _envelope(req_id: str, kind: str, response: Dict[str, Any]) -> Dict[str, Any]:
     """Wrap a handler response dict in a v2 envelope correlated to req_id."""
     return {"id": req_id, "type": kind, "payload": response, "v": PROTOCOL_VERSION}
+
+
+def _read_envelope_line(stream: Any) -> tuple:
+    """Read one newline-terminated envelope line with a hard size cap (issue #15).
+
+    Returns (line, oversized). A line totalling more than _MAX_ENVELOPE_BYTES
+    (including its newline) is flagged oversized and drained through its
+    terminating newline so the request framing stays aligned for subsequent
+    envelopes; EOF returns (b"", False).
+    """
+    chunk = stream.readline(_MAX_ENVELOPE_BYTES + 1)
+    if len(chunk) > _MAX_ENVELOPE_BYTES:
+        while True:
+            rest = stream.readline(_MAX_ENVELOPE_BYTES + 1)
+            if rest == b"" or rest.endswith(b"\n"):
+                break
+        return chunk, True
+    return chunk, False
 
 
 def _error_envelope(req_id: str, code: str, error: str) -> Dict[str, Any]:
@@ -3768,6 +4007,9 @@ def main() -> None:
     if "log_file" in globals() and log_file:
         LogRotator.set_log_path(log_file)
         LogRotator.set_max_log_size_mb(10.0)  # Rotate at 10MB
+        # Issue #15: the rotator was configured but never invoked anywhere —
+        # check it once at startup; the dispatch loop re-checks every 50 requests.
+        LogRotator.rotate_if_needed()
         logger.info(f"[LOGROTATE] Log rotation configured: {log_file}")
 
     # Pre-flight dependency check
@@ -3785,6 +4027,9 @@ def main() -> None:
                 "activate the sherpa backend."
             )
             INFERENCE_BACKEND = "openvino"
+            # Issue #15: the fallback flip is no longer silent — the main
+            # process forwards this to the renderer over backend-status.
+            _emit_backend_changed("sherpa", "openvino", "sherpa_onnx import failed")
             dep_failures = _check_dependencies()  # re-check with openvino deps
     if dep_failures:
         error_msg = "Missing required dependencies:\n"
@@ -3850,8 +4095,36 @@ def main() -> None:
     # sys.stdin.buffer is used EXCLUSIVELY (mixing text reads with binary
     # reads on the same fd desyncs the streams); envelope lines are decoded
     # as UTF-8 after the read.
-    for line in sys.stdin.buffer:
+    # Issue #15: envelope lines are read through the size-capped reader; the
+    # historical loop header was:
+    # for line in sys.stdin.buffer:
+    # and a corrupt/hostile writer could balloon memory on an unbounded line
+    # before json.loads ever saw it. Oversized lines are drained to their
+    # newline and rejected with REQUEST_TOO_LARGE.
+    requests_since_rotation = 0
+    while True:
+        line, oversized = _read_envelope_line(sys.stdin.buffer)
+        if not line:
+            break
+        requests_since_rotation += 1
+        if requests_since_rotation >= _ROTATE_EVERY_N_REQUESTS:
+            requests_since_rotation = 0
+            try:
+                LogRotator.rotate_if_needed()
+            except Exception as e:
+                logger.debug(f"Periodic log rotation check failed: {e}")
         req_id = "unknown"  # reset per line: a malformed line must not inherit
+        if oversized:
+            logger.warning(
+                f"Envelope line exceeded {_MAX_ENVELOPE_BYTES} bytes — rejected"
+            )
+            print(
+                json.dumps(
+                    _error_envelope("unknown", "REQUEST_TOO_LARGE", "Request too large")
+                ),
+                flush=True,
+            )
+            continue
         line = line.strip()  # the previous request's id in its error envelope
         if not line:
             continue
@@ -3951,48 +4224,54 @@ def main() -> None:
 
 def _cleanup_on_exit() -> None:
     """Cleanup function called on worker exit.
-    Implements proper cleanup of resources:
-    - Invalidates caches
-    - Forces garbage collection
-    - Logs metrics
+
+    Issue #15: this function historically assigned the module-global _model
+    without a `global` declaration, so the guard read raised UnboundLocalError
+    on EVERY exit and the single function-level except swallowed it — skipping
+    GC, final metrics, and CleanupManager.execute_hooks(). The sections are
+    now individually guarded (one failing section must not skip the rest) and
+    the function runs to completion in both model states.
     """
+    global _model
     logger.info("=" * 60)
     logger.info("Starting cleanup on exit...")
+    # Section 1: caches (audio / model / vocabulary / abbreviations)
     try:
-        # 3.4: Fix memory leak - invalidate audio cache
         logger.info("Clearing audio cache...")
         AudioCache.clear_cache()
-        # 3.5: Fix memory leak - invalidate model cache
         logger.info("Clearing model cache...")
         ModelCache.clear_cache()
-        # 3.5: Fix memory leak - invalidate vocabulary caches
         logger.info("Invalidating caches...")
         invalidate_vocab_cache()
-        # 3.6: Cleanup model instance
+        invalidate_abbreviations_cache()
+    except Exception as e:
+        logger.error(f"Cache cleanup section failed: {e}", exc_info=True)
+    # Section 2: model teardown + garbage collection
+    try:
         if _model is not None:
-            try:
-                del _model
-                _model = None
-                logger.info("Model deleted from memory")
-            except Exception as e:
-                logger.warning(f"Failed to delete model: {e}")
-        # 3.5: Force garbage collection to free memory
+            logger.info("Model deleted from memory")
+        _model = None
         logger.info("Running garbage collection...")
-        gc.collect()
-        if hasattr(gc, "collect"):
-            collected = gc.collect()
-            logger.info(f"Garbage collection freed {collected} objects")
-        # Log final metrics
-        logger.info("Final metrics:")
-        logger.info(MetricsCollector.get_stats())
-        # Log cache statistics
-        logger.info("Audio cache stats:", AudioCache.get_stats())
-        logger.info("Model cache stats:", ModelCache.get_stats())
-        # Execute cleanup hooks
+        collected = gc.collect()
+        logger.info(f"Garbage collection freed {collected} objects")
+    except Exception as e:
+        logger.error(f"Model teardown section failed: {e}", exc_info=True)
+    # Section 3: registered cleanup hooks
+    try:
         CleanupManager.execute_hooks()
+    except Exception as e:
+        logger.error(f"Cleanup hooks section failed: {e}", exc_info=True)
+    # Section 4 (last): final observability — logs (arity-fixed) and the
+    # shutdown event/metrics envelope, so the snapshot reflects post-teardown
+    # state and no earlier section failure can suppress it.
+    try:
+        logger.info(f"Final metrics: {MetricsCollector.get_stats()}")
+        logger.info(f"Audio cache stats: {AudioCache.get_stats()}")
+        logger.info(f"Model cache stats: {ModelCache.get_stats()}")
+        _emit_metrics_event("shutdown")
         logger.info("Cleanup completed")
     except Exception as e:
-        logger.error(f"Error during cleanup: {e}", exc_info=True)
+        logger.error(f"Final metrics section failed: {e}", exc_info=True)
 
 
 if __name__ == "__main__":
