@@ -82,7 +82,7 @@ export interface ReaderHandlers {
 	onResult?: (id: string, payload: Record<string, unknown>) => void;
 	/** An `error` envelope settled its pending request. */
 	onError?: (id: string, payload: Record<string, unknown>) => void;
-	/** An `event` envelope (ready / progress / backend-status). Never settles requests. */
+	/** An `event` envelope (ready / progress / backend-status / backend-changed / metrics). Never settles requests. */
 	onEvent?: (payload: Record<string, unknown>) => void;
 	/** Any line that could not be routed. Never touches pending requests. */
 	onDropped?: (reason: string, detail: string) => void;

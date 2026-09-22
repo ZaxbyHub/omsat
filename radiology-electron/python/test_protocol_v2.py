@@ -352,5 +352,69 @@ class TestWireIntegrationAndValidation(unittest.TestCase):
         self.assertIsNone(iw._envelope_validation_error({"id": "a", "type": "ping", "v": 1}))
 
 
+class TestEnvelopeLineCap(unittest.TestCase):
+    """Issue #15 review: `_read_envelope_line` size-cap semantics."""
+
+    CAP = iw._MAX_ENVELOPE_BYTES
+
+    def test_exact_cap_plus_one_line_is_oversized_without_consuming_next(self):
+        """A line of exactly cap+1 bytes (content + newline) arrives complete in
+        one read: flagged oversized, and the NEXT envelope must survive.
+        (Copilot-found regression: the drain used to run here and swallow it.)"""
+        stream = io.BytesIO(b"A" * self.CAP + b"\n" + b"next\n" + b"third\n")
+        chunk, oversized = iw._read_envelope_line(stream)
+        self.assertTrue(oversized)
+        self.assertEqual(chunk, b"A" * self.CAP + b"\n")
+        self.assertEqual(stream.readline(), b"next\n")
+        self.assertEqual(stream.readline(), b"third\n")
+
+    def test_truncated_line_is_drained_and_framing_survives(self):
+        payload = b"x" * (self.CAP + 50)  # no newline within the first read
+        stream = io.BytesIO(payload + b"\n" + b"after\n")
+        chunk, oversized = iw._read_envelope_line(stream)
+        self.assertTrue(oversized)
+        self.assertEqual(len(chunk), self.CAP + 1)
+        self.assertEqual(stream.readline(), b"after\n")
+
+    def test_normal_line_and_eof(self):
+        stream = io.BytesIO(b'{"id":"a","type":"ping","v":1}\n')
+        chunk, oversized = iw._read_envelope_line(stream)
+        self.assertFalse(oversized)
+        self.assertTrue(chunk.endswith(b"\n"))
+        self.assertEqual(iw._read_envelope_line(stream), (b"", False))
+
+
+class TestBackendChangedEnvelope(unittest.TestCase):
+    """Issue #15 review: the backend-changed envelope shape (worker -> main)."""
+
+    def test_backend_changed_envelope_shape(self):
+        buf = io.StringIO()
+        with patch("sys.stdout", buf):
+            iw._emit_backend_changed("sherpa", "openvino", "sherpa_onnx import failed")
+        envelope = json.loads(buf.getvalue().strip().splitlines()[-1])
+        self.assertEqual(envelope["type"], "event")
+        self.assertEqual(envelope["id"], iw._WORKER_EVENT_ID)
+        payload = envelope["payload"]
+        self.assertEqual(payload["kind"], "backend-changed")
+        self.assertEqual(payload["from"], "sherpa")
+        self.assertEqual(payload["to"], "openvino")
+        self.assertEqual(payload["reason"], "sherpa_onnx import failed")
+
+    def test_metrics_snapshot_is_redacted(self):
+        """The stdout metrics payload carries counts/latency shapes only —
+        never error message bodies or request records (paths are clinical)."""
+        iw.ErrorTracker.record_error("AUDIO", "sandbox: C:/Users/patient/audio.wav")
+        try:
+            snapshot = iw._metrics_snapshot()
+        finally:
+            iw.ErrorTracker.reset()
+        self.assertNotIn("recent_errors", snapshot["errors"])
+        self.assertNotIn("recent_requests", snapshot["requests"])
+        self.assertIn("total_errors", snapshot["errors"])
+        self.assertIn("p95_latency_ms", snapshot["requests"])
+        serialized = json.dumps(snapshot)
+        self.assertNotIn("patient", serialized)
+
+
 if __name__ == "__main__":
     unittest.main()

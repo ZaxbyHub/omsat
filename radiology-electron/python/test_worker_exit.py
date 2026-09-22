@@ -40,6 +40,7 @@ def _cleanup(iw, model=None):
     """
     stdout = io.StringIO()
     hooks = MagicMock()
+    iw._cleanup_completed = False  # isolate the per-process re-entrancy guard
     with patch.object(iw, "logger") as mock_logger, patch.object(
         iw, "_model", model
     ), patch.object(iw.CleanupManager, "execute_hooks", hooks), patch.object(
@@ -81,6 +82,7 @@ class TestCleanupRunsToCompletion:
     def test_section_failure_does_not_skip_hooks(self, iw):
         stdout = io.StringIO()
         hooks = MagicMock()
+        iw._cleanup_completed = False  # isolate the per-process re-entrancy guard
         with patch.object(iw, "logger"), patch.object(
             iw, "_model", None
         ), patch.object(
@@ -133,6 +135,56 @@ class TestMetricsEmittedOnExit:
         payload = metrics_events[-1]["payload"]
         assert payload.get("trigger") == "shutdown"
         assert "metrics" in payload, "metrics snapshot missing from payload"
+
+
+class TestCleanupWiring:
+    """Issue #15 review (PRR-001): the exit path must actually RUN in
+    production — explicit post-loop call + atexit registration, and the
+    function is idempotent under the double registration."""
+
+    def test_main_registers_cleanup_with_atexit_and_calls_it_after_loop(self, iw):
+        lines = Path(iw.__file__).read_text(encoding="utf-8").splitlines()
+        main_start = next(
+            i for i, ln in enumerate(lines) if ln.startswith("def main(")
+        )
+        main_end = next(
+            i for i in range(main_start + 1, len(lines)) if lines[i].startswith("def ")
+        )
+        main_body = "\n".join(lines[main_start:main_end])
+        assert "atexit.register(_cleanup_on_exit)" in main_body, (
+            "main() does not register the cleanup with atexit"
+        )
+        assert "    _cleanup_on_exit()" in main_body, (
+            "main() does not call _cleanup_on_exit after the dispatch loop"
+        )
+
+    def test_cleanup_is_idempotent(self, iw):
+        stdout = io.StringIO()
+        hooks = MagicMock()
+        iw._cleanup_completed = False
+        with patch.object(iw, "logger"), patch.object(
+            iw, "_model", None
+        ), patch.object(
+            iw.CleanupManager, "execute_hooks", hooks
+        ), patch.object(
+            iw.MetricsCollector, "get_stats", MagicMock(return_value={})
+        ), patch.object(
+            iw.AudioCache, "get_stats", MagicMock(return_value={})
+        ), patch.object(
+            iw.ModelCache, "get_stats", MagicMock(return_value={})
+        ):
+            with redirect_stdout(stdout):
+                iw._cleanup_on_exit()
+                iw._cleanup_on_exit()  # double registration must be a no-op
+        metrics_envelopes = [
+            line
+            for line in stdout.getvalue().splitlines()
+            if line.strip().startswith("{") and '"kind": "metrics"' in line
+        ]
+        assert len(metrics_envelopes) == 1, (
+            f"expected exactly one shutdown metrics envelope for two cleanup "
+            f"calls, got {len(metrics_envelopes)}"
+        )
 
 
 if __name__ == "__main__":

@@ -588,7 +588,23 @@ class LogRotator:
                 cls._rotate_old_backups(backup_files)
 
         except Exception as e:
-            logger.error(f"[LOGROTATE] Failed to rotate log file: {e}")
+            # Issue #15 review (PRR-008): on Windows the rename fails while the
+            # logging FileHandler holds the file open. Fall back to truncating
+            # the live log in place so the size bound still holds; the next
+            # append starts from the (now empty) end of file.
+            try:
+                if cls._log_file_path and cls._log_file_path.exists():
+                    with open(cls._log_file_path, "w"):
+                        pass
+                    logger.warning(
+                        f"[LOGROTATE] Rename failed ({e}); truncated live log in place"
+                    )
+                else:
+                    logger.error(f"[LOGROTATE] Failed to rotate log file: {e}")
+            except OSError as truncate_error:
+                logger.error(
+                    f"[LOGROTATE] Rotation and truncation both failed: {truncate_error}"
+                )
 
     @classmethod
     def set_max_log_size_mb(cls, size_mb: float) -> None:
@@ -2142,9 +2158,9 @@ def validate_sherpa_model_files(model_dir: Path) -> None:
 def _write_warmup_flag() -> None:
     """Write the warmup-complete flag to app_data_dir using an atomic rename.
 
-    Called from compile_model() immediately after successful warmup inference
-    so the flag is on disk before the READY signal is emitted.  warmup() checks
-    this flag and skips re-running inference when it is already present.
+    Called from warmup() — the sole production call site (issue #15) — after
+    successful warmup inference. warmup() checks this flag and skips re-running
+    inference when it is already present for the current model.
     """
     try:
         warmup_flag_path = os.path.join(app_data_dir, "warmup-complete")
@@ -3752,7 +3768,8 @@ _METRICS_EMIT_INTERVAL_SECONDS = 30.0
 
 
 def _emit_event(kind: str, **fields: Any) -> None:
-    """Emit a structured v2 event envelope on stdout (ready/progress/status)."""
+    """Emit a structured v2 event envelope on stdout (ready/progress/status/
+    backend-changed/metrics)."""
     envelope = {
         "id": _WORKER_EVENT_ID,
         "type": "event",
@@ -3781,20 +3798,44 @@ def _emit_backend_changed(from_backend: str, to_backend: str, reason: str) -> No
 
 
 def _metrics_snapshot() -> Dict[str, Any]:
-    """Collect the operator-facing observability snapshot (issue #15)."""
+    """Collect the operator-facing observability snapshot (issue #15).
+
+    Deliberately redacted for the stdout channel (issue #15 review, PRR-004):
+    counts and latency shapes only — never error message bodies or request
+    records, which can embed local audio paths. Clinical strings stay in
+    worker.log; the metrics event carries no free text.
+    """
     snapshot: Dict[str, Any] = {}
     try:
         snapshot["metrics"] = MetricsCollector.get_stats()
-    except Exception as e:
-        snapshot["metrics"] = {"error": str(e)}
+    except Exception:
+        snapshot["metrics"] = {"error": "unavailable"}
     try:
-        snapshot["errors"] = ErrorTracker.get_stats()
-    except Exception as e:
-        snapshot["errors"] = {"error": str(e)}
+        stats = ErrorTracker.get_stats()
+        snapshot["errors"] = {
+            "total_errors": stats.get("total_errors", 0),
+            "errors_by_type": dict(stats.get("errors_by_type", {})),
+            "recent_errors_count": len(stats.get("recent_errors", [])),
+        }
+    except Exception:
+        snapshot["errors"] = {"error": "unavailable"}
     try:
-        snapshot["requests"] = RequestTracer.get_stats()
-    except Exception as e:
-        snapshot["requests"] = {"error": str(e)}
+        stats = RequestTracer.get_stats()
+        snapshot["requests"] = {
+            key: stats[key]
+            for key in (
+                "total_requests",
+                "total_latency_ms",
+                "average_latency_ms",
+                "p50_latency_ms",
+                "p95_latency_ms",
+                "p99_latency_ms",
+                "latency_distribution",
+            )
+            if key in stats
+        }
+    except Exception:
+        snapshot["requests"] = {"error": "unavailable"}
     return snapshot
 
 
@@ -3840,16 +3881,21 @@ def _read_envelope_line(stream: Any) -> tuple:
     """Read one newline-terminated envelope line with a hard size cap (issue #15).
 
     Returns (line, oversized). A line totalling more than _MAX_ENVELOPE_BYTES
-    (including its newline) is flagged oversized and drained through its
-    terminating newline so the request framing stays aligned for subsequent
-    envelopes; EOF returns (b"", False).
+    (including its newline) is flagged oversized. Only a TRUNCATED line — one
+    that hit the cap before its newline — is drained through to its terminating
+    newline; a line that arrived complete in a single read (even at exactly
+    cap+1 bytes) is never drained past itself, so the following envelope is
+    preserved. EOF returns (b"", False).
     """
     chunk = stream.readline(_MAX_ENVELOPE_BYTES + 1)
     if len(chunk) > _MAX_ENVELOPE_BYTES:
-        while True:
-            rest = stream.readline(_MAX_ENVELOPE_BYTES + 1)
-            if rest == b"" or rest.endswith(b"\n"):
-                break
+        if not chunk.endswith(b"\n"):
+            # Truncated at the cap: drain through the terminating newline so
+            # the request framing stays aligned for subsequent envelopes.
+            while True:
+                rest = stream.readline(_MAX_ENVELOPE_BYTES + 1)
+                if rest == b"" or rest.endswith(b"\n"):
+                    break
         return chunk, True
     return chunk, False
 
@@ -3915,7 +3961,9 @@ def _resync_to_envelope(max_lines: int = 64) -> Optional[Dict[str, Any]]:
     valid request even when a sender moved on before delivering the announced
     frame bytes (final-critic finding, issue #12)."""
     for _ in range(max_lines):
-        line = sys.stdin.buffer.readline()
+        # Issue #15 review (PRR-007): bound each line like the normal dispatch
+        # reader so a corrupted stream cannot balloon memory during resync.
+        line = sys.stdin.buffer.readline(_MAX_ENVELOPE_BYTES + 1)
         if not line:
             return None
         line = line.strip()
@@ -4006,6 +4054,11 @@ def main() -> None:
     # ── Task 3.6: Register Cleanup Lifecycle Hooks ───────────────────────────────
     # Register cleanup hooks for proper resource management
     CleanupManager.register_hook(_cleanup_on_exit)
+    # Issue #15 review (PRR-001): guarantee the exit path runs even when the
+    # dispatch loop exits abnormally (stdin EOF/crash path). The re-entrancy
+    # guard on _cleanup_on_exit makes this a single execution alongside the
+    # explicit post-loop call.
+    atexit.register(_cleanup_on_exit)
     logger.info("Cleanup hooks registered")
 
     # ── Task 3.17: Initialize Log Rotator ───────────────────────────────────────
@@ -4130,6 +4183,23 @@ def main() -> None:
                 ),
                 flush=True,
             )
+            # Issue #15 review (PRR-003): an oversized line may have been an
+            # audio header whose announced frame bytes follow it — without
+            # recovery those binary bytes would be parsed as the next envelope
+            # and permanently desync the stream. Scan forward for the next
+            # valid envelope and dispatch it (same recovery as frame errors).
+            recovered = _resync_to_envelope()
+            if recovered is not None:
+                validation_error = _envelope_validation_error(recovered)
+                if validation_error is not None:
+                    print(json.dumps(validation_error), flush=True)
+                else:
+                    response = handle_v2_request(recovered)
+                    print(json.dumps(response), flush=True)
+                    if isinstance(response.get("payload"), dict) and response[
+                        "payload"
+                    ].get("shutdown"):
+                        break
             continue
         line = line.strip()  # the previous request's id in its error envelope
         if not line:
@@ -4226,6 +4296,14 @@ def main() -> None:
                 ),
                 flush=True,
             )
+    # Issue #15 review (PRR-001): the cleanup hook was registered but nothing
+    # ever invoked it (execute_hooks() lived only inside the function itself),
+    # so the exit path never ran in production. Run it explicitly on the
+    # graceful-exit path; the atexit registration below covers abnormal exits.
+    _cleanup_on_exit()
+
+
+_cleanup_completed = False  # issue #15 review (PRR-001): re-entrancy guard
 
 
 def _cleanup_on_exit() -> None:
@@ -4233,11 +4311,18 @@ def _cleanup_on_exit() -> None:
 
     Issue #15: this function historically assigned the module-global _model
     without a `global` declaration, so the guard read raised UnboundLocalError
-    on EVERY exit and the single function-level except swallowed it — skipping
+    on every exit and the single function-level except swallowed it — skipping
     GC, final metrics, and CleanupManager.execute_hooks(). The sections are
     now individually guarded (one failing section must not skip the rest) and
-    the function runs to completion in both model states.
+    the function runs to completion in both model states. Wired (PRR-001
+    review finding): main() calls it after the dispatch loop ends, and main()
+    also registers it with atexit for abnormal exits; the guard below makes
+    the double registration a single execution.
     """
+    global _cleanup_completed
+    if _cleanup_completed:
+        return
+    _cleanup_completed = True
     global _model
     logger.info("=" * 60)
     logger.info("Starting cleanup on exit...")
