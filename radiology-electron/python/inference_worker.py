@@ -938,267 +938,6 @@ _symspell = None  # SymSpell instance, or False (load failed/unavailable)
 _vad = None  # VoiceActivityDetector instance, or False (unavailable)
 
 
-# ── Task 3.4: Audio File Cache Management ─────────────────────────────────────
-class AudioCache:
-    """Manages in-memory audio buffer cache with size limits to prevent memory leaks.
-    Provides LRU-style eviction when cache exceeds configured size limit.
-    """
-
-    _cache: Dict[str, np.ndarray] = {}
-    _max_size_mb = 100.0  # Maximum cache size in MB (default)
-    _current_size_mb = 0.0  # Current cache size in MB
-
-    @classmethod
-    def get_cache(cls, key: str) -> Optional[np.ndarray]:
-        """Retrieve cached audio buffer.
-        Args:
-            key: Cache key (typically audio file path or identifier)
-        Returns:
-            Cached audio buffer or None if not found
-        """
-        if key in cls._cache:
-            # Update access time for LRU tracking (not implemented in simple version)
-            cls._cache.move_to_end(key)
-            logger.debug(f"[CACHE] Audio cache HIT: {key}")
-            MetricsCollector.record_cache_hit()
-            return cls._cache[key]
-        else:
-            logger.debug(f"[CACHE] Audio cache MISS: {key}")
-            MetricsCollector.record_cache_miss()
-            return None
-
-    @classmethod
-    def set_cache(cls, key: str, audio_buffer: np.ndarray) -> bool:
-        """Cache audio buffer with automatic eviction if needed.
-        Args:
-            key: Cache key (typically audio file path or identifier)
-            audio_buffer: Audio buffer to cache (numpy array)
-        Returns:
-            True if caching succeeded, False if cache is full
-        """
-        # ── Task 3.5: Track resource for memory leak detection ─────────────────
-        buffer_size_mb = audio_buffer.nbytes / (1024 * 1024)
-        handle = CleanupManager.track_resource("audio_buffer", key, buffer_size_mb)
-        try:
-            # Calculate buffer size in MB
-            buffer_size_mb = audio_buffer.nbytes / (1024 * 1024)
-
-            # Check if adding this would exceed max size
-            if cls._current_size_mb + buffer_size_mb > cls._max_size_mb:
-                logger.warning(
-                    f"[CACHE] Audio cache full: "
-                    f"({cls._current_size_mb:.2f}MB + {buffer_size_mb:.2f}MB > "
-                    f"{cls._max_size_mb:.2f}MB), evicting least recently used"
-                )
-                # Evict one item to make room
-                if cls._cache:
-                    # In a full LRU implementation, we'd remove the oldest item
-                    # For simplicity, remove one arbitrary item
-                    oldest_key = next(iter(cls._cache))
-                    cls._remove_from_cache(oldest_key)
-
-            # Add to cache
-            cls._cache[key] = audio_buffer
-            cls._current_size_mb += buffer_size_mb
-            logger.debug(
-                f"[CACHE] Audio cache SET: {key} ({buffer_size_mb:.2f}MB), "
-                f"total: {cls._current_size_mb:.2f}MB"
-            )
-            MetricsCollector.record_cache_hit()
-            return True
-        except Exception as e:
-            logger.error(f"[CACHE] Failed to cache audio: {e}")
-            return False
-
-    @classmethod
-    def _remove_from_cache(cls, key: str) -> bool:
-        """Remove item from cache.
-        Args:
-            key: Cache key to remove
-        Returns:
-            True if removal succeeded
-        """
-        try:
-            if key in cls._cache:
-                buffer = cls._cache[key]
-                buffer_size_mb = buffer.nbytes / (1024 * 1024)
-                # ── Task 3.5: Untrack resource ─────────────────────────────────────
-                CleanupManager.untrack_resource(key)
-                del cls._cache[key]
-                cls._current_size_mb -= buffer_size_mb
-                logger.debug(
-                    f"[CACHE] Audio cache REMOVE: {key} ({buffer_size_mb:.2f}MB)"
-                )
-                return True
-            return False
-        except Exception as e:
-            logger.error(f"[CACHE] Failed to remove from cache: {e}")
-            return False
-
-    @classmethod
-    def clear_cache(cls) -> None:
-        """Clear all cached audio buffers and untrack resources."""
-        logger.info(f"[CACHE] Clearing audio cache ({len(cls._cache)} items)")
-        count = 0
-        for key in list(cls._cache.keys()):
-            if cls._remove_from_cache(key):
-                count += 1
-        logger.info(f"[CACHE] Audio cache cleared ({count} items removed)")
-
-    @classmethod
-    def get_stats(cls) -> Dict[str, Any]:
-        """Get current cache statistics.
-        Returns:
-            Dictionary with cache stats
-        """
-        return {
-            "size_mb": round(cls._current_size_mb, 2),
-            "max_size_mb": round(cls._max_size_mb, 2),
-            "item_count": len(cls._cache),
-            "cache_hit_rate": MetricsCollector.get_stats()["cache_hit_rate"],
-        }
-
-    @classmethod
-    def set_max_size(cls, max_size_mb: float) -> None:
-        """Set maximum cache size.
-        Args:
-            max_size_mb: Maximum cache size in MB
-        """
-        if max_size_mb > 0:
-            cls._max_size_mb = max_size_mb
-            logger.info(f"[CACHE] Audio cache max size set to {max_size_mb}MB")
-        else:
-            logger.warning("[CACHE] Invalid max size, keeping current setting")
-
-
-# ── Task 3.5: Model Cache Management ─────────────────────────────────────────
-class ModelCache:
-    """Manages model instance cache with LRU eviction policy.
-    Prevents loading the same model multiple times by caching compiled models.
-    """
-
-    _cache: Dict[str, Any] = {}
-    _max_size_mb = 500.0  # Maximum cache size in MB (default)
-    _current_size_mb = 0.0  # Current cache size in MB
-    _access_times: Dict[str, float] = {}  # Track last access time for LRU
-
-    @classmethod
-    def get_model(cls, model_key: str) -> Optional[Any]:
-        """Retrieve cached model.
-        Args:
-            model_key: Cache key (typically model directory path or identifier)
-        Returns:
-            Cached model or None if not found
-        """
-        if model_key in cls._cache:
-            # Update access time
-            cls._access_times[model_key] = time.time()
-            logger.debug(f"[CACHE] Model cache HIT: {model_key}")
-            MetricsCollector.record_cache_hit()
-            return cls._cache[model_key]
-        else:
-            logger.debug(f"[CACHE] Model cache MISS: {model_key}")
-            MetricsCollector.record_cache_miss()
-            return None
-
-    @classmethod
-    def set_model(cls, model_key: str, model: Any, size_mb: float) -> bool:
-        """Cache model with automatic eviction if needed.
-        Args:
-            model_key: Cache key (typically model directory path or identifier)
-            model: Model instance to cache
-            size_mb: Size of model in MB
-        Returns:
-            True if caching succeeded, False if cache is full
-        """
-        try:
-            # Check if adding this would exceed max size
-            if cls._current_size_mb + size_mb > cls._max_size_mb:
-                logger.warning(
-                    f"[CACHE] Model cache full: "
-                    f"({cls._current_size_mb:.2f}MB + {size_mb:.2f}MB > "
-                    f"{cls._max_size_mb:.2f}MB), evicting least recently used"
-                )
-                # Evict LRU items until we have room
-                while cls._current_size_mb + size_mb > cls._max_size_mb and cls._cache:
-                    cls._evict_lru_item()
-
-            # Add to cache
-            cls._cache[model_key] = model
-            cls._current_size_mb += size_mb
-            cls._access_times[model_key] = time.time()
-            logger.info(
-                f"[CACHE] Model cache SET: {model_key} ({size_mb:.2f}MB), "
-                f"total: {cls._current_size_mb:.2f}MB"
-            )
-            MetricsCollector.record_cache_hit()
-            return True
-        except Exception as e:
-            logger.error(f"[CACHE] Failed to cache model: {e}")
-            return False
-
-    @classmethod
-    def _evict_lru_item(cls) -> None:
-        """Evict the least recently used item from cache."""
-        if not cls._cache:
-            return
-
-        # Find LRU item (oldest access time)
-        lru_key = min(cls._access_times.keys(), key=lambda k: cls._access_times[k])
-        if lru_key in cls._cache:
-            # Estimate model size (this is approximate)
-            # In production, you'd want to track exact size on set
-            estimated_size_mb = 50.0  # Default estimate
-            logger.debug(f"[CACHE] Evicting LRU model: {lru_key}")
-
-            # Note: We can't easily remove the model here because it's an OpenVINO
-            # CompiledModel which requires cleanup. For now, we'll just mark it
-            # as stale and let the GC handle it on next cache clear
-            del cls._cache[lru_key]
-            del cls._access_times[lru_key]
-            cls._current_size_mb -= estimated_size_mb
-
-    @classmethod
-    def clear_cache(cls) -> None:
-        """Clear all cached models."""
-        logger.info(f"[CACHE] Clearing model cache ({len(cls._cache)} items)")
-        count = 0
-        for key in list(cls._cache.keys()):
-            # Log that we're evicting the model (but won't explicitly delete)
-            # because OpenVINO models need special cleanup
-            logger.debug(f"[CACHE] Model cache EVICT: {key}")
-            count += 1
-        cls._cache.clear()
-        cls._access_times.clear()
-        cls._current_size_mb = 0.0
-        logger.info(f"[CACHE] Model cache cleared ({count} items evicted)")
-
-    @classmethod
-    def get_stats(cls) -> Dict[str, Any]:
-        """Get current cache statistics.
-        Returns:
-            Dictionary with cache stats
-        """
-        return {
-            "size_mb": round(cls._current_size_mb, 2),
-            "max_size_mb": round(cls._max_size_mb, 2),
-            "item_count": len(cls._cache),
-            "cache_hit_rate": MetricsCollector.get_stats()["cache_hit_rate"],
-        }
-
-    @classmethod
-    def set_max_size(cls, max_size_mb: float) -> None:
-        """Set maximum cache size.
-        Args:
-            max_size_mb: Maximum cache size in MB
-        """
-        if max_size_mb > 0:
-            cls._max_size_mb = max_size_mb
-            logger.info(f"[CACHE] Model cache max size set to {max_size_mb}MB")
-        else:
-            logger.warning("[CACHE] Invalid max size, keeping current setting")
-
-
 # Worker startup time for uptime tracking
 _worker_start_time = None
 
@@ -1884,13 +1623,10 @@ def validate_transcription_request(request):
     return True
 
 
-def extract_mel_features(
-    audio: np.ndarray, output_buffer: Optional[np.ndarray] = None
-) -> np.ndarray:
+def extract_mel_features(audio: np.ndarray) -> np.ndarray:
     """Extract mel-frequency features from raw audio using scipy.signal.
     Args:
         audio: Raw audio samples (1D numpy array, 16-bit PCM or float32)
-        output_buffer: Optional buffer to write results into instead of allocating a new array.
     Returns:
         mel_log: Log mel-spectrogram of shape (1, T, 128)
     """
@@ -1915,12 +1651,7 @@ def extract_mel_features(
     log_mel = np.log(np.clip(mel_spec, 1e-10, None))
     # Transpose to (T, 128), add batch dimension, and ensure float32: (1, T, 128)
     result = log_mel.T[np.newaxis, :, :].astype(np.float32)
-    if output_buffer is not None:
-        # Write result into provided buffer
-        output_buffer[:] = result
-        return output_buffer
-    else:
-        return result
+    return result
 
 
 def ctc_greedy_decode(logits: Any, tokenizer: Any) -> Tuple[str, float]:
@@ -4326,12 +4057,8 @@ def _cleanup_on_exit() -> None:
     global _model
     logger.info("=" * 60)
     logger.info("Starting cleanup on exit...")
-    # Section 1: caches (audio / model / vocabulary / abbreviations)
+    # Section 1: caches (vocabulary / abbreviations)
     try:
-        logger.info("Clearing audio cache...")
-        AudioCache.clear_cache()
-        logger.info("Clearing model cache...")
-        ModelCache.clear_cache()
         logger.info("Invalidating caches...")
         invalidate_vocab_cache()
         invalidate_abbreviations_cache()
@@ -4357,8 +4084,6 @@ def _cleanup_on_exit() -> None:
     # state and no earlier section failure can suppress it.
     try:
         logger.info(f"Final metrics: {MetricsCollector.get_stats()}")
-        logger.info(f"Audio cache stats: {AudioCache.get_stats()}")
-        logger.info(f"Model cache stats: {ModelCache.get_stats()}")
         _emit_metrics_event("shutdown")
         logger.info("Cleanup completed")
     except Exception as e:

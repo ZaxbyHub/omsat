@@ -45,10 +45,6 @@ def _cleanup(iw, model=None):
         iw, "_model", model
     ), patch.object(iw.CleanupManager, "execute_hooks", hooks), patch.object(
         iw.MetricsCollector, "get_stats", MagicMock(return_value={"inferences": 1})
-    ), patch.object(
-        iw.AudioCache, "get_stats", MagicMock(return_value={"items": 0})
-    ), patch.object(
-        iw.ModelCache, "get_stats", MagicMock(return_value={"items": 0})
     ):
         with redirect_stdout(stdout):
             iw._cleanup_on_exit()
@@ -86,15 +82,13 @@ class TestCleanupRunsToCompletion:
         with patch.object(iw, "logger"), patch.object(
             iw, "_model", None
         ), patch.object(
-            iw.AudioCache, "clear_cache", MagicMock(side_effect=RuntimeError("boom"))
+            iw,
+            "invalidate_vocab_cache",
+            MagicMock(side_effect=RuntimeError("boom")),
         ), patch.object(
             iw.CleanupManager, "execute_hooks", hooks
         ), patch.object(
             iw.MetricsCollector, "get_stats", MagicMock(return_value={})
-        ), patch.object(
-            iw.AudioCache, "get_stats", MagicMock(return_value={})
-        ), patch.object(
-            iw.ModelCache, "get_stats", MagicMock(return_value={})
         ):
             with redirect_stdout(stdout):
                 iw._cleanup_on_exit()
@@ -102,7 +96,8 @@ class TestCleanupRunsToCompletion:
 
     def test_cache_stats_logs_are_arity_correct(self, iw):
         """The historical logger.info('Audio cache stats:', dict) two-arg calls
-        (no format placeholder) are gone; stats render inside f-strings."""
+        (no format placeholder) are gone; issue #16 removed the cache-stats
+        lines entirely and the two-arg form must never return."""
         stdout, mock_logger, hooks = _cleanup(iw)
         source = Path(iw.__file__).read_text(encoding="utf-8")
         assert 'logger.info("Audio cache stats:",' not in source
@@ -168,10 +163,6 @@ class TestCleanupWiring:
             iw.CleanupManager, "execute_hooks", hooks
         ), patch.object(
             iw.MetricsCollector, "get_stats", MagicMock(return_value={})
-        ), patch.object(
-            iw.AudioCache, "get_stats", MagicMock(return_value={})
-        ), patch.object(
-            iw.ModelCache, "get_stats", MagicMock(return_value={})
         ):
             with redirect_stdout(stdout):
                 iw._cleanup_on_exit()
