@@ -73,6 +73,7 @@ export function SettingsPanel() {
               <select
                 value={selectedDevice || ''}
                 onChange={handleDeviceSelect}
+                aria-label="Audio device"
                 className="w-full bg-secondary text-text-primary px-4 py-2 rounded-lg border border-border-color focus:ring-2 focus:ring-primary focus:outline-none"
               >
                 <option value="">Default Device</option>

@@ -25,6 +25,10 @@ vi.mock('../src/stores/appStore', () => ({
       backendStatus: { state: 'ready', message: 'Ready' },
       setBackendReady: vi.fn(),
       setBackendStatus: vi.fn(),
+      // App's mount effect calls setBackendInfo(info); without this the
+      // promise rejects and the .catch() masks it as a console line.
+      setBackendInfo: vi.fn(),
+      trainingModeEnabled: false,
     };
     return selector ? selector(state) : state;
   },

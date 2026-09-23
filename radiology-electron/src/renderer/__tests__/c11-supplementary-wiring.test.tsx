@@ -417,4 +417,55 @@ describe('C11 supplementary (issue #17): wiring, inertness, render rate, splice,
       'C11: a mid-flight-miss must leave the transcript untouched (the term stays; no splice lands anywhere)'
     ).toBe('alpha gamma');
   });
+
+  it('(14) device select carries an accessible name (PRR-002)', async () => {
+    // Real SettingsPanel: stub just enough mediaDevices for useAudioDevices.
+    (navigator as any).mediaDevices = {
+      getUserMedia: vi.fn(async () => ({ getTracks: () => [] })),
+      enumerateDevices: vi.fn(async () => []),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    };
+    // Test 6 reset the module registry, so resolve the store from the SAME
+    // actual module graph this SettingsPanel import sees (dual-instance trap).
+    const storeMod = await vi.importActual<typeof import('../src/stores/appStore')>('../src/stores/appStore');
+    const { SettingsPanel: RealSettings } = await vi.importActual<typeof import('../src/components/SettingsPanel')>(
+      '../src/components/SettingsPanel'
+    );
+    storeMod.useAppStore.setState({ settingsOpen: true });
+    render(<RealSettings />);
+    const combo = screen.getByRole('combobox');
+    expect(
+      (combo.getAttribute('aria-label') || '').trim().length > 0,
+      'C11: the audio-device select must expose an accessible name (PRR-002: unnamed combobox inside the Settings dialog)'
+    ).toBe(true);
+  });
+
+  it('(15) backend-status IPC events drive the store (event branch of the AC1 wiring)', () => {
+    let statusHandler: ((event: unknown, payload: { status: string; message: string }) => void) | null = null;
+    (window as any).electronAPI.on = vi.fn((_channel: string, cb: typeof statusHandler) => {
+      statusHandler = cb;
+      return () => undefined;
+    });
+    render(<App />);
+    expect(statusHandler, 'C11: App must register a backend-status listener on mount').toBeTruthy();
+    act(() => {
+      statusHandler!({}, { status: 'loading', message: 'Loading model' });
+    });
+    expect(
+      useAppStore.getState().backendStatus.state,
+      'C11: a backend-status event must update the store status'
+    ).toBe('loading');
+    expect(
+      useAppStore.getState().backendReady,
+      'C11: a non-ready backend-status event must clear backendReady'
+    ).toBe(false);
+    act(() => {
+      statusHandler!({}, { status: 'ready', message: 'Ready' });
+    });
+    expect(
+      useAppStore.getState().backendReady,
+      'C11: a ready backend-status event must set backendReady'
+    ).toBe(true);
+  });
 });
