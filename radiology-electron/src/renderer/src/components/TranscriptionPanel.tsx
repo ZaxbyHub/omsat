@@ -69,7 +69,12 @@ export function TranscriptionPanel() {
 
         {/* Editable transcript area */}
         <div className="flex-1 overflow-auto mt-8 min-h-0">
+          <label htmlFor="transcript-textarea" className="sr-only">
+            Transcript
+          </label>
           <textarea
+            id="transcript-textarea"
+            aria-label="Transcript"
             className="w-full h-full bg-transparent resize-none outline-none font-mono text-base text-text-primary leading-relaxed placeholder-text-secondary"
             value={transcript}
             onChange={(e) => setTranscript(e.target.value)}

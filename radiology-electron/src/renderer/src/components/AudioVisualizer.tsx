@@ -1,4 +1,5 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useMemo } from 'react';
+import { levelAmplitude, quantizeLevel } from '../lib/audioLevel';
 
 interface AudioVisualizerProps {
   level: number;
@@ -8,14 +9,30 @@ interface AudioVisualizerProps {
   fullWidth?: boolean;
 }
 
+// The wave travels at 0.15 rad/frame; committing state only when the phase
+// crosses a 1.2-rad band drops the polyline rebuilds from ~60Hz to ~8.6/s
+// (six band crossings per wrapped cycle) while the motion stays visible.
+const PHASE_BAND_WIDTH = 1.2;
+
 export function AudioVisualizer({ level, isRecording, width = 200, height = 60, fullWidth = false }: AudioVisualizerProps) {
   const [phase, setPhase] = useState(0);
+  const [containerWidth, setContainerWidth] = useState(800);
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const animationRef = useRef<number | null>(null);
+  const phaseBandRef = useRef(0);
 
   useEffect(() => {
     if (isRecording) {
       const animate = () => {
-        setPhase((prev) => (prev + 0.15) % (Math.PI * 2));
+        setPhase((prev) => {
+          const next = (prev + 0.15) % (Math.PI * 2);
+          const band = Math.floor(next / PHASE_BAND_WIDTH);
+          if (band !== phaseBandRef.current) {
+            phaseBandRef.current = band;
+            return next;
+          }
+          return prev; // identical state: React skips the re-render
+        });
         animationRef.current = requestAnimationFrame(animate);
       };
       animationRef.current = requestAnimationFrame(animate);
@@ -24,6 +41,7 @@ export function AudioVisualizer({ level, isRecording, width = 200, height = 60, 
         cancelAnimationFrame(animationRef.current);
         animationRef.current = null;
       }
+      phaseBandRef.current = 0;
       setPhase(0);
     }
 
@@ -34,55 +52,75 @@ export function AudioVisualizer({ level, isRecording, width = 200, height = 60, 
     };
   }, [isRecording]);
 
-  // For fullWidth mode use a fixed logical coordinate space; the SVG scales via width="100%"
-  const logicalWidth = fullWidth ? 800 : width;
+  // Track the real container width so the viewBox matches the rendered
+  // coordinate space instead of stretching a fixed 800-unit one.
+  useEffect(() => {
+    if (!fullWidth) return;
+    const el = containerRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver((entries) => {
+      const next = entries[0]?.contentRect.width;
+      if (next && Math.abs(next - containerWidth) > 1) setContainerWidth(Math.round(next));
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [fullWidth, containerWidth]);
 
-  // Generate waveform points
-  const generateWavePath = (phaseOffset: number) => {
-    const points: string[] = [];
-    const amplitude = isRecording ? (level / 100) * (height / 2 - 2) : 1;
+  const logicalWidth = fullWidth ? containerWidth : width;
+  const levelBand = quantizeLevel(level);
+  const phaseBand = Math.floor(phase / PHASE_BAND_WIDTH);
+
+  // Memoize BOTH polyline point strings on quantized inputs: in-band level
+  // noise and sub-band phase drift must not rebuild the path (E-UI-001).
+  const paths = useMemo(() => {
+    const amplitude = isRecording ? levelAmplitude(levelBand) * (height / 2 - 2) : 1;
     const frequency = 0.05;
     const baseY = height / 2;
 
-    for (let x = 0; x <= logicalWidth; x += 2) {
-      const y = isRecording
-        ? baseY + Math.sin(x * frequency + phase + phaseOffset) * amplitude
-        : baseY;
-      points.push(`${x},${y}`);
-    }
+    const build = (phaseOffset: number) => {
+      const points: string[] = [];
+      for (let x = 0; x <= logicalWidth; x += 2) {
+        const y = isRecording
+          ? baseY + Math.sin(x * frequency + phaseBand * PHASE_BAND_WIDTH + phaseOffset) * amplitude
+          : baseY;
+        points.push(`${x},${y}`);
+      }
+      return points.join(' ');
+    };
 
-    return points.join(' ');
-  };
+    return { primary: build(0), secondary: build(Math.PI / 4) };
+  }, [levelBand, logicalWidth, height, isRecording, phaseBand]);
 
   return (
-    <svg
-      width={fullWidth ? '100%' : width}
-      height={height}
-      className="overflow-visible"
-      viewBox={`0 0 ${logicalWidth} ${height}`}
-      preserveAspectRatio="none"
-    >
-      <polyline
-        points={generateWavePath(0)}
-        fill="none"
-        className="stroke-primary transition-opacity duration-300"
-        strokeWidth={2}
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        opacity={isRecording ? 0.8 : 0.3}
-      />
-      {/* Add a second wave for visual depth when recording */}
-      {isRecording && level > 20 && (
+    <div ref={containerRef} style={fullWidth ? { width: '100%' } : undefined}>
+      <svg
+        width={fullWidth ? '100%' : width}
+        height={height}
+        className="overflow-visible"
+        viewBox={`0 0 ${logicalWidth} ${height}`}
+      >
         <polyline
-          points={generateWavePath(Math.PI / 4)}
+          points={paths.primary}
           fill="none"
-          className="stroke-accent-info transition-opacity duration-300"
-          strokeWidth={1.5}
+          className="stroke-primary transition-opacity duration-300"
+          strokeWidth={2}
           strokeLinecap="round"
           strokeLinejoin="round"
-          opacity={0.4}
+          opacity={isRecording ? 0.8 : 0.3}
         />
-      )}
-    </svg>
+        {/* Add a second wave for visual depth when recording */}
+        {isRecording && level > 20 && (
+          <polyline
+            points={paths.secondary}
+            fill="none"
+            className="stroke-accent-info transition-opacity duration-300"
+            strokeWidth={1.5}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            opacity={0.4}
+          />
+        )}
+      </svg>
+    </div>
   );
 }

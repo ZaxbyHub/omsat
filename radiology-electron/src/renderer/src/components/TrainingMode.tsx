@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useAppStore } from '../stores/appStore';
 import { Button } from './common/Button';
 
@@ -7,12 +7,22 @@ interface VocabularyCorrection {
   correct: string;
 }
 
+/** A correction target identified by word text + occurrence ordinal, NOT by a
+ * positional index — transcript mutations between click and submit cannot
+ * redirect the splice (issue #17, D-TRN-001). */
+interface ActiveWord {
+  text: string;
+  occurrence: number;
+}
+
 export function TrainingMode() {
   const { trainingModeEnabled, setTrainingModeEnabled, transcript, setTranscript } = useAppStore();
   const [corrections, setCorrections] = useState<VocabularyCorrection[]>([]);
-  const [activeWord, setActiveWord] = useState<{ text: string; index: number } | null>(null);
+  const [activeWord, setActiveWord] = useState<ActiveWord | null>(null);
   const [correctionInput, setCorrectionInput] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const transcriptRef = useRef(transcript);
+  transcriptRef.current = transcript;
 
   useEffect(() => {
     if (trainingModeEnabled) {
@@ -25,9 +35,9 @@ export function TrainingMode() {
       const result = await window.electronAPI.getVocabularyTerms();
       const correctionsArray = (result as any).corrections || {};
       setCorrections(
-        Object.entries(correctionsArray).map(([spoken, correct]) => ({ 
-          spoken, 
-          correct: String(correct) 
+        Object.entries(correctionsArray).map(([spoken, correct]) => ({
+          spoken,
+          correct: String(correct)
         }))
       );
     } catch (error) {
@@ -35,19 +45,33 @@ export function TrainingMode() {
     }
   };
 
-  // Split transcript into words for clickable rendering
-  const words = transcript.split(/(\s+)/); // Keep whitespace as separate elements
+  // Split transcript into words for clickable rendering — memoized on
+  // transcript identity so unrelated store updates do not re-split (E-UI-001).
+  const words = useMemo(() => transcript.split(/(\s+)/), [transcript]);
 
-  const handleWordClick = useCallback((word: string, index: number) => {
-    // Ignore whitespace clicks
-    if (!word.trim()) return;
-    
-    setActiveWord({ text: word, index });
-    
+  const handleWordClick = useCallback((word: string, occurrence: number) => {
+    setActiveWord({ text: word, occurrence });
+
     // Pre-fill with existing correction if available
     const existing = corrections.find(c => c.spoken.toLowerCase() === word.toLowerCase());
     setCorrectionInput(existing ? existing.correct : '');
   }, [corrections]);
+
+  /**
+   * Locate the occurrence-th non-whitespace word equal to `text` in the
+   * CURRENT split. Returns the split-array index, or -1 when the transcript
+   * no longer holds that occurrence (stale target).
+   */
+  const locateOccurrence = (split: string[], text: string, occurrence: number): number => {
+    let seen = 0;
+    for (let i = 0; i < split.length; i++) {
+      if (split[i].trim() && split[i] === text) {
+        seen += 1;
+        if (seen === occurrence) return i;
+      }
+    }
+    return -1;
+  };
 
   const handleSubmitCorrection = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -55,6 +79,18 @@ export function TrainingMode() {
 
     setIsSubmitting(true);
     try {
+      // Verify-then-commit: re-locate the chosen occurrence in the CURRENT
+      // transcript BEFORE any side effect, so an interleaved mutation can
+      // never redirect the splice.
+      const current = transcriptRef.current.split(/(\s+)/);
+      const target = locateOccurrence(current, activeWord.text, activeWord.occurrence);
+      if (target === -1) {
+        // Stale target: commit nothing (no vocabulary write, no splice).
+        setActiveWord(null);
+        setCorrectionInput('');
+        return;
+      }
+
       await window.electronAPI.addVocabularyTerm(activeWord.text, correctionInput.trim());
 
       // Update local corrections list
@@ -63,21 +99,8 @@ export function TrainingMode() {
         return [...filtered, { spoken: activeWord.text, correct: correctionInput.trim() }];
       });
 
-      // Update the transcript text with the correction
-      const words = transcript.split(/(\s+)/);
-      // Find the actual word index (accounting for whitespace elements)
-      let wordCount = 0;
-      for (let i = 0; i < words.length; i++) {
-        if (words[i].trim()) {
-          if (wordCount === activeWord.index) {
-            words[i] = correctionInput.trim();
-            break;
-          }
-          wordCount++;
-        }
-      }
-      const updatedText = words.join('');
-      setTranscript(updatedText);
+      current[target] = correctionInput.trim();
+      setTranscript(current.join(''));
 
       setActiveWord(null);
       setCorrectionInput('');
@@ -116,24 +139,23 @@ export function TrainingMode() {
 
   // Render clickable words
   const renderClickableTranscript = () => {
-    let wordIndex = 0;
-    
+    const seen = new Map<string, number>();
+
     return words.map((word, idx) => {
       if (!word.trim()) {
         // Render whitespace as-is
         return <span key={idx}>{word}</span>;
       }
-      
-      const currentIndex = wordIndex;
-      const isActive = activeWord?.index === currentIndex;
+
+      const occurrence = (seen.get(word) ?? 0) + 1;
+      seen.set(word, occurrence);
+      const isActive = activeWord?.text === word && activeWord?.occurrence === occurrence;
       const hasCorrection = corrections.some(c => c.spoken.toLowerCase() === word.toLowerCase());
-      
-      wordIndex++;
-      
+
       return (
         <span
           key={idx}
-          onClick={() => handleWordClick(word, currentIndex)}
+          onClick={() => handleWordClick(word, occurrence)}
           className={`
             cursor-pointer rounded px-0.5 transition-colors duration-150
             hover:bg-accent-record/20
@@ -232,7 +254,7 @@ export function TrainingMode() {
 
         <div className="p-2 flex-1 overflow-y-auto">
           {corrections.length === 0 ? (
-            <div className="text-center py-8 text-text-secondary text-sm">
+            <div className="pt-2 text-text-secondary text-sm">
               No corrections yet. Click on a word to add one.
             </div>
           ) : (

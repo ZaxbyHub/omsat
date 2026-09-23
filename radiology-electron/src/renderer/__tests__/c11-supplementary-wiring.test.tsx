@@ -1,0 +1,255 @@
+/**
+ * Supplementary wiring/migration tests for issue #17 (plan group G11).
+ *
+ * These are NOT frozen acceptance checks; they pin the runtime-wiring
+ * contracts the frozen checks leave open (plan-critic rounds 1-3):
+ *   1. source pins: the recorder commits quantized levels; the visualizer
+ *      scales via levelAmplitude and the /100 division is gone;
+ *   2. conditional inertness of the record-button wrapper;
+ *   3. steady-state render rate (eager-bailout mechanism demonstration);
+ *   4. stale-target splice commits nothing;
+ *   5. three-occurrence middle-ordinal splice;
+ *   6. persist migration drops unknown fields, keeps the two preferences.
+ */
+import React, { Profiler, useState } from 'react';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, fireEvent, act } from '@testing-library/react';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, resolve } from 'node:path';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const read = (rel: string): string => readFileSync(resolve(here, rel), 'utf-8');
+
+import { useAppStore } from '../src/stores/appStore';
+import { quantizeLevel } from '../src/lib/audioLevel';
+import { TrainingMode } from '../src/components/TrainingMode';
+
+// ---- App-level tests use the established mock pattern (real store). ----
+let mockRecorder: any = {
+  startRecording: vi.fn(),
+  stopRecording: vi.fn(),
+  isRecording: false,
+  audioLevel: 0,
+  error: null,
+  clearError: vi.fn(),
+};
+vi.mock('../src/hooks/useAudioRecorder', () => ({
+  useAudioRecorder: () => mockRecorder,
+}));
+vi.mock('../src/hooks/useKeyboardShortcuts', () => ({
+  useKeyboardShortcuts: () => undefined,
+}));
+vi.mock('../src/components/ControlBar', () => ({ ControlBar: () => null }));
+vi.mock('../src/components/TranscriptionPanel', () => ({ TranscriptionPanel: () => null }));
+vi.mock('../src/components/AudioVisualizer', () => ({ AudioVisualizer: () => null }));
+vi.mock('../src/components/LoadingScreen', () => ({ LoadingScreen: () => null }));
+vi.mock('../src/components/KeyboardHelp', () => ({ KeyboardHelp: () => null }));
+vi.mock('../src/components/SettingsPanel', () => ({ SettingsPanel: () => null }));
+// NOTE: TrainingMode is NOT mocked in this file — tests 4 and 5 drive the
+// real component; App tests render it harmlessly (disabled -> null).
+
+import App from '../src/App';
+
+describe('C11 supplementary (issue #17): wiring, inertness, render rate, splice, migration', () => {
+  beforeEach(() => {
+    mockRecorder = {
+      startRecording: vi.fn(),
+      stopRecording: vi.fn(),
+      isRecording: false,
+      audioLevel: 0,
+      error: null,
+      clearError: vi.fn(),
+    };
+    useAppStore.setState({
+      transcript: '',
+      isRecording: false,
+      isProcessingChunk: false,
+      settingsOpen: false,
+      helpOpen: false,
+      trainingModeEnabled: false,
+      selectedDevice: null,
+      alwaysOnTop: false,
+      backendInfo: null,
+      backendReady: true,
+      backendStatus: { state: 'ready', message: 'Ready' },
+    });
+    const api = window as any;
+    api.electronAPI.getBackendInfo = vi.fn(async () => ({
+      runtime: 'Electron/Node',
+      device: 'CPU',
+      model: 'MedASR CTC',
+      ready: true,
+      status: 'ready',
+      message: 'Ready',
+    }));
+    api.electronAPI.on = vi.fn(() => () => undefined);
+    api.electronAPI.off = vi.fn();
+    api.electronAPI.getVocabularyTerms = vi.fn(async () => ({ corrections: {} }));
+    api.electronAPI.addVocabularyTerm = vi.fn(async () => undefined);
+    api.electronAPI.deleteVocabularyTerm = vi.fn(async () => undefined);
+    api.electronAPI.restartBackend = vi.fn(async () => undefined);
+  });
+
+  it('(1) level pipeline wiring: recorder commits quantized levels; visualizer uses /255-bounded amplitude', () => {
+    const recorderSrc = read('../src/hooks/useAudioRecorder.ts');
+    const vizSrc = read('../src/components/AudioVisualizer.tsx');
+    expect(
+      /setAudioLevel\(\s*quantizeLevel\(/.test(recorderSrc),
+      'C11: useAudioRecorder must commit quantized levels (setAudioLevel(quantizeLevel(...))) so steady-state input bails out of re-renders'
+    ).toBe(true);
+    expect(
+      /levelAmplitude\(/.test(vizSrc),
+      'C11: AudioVisualizer must derive amplitude via levelAmplitude (the /255-bounded helper)'
+    ).toBe(true);
+    expect(
+      !/level\s*\/\s*100/.test(vizSrc),
+      'C11: the old level/100 (any spacing) scaling must be gone from AudioVisualizer — raw analyser bytes are 0-255 and /100 overshot the bound 2.55x'
+    ).toBe(true);
+  });
+
+  it('(2) record-button wrapper is click-inert exactly while !backendReady or training mode is open', () => {
+    const { container } = render(<App />);
+    const inertSelector = '.z-50.pointer-events-none.opacity-50';
+    // backendReady=true, trainingModeEnabled=false (beforeEach): interactive.
+    expect(
+      container.querySelector(inertSelector),
+      'C11: the record-button wrapper must NOT be inert while the backend is ready and training mode is closed'
+    ).toBeNull();
+    act(() => {
+      useAppStore.setState({ trainingModeEnabled: true });
+    });
+    expect(
+      container.querySelector(inertSelector),
+      'C11: the record-button wrapper must be inert (pointer-events-none opacity-50) while training mode is open'
+    ).not.toBeNull();
+    act(() => {
+      useAppStore.setState({ trainingModeEnabled: false, backendReady: false });
+    });
+    expect(
+      container.querySelector(inertSelector),
+      'C11: the record-button wrapper must be inert while the backend is not ready'
+    ).not.toBeNull();
+  });
+
+  it('(3) steady-state level commits bail out of re-renders (≤2 commits across ten 100ms-style ticks)', () => {
+    let setLevelRef: ((v: number) => void) | null = null;
+    function Harness(): JSX.Element {
+      // Steady state: the level STARTS inside the band (as after any real
+      // dictation warm-up) and the ten ticks are in-band noise around it.
+      const [level, setLevel] = useState(() => quantizeLevel(200));
+      setLevelRef = setLevel;
+      return <span data-testid="c11-level">{level}</span>;
+    }
+    const onRender = vi.fn();
+    render(
+      <Profiler id="c11-rate" onRender={onRender}>
+        <Harness />
+      </Profiler>
+    );
+    // Ten raw averages inside ONE 8-band bucket (192..223), committed exactly
+    // like the production recorder does — one separate flush per tick.
+    const rawsInOneBand = [200, 203, 206, 209, 212, 215, 218, 221, 222, 223];
+    for (const raw of rawsInOneBand) {
+      act(() => {
+        setLevelRef!(quantizeLevel(raw));
+      });
+    }
+    // Fixed path: identical quantized state → React eager-bails every flush
+    // after mount (1 commit). The defective raw-commit path would yield ~11.
+    expect(
+      onRender.mock.calls.length <= 2,
+      `C11: render-rate — steady-state quantized commits must bail out (≤2 Profiler commits incl. mount); saw ${onRender.mock.calls.length}`
+    ).toBe(true);
+    // Discrimination sanity: committing the RAW values (the E-AUDIO-003
+    // behavior this test exists to forbid) would produce ~11 commits.
+    const defectiveProbe = vi.fn();
+    function RawHarness(): JSX.Element {
+      const [level, setLevel] = useState(0);
+      setLevelRef = setLevel;
+      return <span data-testid="c11-raw">{level}</span>;
+    }
+    const { unmount } = render(
+      <Profiler id="c11-raw-rate" onRender={defectiveProbe}>
+        <RawHarness />
+      </Profiler>
+    );
+    for (const raw of rawsInOneBand) {
+      act(() => {
+        setLevelRef!(raw);
+      });
+    }
+    expect(
+      defectiveProbe.mock.calls.length > 2,
+      `C11: render-rate discrimination sanity — raw commits must NOT bail out (saw ${defectiveProbe.mock.calls.length})`
+    ).toBe(true);
+    unmount();
+  });
+
+  it('(4) stale-target submit commits nothing (no vocabulary write, no splice)', async () => {
+    useAppStore.setState({ transcript: 'alpha beta', trainingModeEnabled: true });
+    render(<TrainingMode />);
+    fireEvent.click(screen.getAllByText('beta')[0]);
+    // Interleaved mutation removes the target word entirely.
+    act(() => {
+      useAppStore.setState({ transcript: 'alpha gamma' });
+    });
+    fireEvent.change(screen.getByPlaceholderText('Enter correct spelling...'), {
+      target: { value: 'GAMMA2' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(
+      (window as any).electronAPI.addVocabularyTerm.mock.calls.length === 0,
+      'C11: a stale correction target must NOT add a vocabulary term'
+    ).toBe(true);
+    expect(
+      useAppStore.getState().transcript,
+      'C11: a stale correction target must NOT mutate the transcript'
+    ).toBe('alpha gamma');
+  });
+
+  it('(5) three occurrences: clicking the middle occurrence replaces exactly that one', async () => {
+    useAppStore.setState({ transcript: 'x alpha y alpha z alpha', trainingModeEnabled: true });
+    render(<TrainingMode />);
+    fireEvent.click(screen.getAllByText('alpha')[1]);
+    fireEvent.change(screen.getByPlaceholderText('Enter correct spelling...'), {
+      target: { value: 'MID' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(
+      useAppStore.getState().transcript,
+      'C11: the middle occurrence of three identical words must be the one replaced (kills a replace-last cheat)'
+    ).toBe('x alpha y MID z alpha');
+  });
+
+  it('(6) persist migration: unknown legacy fields are dropped, the two preferences survive', async () => {
+    localStorage.setItem(
+      'omsat-c-storage',
+      JSON.stringify({
+        version: 0,
+        state: { legacyAudioGate: 'stale-value', selectedDevice: 'dev-1', alwaysOnTop: true },
+      })
+    );
+    vi.resetModules();
+    const mod = await import('../src/stores/appStore');
+    const state = mod.useAppStore.getState() as Record<string, unknown>;
+    expect(
+      state.legacyAudioGate,
+      'C11: the persist migration allowlist must drop unknown legacy fields'
+    ).toBeUndefined();
+    expect(
+      state.selectedDevice,
+      'C11: the persist migration must keep the selected device'
+    ).toBe('dev-1');
+    expect(
+      state.alwaysOnTop,
+      'C11: the persist migration must keep the always-on-top preference'
+    ).toBe(true);
+  });
+});

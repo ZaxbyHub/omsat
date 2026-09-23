@@ -18,7 +18,7 @@ export function LoadingScreen({ status, message }: LoadingScreenProps) {
   const isError = status === 'error';
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm">
+    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-background/80 backdrop-blur-sm">
       <div className="bg-surface border border-border-color rounded-xl shadow-2xl p-8 max-w-sm w-full mx-4 flex flex-col items-center">
 
         {/* Icon: spinner or error cross */}
@@ -39,7 +39,7 @@ export function LoadingScreen({ status, message }: LoadingScreenProps) {
           {isError ? 'Failed to start' : `Starting OMSAT-C${dots}`}
         </h2>
 
-        <p className="text-sm text-text-secondary text-center">
+        <p className="text-sm text-text-secondary text-center break-words">
           {message}
         </p>
 

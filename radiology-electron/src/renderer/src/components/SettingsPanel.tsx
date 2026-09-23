@@ -1,13 +1,15 @@
 import React, { useEffect, useState } from 'react';
 import { useAppStore } from '../stores/appStore';
 import { useAudioDevices } from '../hooks/useAudioDevices';
+import { useModalA11y } from '../hooks/useModalA11y';
 import { Button } from './common/Button';
 
 export function SettingsPanel() {
-  const { settingsOpen, setSettingsOpen, decodingMode, setDecodingMode, trainingModeEnabled, setTrainingModeEnabled } = useAppStore();
+  const { settingsOpen, setSettingsOpen, trainingModeEnabled, setTrainingModeEnabled } = useAppStore();
   const { devices, selectedDevice, handleDeviceChange } = useAudioDevices();
   const [backendInfo, setBackendInfo] = useState<any>(null);
   const [loading, setLoading] = useState(false);
+  const dialogRef = useModalA11y(settingsOpen, () => setSettingsOpen(false));
 
   useEffect(() => {
     async function fetchBackendInfo() {
@@ -34,16 +36,12 @@ export function SettingsPanel() {
     handleDeviceChange(e.target.value || null);
   };
 
-  const handleDecodingModeChange = (mode: 'greedy' | 'beam_search') => {
-    setDecodingMode(mode);
-  };
-
   if (!settingsOpen) {
     return null;
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center">
+    <div className="fixed inset-0 z-[70] flex items-center justify-center">
       {/* Backdrop */}
       <div
         className="absolute inset-0 bg-black bg-opacity-60 backdrop-blur-sm transition-opacity duration-200"
@@ -51,7 +49,13 @@ export function SettingsPanel() {
       />
 
       {/* Settings Panel */}
-      <div className="relative w-96 bg-surface rounded-xl shadow-lg border border-border-color overflow-hidden transform transition-transform duration-200">
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Settings"
+        className="relative w-96 bg-surface rounded-xl shadow-lg border border-border-color overflow-hidden transform transition-transform duration-200"
+      >
         {/* Header */}
         <div className="px-6 py-4 border-b border-border-color flex items-center justify-between">
           <h2 className="text-lg font-semibold text-text-primary">Settings</h2>
@@ -78,16 +82,20 @@ export function SettingsPanel() {
                   </option>
                 ))}
               </select>
+              <p className="text-xs text-text-secondary">Applies to the next recording</p>
             </div>
           </section>
 
-          {/* Decoding Mode Section */}
+          {/* Decoding Section — the MedASR CTC worker is greedy-only, so this is
+              a fixed fact, not a preference the app could honor (issue #17). */}
           <section>
-            <h3 className="text-sm font-semibold text-text-primary mb-3">Decoding Mode</h3>
+            <h3 className="text-sm font-semibold text-text-primary mb-3">Decoding</h3>
             <div className="p-3 bg-secondary rounded-lg">
-              <span className="text-text-primary font-medium block">Greedy Search (CTC)</span>
+              <span className="text-text-primary font-medium block">
+                Decoding: greedy CTC (fastest, fixed for the MedASR model)
+              </span>
               <span className="text-sm text-text-secondary">
-                Optimized for real-time clinical dictation. Post-processing includes VAD filtering,
+                Post-processing includes VAD filtering,
                 abbreviation expansion, and clinical spell correction.
               </span>
             </div>
