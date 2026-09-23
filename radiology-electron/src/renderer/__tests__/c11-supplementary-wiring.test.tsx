@@ -252,4 +252,123 @@ describe('C11 supplementary (issue #17): wiring, inertness, render rate, splice,
       'C11: the persist migration must keep the always-on-top preference'
     ).toBe(true);
   });
+
+  // ---- Review-round-2 pins (implementation review findings) ----
+
+  it('(7) quantizer band width: 32-wide floor bands, exactly 8 distinct outputs', () => {
+    expect(quantizeLevel(31), 'C11: quantizeLevel(31) must land in band 0').toBe(0);
+    expect(quantizeLevel(32), 'C11: quantizeLevel(32) must land in band 1 (32) — pins the 32-wide bands').toBe(32);
+    const outputs = new Set<number>();
+    for (let v = 0; v <= 255; v++) outputs.add(quantizeLevel(v));
+    expect(
+      outputs.size,
+      'C11: quantizeLevel must produce exactly 8 distinct band values over 0..255'
+    ).toBe(8);
+  });
+
+  it('(8) the wave still travels: rAF advances phase, commits land on band crossings only', async () => {
+    const { AudioVisualizer: RealViz } = await vi.importActual<typeof import('../src/components/AudioVisualizer')>(
+      '../src/components/AudioVisualizer'
+    );
+    const rafQueue: FrameRequestCallback[] = [];
+    const originalRaf = window.requestAnimationFrame;
+    window.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    }) as typeof window.requestAnimationFrame;
+    try {
+      render(<RealViz level={192} isRecording height={36} width={400} />);
+      const pointsAt = () => document.querySelector('polyline')?.getAttribute('points') ?? '';
+      const p0 = pointsAt();
+      expect(p0, 'C11: the visualizer must render a polyline').not.toBe('');
+      // 7 frames = 1.05 rad: sub-band, must NOT commit a rebuild.
+      for (let i = 0; i < 7; i++) {
+        const cb = rafQueue.shift();
+        act(() => cb!(performance.now()));
+      }
+      expect(
+        pointsAt(),
+        'C11: sub-band frames must not rebuild the polyline (phase-band commit rate)'
+      ).toBe(p0);
+      // 20 more frames cross multiple 1.2-rad bands: the wave must travel.
+      for (let i = 0; i < 20; i++) {
+        const cb = rafQueue.shift();
+        act(() => cb!(performance.now()));
+      }
+      expect(
+        pointsAt(),
+        'C11: the wave animation must advance across band crossings (a frozen wave means the phase ref never advances)'
+      ).not.toBe(p0);
+    } finally {
+      window.requestAnimationFrame = originalRaf;
+    }
+  });
+
+  it('(9) fullWidth width tracking is live: ResizeObserver updates the viewBox', async () => {
+    const { AudioVisualizer: RealViz } = await vi.importActual<typeof import('../src/components/AudioVisualizer')>(
+      '../src/components/AudioVisualizer'
+    );
+    let roCb: ResizeObserverCallback | null = null;
+    const observeSpy = vi.fn();
+    class ROStub {
+      constructor(cb: ResizeObserverCallback) {
+        roCb = cb;
+      }
+      observe = observeSpy;
+      unobserve(): void {}
+      disconnect(): void {}
+    }
+    const originalRo = (window as any).ResizeObserver;
+    (window as any).ResizeObserver = ROStub;
+    try {
+      render(<RealViz level={0} isRecording={false} height={36} fullWidth />);
+      const svg = document.querySelector('svg') as SVGElement;
+      expect(svg.getAttribute('viewBox'), 'C11: fullWidth starts at the 800 fallback').toBe('0 0 800 36');
+      expect(observeSpy, 'C11: the container element must actually be observed').toHaveBeenCalled();
+      expect(roCb, 'C11: a ResizeObserver callback must be registered').toBeTruthy();
+      act(() => {
+        roCb!([{ contentRect: { width: 640 } } as ResizeObserverEntry], {} as ResizeObserver);
+      });
+      expect(
+        svg.getAttribute('viewBox'),
+        'C11: a container resize must update the viewBox width (observe() wiring is load-bearing)'
+      ).toBe('0 0 640 36');
+    } finally {
+      (window as any).ResizeObserver = originalRo;
+    }
+  });
+
+  it('(10) recording-toggle failures render the inline recordError banner', async () => {
+    mockRecorder.startRecording = vi.fn(async () => {
+      throw new Error('microphone busy');
+    });
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: 'Start Recording' }));
+    const banner = await screen.findByRole('alert');
+    expect(
+      banner.textContent,
+      'C11: a recording-toggle failure must render the inline recordError banner (removing the alert() without this banner would leave failures invisible)'
+    ).toContain('Recording failed: microphone busy');
+  });
+
+  it('(11) transcript mutation during the vocabulary await cannot mis-splice', async () => {
+    (window as any).electronAPI.addVocabularyTerm = vi.fn(async () => {
+      // Mutate the transcript DURING the IPC round trip.
+      useAppStore.setState({ transcript: 'gamma alpha beta' });
+    });
+    useAppStore.setState({ transcript: 'alpha beta', trainingModeEnabled: true });
+    render(<TrainingMode />);
+    fireEvent.click(screen.getAllByText('alpha')[0]);
+    fireEvent.change(screen.getByPlaceholderText('Enter correct spelling...'), {
+      target: { value: 'ALPHA2' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(
+      useAppStore.getState().transcript,
+      'C11: the splice must re-locate the occurrence in the POST-await transcript, not the pre-await snapshot'
+    ).toBe('gamma ALPHA2 beta');
+  });
 });

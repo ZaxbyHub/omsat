@@ -4,7 +4,7 @@ import { useModalA11y } from '../hooks/useModalA11y';
 
 const SHORTCUTS = [
   { keys: 'Space',    action: 'Start / Stop recording' },
-  { keys: 'Escape',   action: 'Close this help / Settings  ·  Stop recording  ·  Clear transcript (when idle)' },
+  { keys: 'Escape',   action: 'Close this help · Close Settings · Stop recording · Clear transcript (when idle)' },
   { keys: 'F2',       action: 'Toggle Vocabulary Correction mode' },
   { keys: 'Ctrl + ,', action: 'Open / Close Settings' },
   { keys: '?',        action: 'Show / Hide this help' },

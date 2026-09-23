@@ -19,20 +19,21 @@ export function AudioVisualizer({ level, isRecording, width = 200, height = 60, 
   const [containerWidth, setContainerWidth] = useState(800);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const animationRef = useRef<number | null>(null);
+  const phaseRef = useRef(0);
   const phaseBandRef = useRef(0);
 
   useEffect(() => {
     if (isRecording) {
       const animate = () => {
-        setPhase((prev) => {
-          const next = (prev + 0.15) % (Math.PI * 2);
-          const band = Math.floor(next / PHASE_BAND_WIDTH);
-          if (band !== phaseBandRef.current) {
-            phaseBandRef.current = band;
-            return next;
-          }
-          return prev; // identical state: React skips the re-render
-        });
+        // The phase ALWAYS advances in the ref; state is committed only when
+        // the band changes, so the wave travels at full speed while React
+        // re-renders ~8.6x/sec instead of ~60x/sec.
+        phaseRef.current = (phaseRef.current + 0.15) % (Math.PI * 2);
+        const band = Math.floor(phaseRef.current / PHASE_BAND_WIDTH);
+        if (band !== phaseBandRef.current) {
+          phaseBandRef.current = band;
+          setPhase(phaseRef.current);
+        }
         animationRef.current = requestAnimationFrame(animate);
       };
       animationRef.current = requestAnimationFrame(animate);
@@ -41,6 +42,7 @@ export function AudioVisualizer({ level, isRecording, width = 200, height = 60, 
         cancelAnimationFrame(animationRef.current);
         animationRef.current = null;
       }
+      phaseRef.current = 0;
       phaseBandRef.current = 0;
       setPhase(0);
     }

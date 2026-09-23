@@ -99,8 +99,17 @@ export function TrainingMode() {
         return [...filtered, { spoken: activeWord.text, correct: correctionInput.trim() }];
       });
 
-      current[target] = correctionInput.trim();
-      setTranscript(current.join(''));
+      // Re-locate AFTER the await: a transcript mutation landing during the
+      // IPC round trip must not have the pre-await snapshot splice land on
+      // the wrong token. If the target vanished mid-flight, the vocabulary
+      // term stays (it remains a valid spoken→correct mapping) but the
+      // transcript is left untouched.
+      const live = transcriptRef.current.split(/(\s+)/);
+      const liveTarget = locateOccurrence(live, activeWord.text, activeWord.occurrence);
+      if (liveTarget !== -1) {
+        live[liveTarget] = correctionInput.trim();
+        setTranscript(live.join(''));
+      }
 
       setActiveWord(null);
       setCorrectionInput('');
@@ -246,7 +255,7 @@ export function TrainingMode() {
       {/* Corrections panel */}
       <div className="w-80 bg-surface border-l border-border-color overflow-y-auto flex flex-col">
         <div className="p-4 border-b border-border-color">
-          <h3 className="text-md font-semibold text-text-primary mb-2">Vocabulary Corrections</h3>
+          <h3 className="text-base font-semibold text-text-primary mb-2">Vocabulary Corrections</h3>
           <p className="text-sm text-text-secondary">
             {corrections.length} correction(s)
           </p>

@@ -14,6 +14,7 @@ module.exports = {
         'accent-record': '#E53935',
         'accent-success': '#43A047',
         'accent-info': '#29B6F6',
+        error: '#D32F2F',
         'text-primary': '#EAEAEA',
         'text-secondary': '#A0A0A0',
         'border-color': '#2A3348'
