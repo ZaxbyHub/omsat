@@ -266,7 +266,7 @@ describe('C11 supplementary (issue #17): wiring, inertness, render rate, splice,
     ).toBe(8);
   });
 
-  it('(8) the wave still travels: rAF advances phase, commits land on band crossings only', async () => {
+  it('(8) the wave travels AND commits land on band crossings only', async () => {
     const { AudioVisualizer: RealViz } = await vi.importActual<typeof import('../src/components/AudioVisualizer')>(
       '../src/components/AudioVisualizer'
     );
@@ -276,8 +276,13 @@ describe('C11 supplementary (issue #17): wiring, inertness, render rate, splice,
       rafQueue.push(cb);
       return rafQueue.length;
     }) as typeof window.requestAnimationFrame;
+    const onRender = vi.fn();
     try {
-      render(<RealViz level={192} isRecording height={36} width={400} />);
+      render(
+        <Profiler id="c11-wave" onRender={onRender}>
+          <RealViz level={192} isRecording height={36} width={400} />
+        </Profiler>
+      );
       const pointsAt = () => document.querySelector('polyline')?.getAttribute('points') ?? '';
       const p0 = pointsAt();
       expect(p0, 'C11: the visualizer must render a polyline').not.toBe('');
@@ -290,6 +295,10 @@ describe('C11 supplementary (issue #17): wiring, inertness, render rate, splice,
         pointsAt(),
         'C11: sub-band frames must not rebuild the polyline (phase-band commit rate)'
       ).toBe(p0);
+      expect(
+        onRender.mock.calls.length,
+        `C11: sub-band frames must not COMMIT at all (band-gated setPhase) — saw ${onRender.mock.calls.length} commits after mount + 7 sub-band frames; an always-commit revert (the ~60Hz E-UI-001 defect) lands here`
+      ).toBe(1);
       // 20 more frames cross multiple 1.2-rad bands: the wave must travel.
       for (let i = 0; i < 20; i++) {
         const cb = rafQueue.shift();
@@ -299,6 +308,10 @@ describe('C11 supplementary (issue #17): wiring, inertness, render rate, splice,
         pointsAt(),
         'C11: the wave animation must advance across band crossings (a frozen wave means the phase ref never advances)'
       ).not.toBe(p0);
+      expect(
+        onRender.mock.calls.length,
+        `C11: 27 frames must produce a bounded number of commits (mount + band crossings), saw ${onRender.mock.calls.length}`
+      ).toBeLessThanOrEqual(6);
     } finally {
       window.requestAnimationFrame = originalRaf;
     }
@@ -370,5 +383,38 @@ describe('C11 supplementary (issue #17): wiring, inertness, render rate, splice,
       useAppStore.getState().transcript,
       'C11: the splice must re-locate the occurrence in the POST-await transcript, not the pre-await snapshot'
     ).toBe('gamma ALPHA2 beta');
+  });
+
+  it('(12) KeyboardHelp Escape row is the plan G9 literal verbatim', () => {
+    const src = read('../src/components/KeyboardHelp.tsx');
+    expect(
+      src.includes('Close this help · Close Settings · Stop recording · Clear transcript (when idle)'),
+      'C11: the Escape row must carry the plan G9 literal byte-for-byte (C9 only pins the substring, not the binding)'
+    ).toBe(true);
+  });
+
+  it('(13) target vanishing during the await keeps the vocabulary term and leaves the transcript untouched', async () => {
+    (window as any).electronAPI.addVocabularyTerm = vi.fn(async () => {
+      // 'beta' disappears during the IPC round trip (post-await miss).
+      useAppStore.setState({ transcript: 'alpha gamma' });
+    });
+    useAppStore.setState({ transcript: 'alpha beta', trainingModeEnabled: true });
+    render(<TrainingMode />);
+    fireEvent.click(screen.getAllByText('beta')[0]);
+    fireEvent.change(screen.getByPlaceholderText('Enter correct spelling...'), {
+      target: { value: 'BETA2' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(
+      (window as any).electronAPI.addVocabularyTerm.mock.calls.length === 1,
+      'C11: the pre-await verify passed, so the vocabulary term IS added before the mid-flight mutation'
+    ).toBe(true);
+    expect(
+      useAppStore.getState().transcript,
+      'C11: a mid-flight-miss must leave the transcript untouched (the term stays; no splice lands anywhere)'
+    ).toBe('alpha gamma');
   });
 });
