@@ -1,9 +1,10 @@
-import React, { useEffect } from 'react';
+import React from 'react';
 import { useAppStore } from '../stores/appStore';
+import { useModalA11y } from '../hooks/useModalA11y';
 
 const SHORTCUTS = [
   { keys: 'Space',    action: 'Start / Stop recording' },
-  { keys: 'Escape',   action: 'Stop recording  ·  Clear transcript (when idle)' },
+  { keys: 'Escape',   action: 'Close this help · Close Settings · Stop recording · Clear transcript (when idle)' },
   { keys: 'F2',       action: 'Toggle Vocabulary Correction mode' },
   { keys: 'Ctrl + ,', action: 'Open / Close Settings' },
   { keys: '?',        action: 'Show / Hide this help' },
@@ -11,28 +12,20 @@ const SHORTCUTS = [
 
 export function KeyboardHelp() {
   const { helpOpen, setHelpOpen } = useAppStore();
-
-  // Close on Escape (without closing other things — handled before the main shortcut fires)
-  useEffect(() => {
-    if (!helpOpen) return;
-    const handler = (e: KeyboardEvent) => {
-      if (e.code === 'Escape') {
-        e.stopImmediatePropagation();
-        setHelpOpen(false);
-      }
-    };
-    window.addEventListener('keydown', handler, true); // capture phase — runs before other listeners
-    return () => window.removeEventListener('keydown', handler, true);
-  }, [helpOpen, setHelpOpen]);
+  const dialogRef = useModalA11y(helpOpen, () => setHelpOpen(false));
 
   if (!helpOpen) return null;
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm"
+      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/50 backdrop-blur-sm"
       onClick={() => setHelpOpen(false)}
     >
       <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Keyboard shortcuts"
         className="bg-surface border border-border-color rounded-xl shadow-2xl p-6 max-w-sm w-full mx-4"
         onClick={(e) => e.stopPropagation()}
       >

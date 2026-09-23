@@ -9,7 +9,7 @@ export function StatusBar() {
   // StatusBar just reads from the store without duplicating the IPC call.
 
   return (
-    <div className="w-full bg-background border-t border-border-color h-8 flex items-center justify-between px-4 text-xs">
+    <div role="status" aria-live="polite" className="w-full bg-background border-t border-border-color h-8 flex items-center justify-between px-4 text-xs">
       <div className="flex items-center gap-4">
         <span className="text-text-secondary">{backendInfo?.runtime || 'Unknown Runtime'}</span>
         <span className="text-text-secondary">{backendInfo?.model || 'Unknown Model'}</span>

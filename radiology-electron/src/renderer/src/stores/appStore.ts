@@ -16,7 +16,6 @@ interface AppState {
   helpOpen: boolean;
   trainingModeEnabled: boolean;
   selectedDevice: string | null;
-  decodingMode: 'greedy' | 'beam_search';
   alwaysOnTop: boolean;
   backendInfo: BackendInfo | null;
   backendReady: boolean;
@@ -31,7 +30,6 @@ interface AppState {
   setHelpOpen: (open: boolean) => void;
   setTrainingModeEnabled: (enabled: boolean) => void;
   setSelectedDevice: (deviceId: string | null) => void;
-  setDecodingMode: (mode: 'greedy' | 'beam_search') => void;
   setAlwaysOnTop: (enabled: boolean) => void;
   setBackendInfo: (info: BackendInfo | null) => void;
   setBackendReady: (ready: boolean) => void;
@@ -48,7 +46,6 @@ export const useAppStore = create<AppState>()(
       helpOpen: false,
       trainingModeEnabled: false,
       selectedDevice: null,
-      decodingMode: 'greedy',
       alwaysOnTop: false,
       backendInfo: null,
       backendReady: false,
@@ -62,7 +59,6 @@ export const useAppStore = create<AppState>()(
       setHelpOpen: (open) => set({ helpOpen: open }),
       setTrainingModeEnabled: (enabled) => set({ trainingModeEnabled: enabled }),
       setSelectedDevice: (deviceId) => set({ selectedDevice: deviceId }),
-      setDecodingMode: (mode) => set({ decodingMode: mode }),
       setAlwaysOnTop: (enabled) => set({ alwaysOnTop: enabled }),
       setBackendInfo: (info) => set({ backendInfo: info }),
       setBackendReady: (ready) => set({ backendReady: ready }),
@@ -70,9 +66,23 @@ export const useAppStore = create<AppState>()(
     }),
     {
       name: 'omsat-c-storage',
+      version: 1,
+      // Allowlist rehydration (issue #17): only the two legitimate preferences
+      // survive a migration from an older blob; anything else an older
+      // persisted payload may carry is dropped here rather than merged back
+      // into state.
+      migrate: (persisted) => {
+        const legacy = (persisted ?? {}) as {
+          selectedDevice?: string | null;
+          alwaysOnTop?: boolean;
+        };
+        return {
+          selectedDevice: typeof legacy.selectedDevice === 'string' ? legacy.selectedDevice : null,
+          alwaysOnTop: legacy.alwaysOnTop === true,
+        };
+      },
       partialize: (state) => ({
         selectedDevice: state.selectedDevice,
-        decodingMode: state.decodingMode,
         alwaysOnTop: state.alwaysOnTop,
         // Don't persist transcript, recording state, or transient UI state
       }),
