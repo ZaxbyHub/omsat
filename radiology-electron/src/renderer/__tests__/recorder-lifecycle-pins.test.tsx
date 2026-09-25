@@ -143,25 +143,36 @@ test('a disconnect DURING an in-flight start cannot resurrect a phantom recordin
   useAppStore.getState().setRecording(false);
 });
 
-test('the first audio callback after start cannot trigger a spurious flush (review finding 5)', async () => {
+test('the cadence clock is stamped BEFORE onaudioprocess can fire (review finding 5, discriminating)', async () => {
+  // Discriminating shape (review round-3 F3): the start IPC is HELD so a loud
+  // callback fires MID-START. Under the round-1 ordering (handler installed,
+  // then IPC await, then stamp) the stale clock makes this mid-start callback
+  // flush a spurious chunk -> RED. With the fixed ordering (stamp + reset
+  // before install) nothing is submitted.
   const transcribeAudio = (window as any).electronAPI.transcribeAudio as ReturnType<typeof vi.fn>;
+  let releaseStart!: () => void;
+  (window as any).electronAPI.startRecording = vi.fn(
+    () => new Promise<void>((resolve) => { releaseStart = resolve; })
+  );
   const { result } = renderHook(() => useAudioRecorder({}));
-  await act(async () => { await result.current.startRecording(); });
+  const startPromise = act(async () => { result.current.startRecording(); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(1); });
   const processor = FakeAudioContext.instances[0].scriptProcessors[0];
+  expect(processor?.onaudioprocess, 'pin(5) setup: handler installed while start IPC is held').toBeTruthy();
 
-  // One loud callback immediately after start, with NO clock advance: the
-  // cadence clock was stamped before the handler was installed, so this must
-  // NOT flush (at the pre-fix ordering a stale clock produced a ~0.26 s chunk).
   act(() => {
     const loud = new Float32Array(4096).fill(0.5);
     processor.onaudioprocess!({ inputBuffer: { getChannelData: () => loud } });
   });
+  await act(async () => { await vi.advanceTimersByTimeAsync(200); });
   expect(
     transcribeAudio,
-    'pin(5): the cadence clock must be stamped before onaudioprocess is installed — the first callback must not flush a spurious sub-second chunk'
+    'pin(5): a mid-start callback must not flush a spurious sub-second chunk — the cadence clock must be stamped before onaudioprocess is installed (round-1 ordering is RED here)'
   ).not.toHaveBeenCalled();
 
-  // And the normal cadence still fires after a real 8 s of clock.
+  releaseStart();
+  await startPromise;
+  // And the real cadence still fires after a genuine 8 s of clock.
   await act(async () => {
     vi.setSystemTime(Date.now() + 8010);
     const loud = new Float32Array(4096).fill(0.5);
@@ -181,7 +192,10 @@ test('manually wiping the transcript bumps the session epoch (review finding 6)'
     'pin(6): a manual wipe IS a session clear — the epoch must bump so in-flight chunks cannot append into the wiped transcript'
   ).toBeGreaterThan(epochBefore);
   // Plain edits (non-empty -> non-empty) must NOT bump: every keystroke
-  // would otherwise invalidate every in-flight chunk.
+  // would otherwise invalidate every in-flight chunk. Capture the post-wipe
+  // value FIRST so the assertion compares two distinct reads (review
+  // round-3 F4: comparing the live value to itself is a tautology).
+  const afterWipe = useAppStore.getState().sessionEpoch;
   useAppStore.getState().setTranscript('dictated text edited');
-  expect(useAppStore.getState().sessionEpoch).toBe(useAppStore.getState().sessionEpoch);
+  expect(useAppStore.getState().sessionEpoch).toBe(afterWipe);
 });
