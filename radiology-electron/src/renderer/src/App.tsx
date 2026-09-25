@@ -14,9 +14,9 @@ import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 
 function App(): JSX.Element {
   const {
-    isRecording, setRecording, appendTranscript, selectedDevice,
+    isRecording, recordingStatus, requestRecordToggle, appendTranscript, selectedDevice,
     backendReady, backendStatus, setBackendReady, setBackendStatus, setBackendInfo,
-    trainingModeEnabled,
+    backendProgress, trainingModeEnabled,
   } = useAppStore();
   const [recordError, setRecordError] = useState<string | null>(null);
 
@@ -26,24 +26,30 @@ function App(): JSX.Element {
 
   useKeyboardShortcuts();
 
+  const recordingBusy = recordingStatus === 'starting' || recordingStatus === 'stopping';
+
   const handleRecordToggle = useCallback(async () => {
     setRecordError(null);
+    // The store owns the transition: re-entrant toggles are rejected here and
+    // the returned decision is the only branch selector (issue #18, F-056).
+    const decision = requestRecordToggle();
+    if (!decision) return;
     try {
-      if (isRecording) {
+      if (decision === 'stop') {
         await stopRecording();
-        setRecording(false);
       } else {
         await startRecording(selectedDevice || undefined);
-        setRecording(true);
       }
     } catch (err) {
       console.error('Recording toggle failed:', err);
-      setRecording(false);
+      // Safety net: the recorder's own catch already landed the store idle;
+      // this guards against any unexpected throw path.
+      useAppStore.getState().setRecording(false);
       // Surface the failure inline (no blocking dialog) so it is visible,
       // dismissible, and screen-reader announced.
       setRecordError(`Recording failed: ${err instanceof Error ? err.message : 'Unknown error'}`);
     }
-  }, [isRecording, selectedDevice, startRecording, stopRecording, setRecording]);
+  }, [selectedDevice, requestRecordToggle, startRecording, stopRecording]);
 
   // Listen for keyboard shortcut event
   useEffect(() => {
@@ -83,12 +89,29 @@ function App(): JSX.Element {
     };
   }, []); // Empty dependency array - run once on mount
 
+  // Backend load progress (issue #18, F-075): main emits 'backend-progress'
+  // with { percent, message } but nothing consumed it — the LoadingScreen
+  // now drives its percentage from this subscription.
+  useEffect(() => {
+    const handleProgress = (_event: unknown, payload: { percent: number | null; message: string }) => {
+      useAppStore.getState().setBackendProgress({
+        percent: typeof payload?.percent === 'number' ? payload.percent : null,
+        message: typeof payload?.message === 'string' ? payload.message : '',
+      });
+    };
+    window.electronAPI.on('backend-progress', handleProgress);
+    return () => {
+      window.electronAPI.off('backend-progress', handleProgress);
+    };
+  }, []);
+
   return (
     <>
       {!backendReady && (
         <LoadingScreen
           status={backendStatus.state}
           message={backendStatus.message}
+          progress={backendProgress}
         />
       )}
 
@@ -168,7 +191,7 @@ function App(): JSX.Element {
           <RecordButton
             recording={isRecording}
             onClick={handleRecordToggle}
-            disabled={!backendReady}
+            disabled={!backendReady || recordingBusy}
           />
         </div>
 

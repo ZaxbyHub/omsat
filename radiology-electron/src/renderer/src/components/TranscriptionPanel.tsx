@@ -1,10 +1,21 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useAppStore } from '../stores/appStore';
 
 export function TranscriptionPanel() {
-  const { transcript, setTranscript, isProcessingChunk } = useAppStore();
+  const { transcript, setTranscript, isProcessingChunk, clearArmed, requestClear, recorderNotice } = useAppStore();
   const [copied, setCopied] = useState(false);
-  const [clearPending, setClearPending] = useState(false);
+
+  // The clear arm is fresh-mount-scoped UI state (issue #18 plan, critic
+  // R1-3): a mount never inherits an armed confirmation from a previous
+  // mount, and unmount cancels any pending disarm timer.
+  useEffect(() => {
+    if (useAppStore.getState().clearArmed) {
+      useAppStore.setState({ clearArmed: false });
+    }
+    return () => {
+      useAppStore.setState({ clearArmed: false });
+    };
+  }, []);
 
   const handleCopy = async () => {
     let success = false;
@@ -39,16 +50,11 @@ export function TranscriptionPanel() {
     }
   };
 
+  // Two-step arm shared with the Escape shortcut via the store's
+  // requestClear (issue #18, F-061b): first call arms, second within the
+  // 3-second window clears. The label below renders the shared arm state.
   const handleClear = () => {
-    if (!clearPending) {
-      // First click: arm the button
-      setClearPending(true);
-      setTimeout(() => setClearPending(false), 3000);
-    } else {
-      // Second click within 3s: confirm clear
-      setClearPending(false);
-      setTranscript('');
-    }
+    requestClear();
   };
 
   const wordCount = transcript.trim().split(/\s+/).filter((w) => w.length > 0).length;
@@ -100,6 +106,18 @@ export function TranscriptionPanel() {
             </span>
           )}
         </div>
+
+        {/* Recorder feedback (issue #18, F-058/F-059/F-072): chunk drops and
+            lifecycle events announce here instead of vanishing silently. */}
+        {recorderNotice && (
+          <p
+            role="status"
+            aria-live="polite"
+            className="mt-3 text-xs text-text-secondary"
+          >
+            {recorderNotice.text}
+          </p>
+        )}
       </div>
 
       {/* New Session button */}
@@ -108,12 +126,12 @@ export function TranscriptionPanel() {
           onClick={handleClear}
           disabled={!transcript}
           className={`px-4 py-2 text-sm rounded border transition-colors disabled:opacity-40 disabled:cursor-not-allowed
-            ${clearPending
+            ${clearArmed
               ? 'bg-accent-record/10 border-accent-record text-accent-record hover:bg-accent-record/20'
               : 'bg-surface hover:bg-border-color text-text-primary border-border-color'
             }`}
         >
-          {clearPending ? 'Confirm clear?' : 'New Session'}
+          {clearArmed ? 'Confirm clear?' : 'New Session'}
         </button>
       </div>
     </div>

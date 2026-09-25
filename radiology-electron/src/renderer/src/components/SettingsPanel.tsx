@@ -5,8 +5,8 @@ import { useModalA11y } from '../hooks/useModalA11y';
 import { Button } from './common/Button';
 
 export function SettingsPanel() {
-  const { settingsOpen, setSettingsOpen, trainingModeEnabled, setTrainingModeEnabled } = useAppStore();
-  const { devices, selectedDevice, handleDeviceChange } = useAudioDevices();
+  const { settingsOpen, setSettingsOpen, trainingModeEnabled, setTrainingModeEnabled, highpassHz, setHighpassHz } = useAppStore();
+  const { devices, selectedDevice, handleDeviceChange, error: deviceError, deviceNotice } = useAudioDevices();
   const [backendInfo, setBackendInfo] = useState<any>(null);
   const [loading, setLoading] = useState(false);
   const dialogRef = useModalA11y(settingsOpen, () => setSettingsOpen(false));
@@ -70,6 +70,16 @@ export function SettingsPanel() {
           <section>
             <h3 className="text-sm font-semibold text-text-primary mb-3">Audio Device</h3>
             <div className="space-y-2">
+              {deviceError && (
+                <p role="alert" aria-live="polite" className="text-xs text-error">
+                  {deviceError}
+                </p>
+              )}
+              {deviceNotice && (
+                <p role="status" aria-live="polite" className="text-xs text-text-secondary">
+                  {deviceNotice}
+                </p>
+              )}
               <select
                 value={selectedDevice || ''}
                 onChange={handleDeviceSelect}
@@ -84,6 +94,32 @@ export function SettingsPanel() {
                 ))}
               </select>
               <p className="text-xs text-text-secondary">Applies to the next recording</p>
+            </div>
+          </section>
+
+          {/* Audio Input Processing — the high-pass cutoff is a real setting
+              (issue #18, LOW-17); the value is applied when the next
+              recording opens its capture graph. */}
+          <section>
+            <h3 className="text-sm font-semibold text-text-primary mb-3">Audio Input Processing</h3>
+            <div className="space-y-2">
+              <label htmlFor="highpass-input" className="text-text-primary text-sm block">
+                High-pass filter cutoff (Hz)
+              </label>
+              <input
+                id="highpass-input"
+                type="number"
+                min={50}
+                max={500}
+                step={10}
+                value={highpassHz}
+                onChange={(e) => setHighpassHz(Number(e.target.value))}
+                aria-describedby="highpass-help"
+                className="w-full bg-secondary text-text-primary px-4 py-2 rounded-lg border border-border-color focus:ring-2 focus:ring-primary focus:outline-none"
+              />
+              <p id="highpass-help" className="text-xs text-text-secondary">
+                Removes low-frequency rumble before transcription. Applies to the next recording. Default 100 Hz.
+              </p>
             </div>
           </section>
 

@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useCallback } from 'react';
+import { useState, useRef, useCallback } from 'react';
 import { useAppStore } from '../stores/appStore';
 import { quantizeLevel } from '../lib/audioLevel';
 
@@ -6,43 +6,66 @@ interface UseAudioRecorderProps {
   onTranscription?: (text: string) => void;
 }
 
-// Feature flag for AudioWorklet - default to false for safety
-const USE_AUDIO_WORKLET = false;
-
-// Maximum audio buffer size to prevent memory issues (4 seconds at 16kHz)
-const MAX_AUDIO_BUFFER = 64000;
-
-// Chunk duration in milliseconds (8 seconds)
+// Chunk cadence constants (issue #18, F-058): the buffer capacity is DERIVED
+// from the documented chunk duration so the two can never drift again. The
+// docs (README.md, API.md) promise 8-second chunks; the +4096 margin holds
+// one ScriptProcessor callback so the bounds branch never fires before the
+// timer on continuous audio.
 const CHUNK_DURATION_MS = 8000;
+const MAX_AUDIO_BUFFER = Math.ceil(16000 * CHUNK_DURATION_MS / 1000) + 4096;
+
+// BUSY backpressure (issue #18, F-058b / A-transcribe-012): a chunk the
+// backend declines with BUSY_TRY_LATER is retried with a bounded backoff
+// instead of being silently discarded.
+const MAX_BUSY_RETRIES = 3;
+const BUSY_RETRY_DELAY_MS = 1000;
+
+// Silence threshold for the renderer-side VAD prefilter (A-transcribe-013).
+const SILENCE_RMS_THRESHOLD = 0.01;
 
 export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}) {
-  const [isRecording, setIsRecording] = useState(false);
   const [audioLevel, setAudioLevel] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const setProcessingChunk = useAppStore((s) => s.setProcessingChunk);
-  
+  const setRecording = useAppStore((s) => s.setRecording);
+  const setRecordingStatus = useAppStore((s) => s.setRecordingStatus);
+  const setRecorderNotice = useAppStore((s) => s.setRecorderNotice);
+
   const streamRef = useRef<MediaStream | null>(null);
   const contextRef = useRef<AudioContext | null>(null);
   const processorRef = useRef<ScriptProcessorNode | null>(null);
-  const workletNodeRef = useRef<AudioWorkletNode | null>(null);
   const sourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
-  const analyserRef = useRef<AnalyserNode | null>(null);
   const filterRef = useRef<BiquadFilterNode | null>(null);
-  const transcriptionPromiseRef = useRef<Promise<void> | null>(null);
-  
+  const analyserRef = useRef<AnalyserNode | null>(null);
+  // EVERY in-flight chunk transcription, not just the latest: stop awaits
+  // all of them so a chunk flushed early cannot append after the stop
+  // (issue #18, F-061/PRR-003).
+  const transcriptionPromisesRef = useRef<Set<Promise<void>>>(new Set());
+
   // Buffer for accumulation
   const audioBufferRef = useRef<Float32Array[]>([]);
   const bufferLengthRef = useRef(0);
-const lastChunkTimeRef = useRef(0);
+  const lastChunkTimeRef = useRef(0);
   const audioLevelUpdateTimeRef = useRef<number>(0);
 
+  // Stop-side re-entry latch: gates on the hook's OWN live resources, never
+  // on the App-level store status (issue #18 plan, critic R1-2 — the stop
+  // path must work when the hook is driven directly).
+  const stopInFlightRef = useRef(false);
+  // Late-bound reference to stopRecording so the disconnect handler defined
+  // in startRecording can reach it without an ordering cycle.
+  const stopRecordingRef = useRef<(() => Promise<void>) | null>(null);
 
   // flushChunk must be defined before startRecording since it's called inside startRecording
   const flushChunk = useCallback((): Promise<void> => {
-    if (bufferLengthRef.current === 0) {
-      const p = Promise.resolve();
-      transcriptionPromiseRef.current = p;
+    const track = (p: Promise<void>): Promise<void> => {
+      transcriptionPromisesRef.current.add(p);
+      void p.finally(() => transcriptionPromisesRef.current.delete(p));
       return p;
+    };
+
+    if (bufferLengthRef.current === 0) {
+      return track(Promise.resolve());
     }
 
     // Flatten buffer
@@ -63,22 +86,39 @@ const lastChunkTimeRef = useRef(0);
       sum += fullBuffer[i] * fullBuffer[i];
     }
     const rms = Math.sqrt(sum / fullBuffer.length);
-    
-    // Silence threshold (tune this)
-    if (rms < 0.01) {
-      const p = Promise.resolve();
-      transcriptionPromiseRef.current = p;
-      return p;
+
+    if (rms < SILENCE_RMS_THRESHOLD) {
+      // Visible feedback instead of a silent vanish (issue #18, F-059).
+      setRecorderNotice({ kind: 'silence', text: 'Quiet audio skipped — no speech detected' });
+      return track(Promise.resolve());
     }
 
     // Convert to WAV (16-bit PCM)
     const wavBuffer = encodeWAV(fullBuffer, 16000);
 
-    setProcessingChunk(true);
-    const p = window.electronAPI.transcribeAudio(wavBuffer)
-      .then((result) => {
+    // Session epoch at SUBMIT time: a result whose IPC resolves after a
+    // clear belongs to a prior session and must be dropped (issue #18, F-061).
+    const epochAtSubmit = useAppStore.getState().sessionEpoch;
+
+    const submit = async (attempt: number): Promise<void> => {
+      setProcessingChunk(true);
+      try {
+        const result = await window.electronAPI.transcribeAudio(wavBuffer);
+        if (useAppStore.getState().sessionEpoch !== epochAtSubmit) {
+          return;
+        }
         if (result.text && onTranscription) {
           onTranscription(result.text);
+        } else if (result.error === 'BUSY_TRY_LATER') {
+          if (attempt < MAX_BUSY_RETRIES && streamRef.current) {
+            setRecorderNotice({
+              kind: 'busy',
+              text: `AI engine busy — retrying chunk (${attempt}/${MAX_BUSY_RETRIES})`,
+            });
+            await new Promise((resolve) => setTimeout(resolve, BUSY_RETRY_DELAY_MS));
+            return submit(attempt + 1);
+          }
+          setRecorderNotice({ kind: 'busy', text: 'Chunk dropped — backend stayed busy' });
         } else if (result.error) {
           console.error('[flushChunk] Backend error:', result.error);
           setError(
@@ -87,22 +127,85 @@ const lastChunkTimeRef = useRef(0);
               : `Transcription failed: ${result.error}`
           );
         }
-      })
-      .catch((err) => {
+      } catch (err) {
         console.error('[flushChunk] Transcription error:', err);
-        setError(`Transcription failed: ${err?.message || String(err)}`);
-      })
-      .finally(() => {
+        const detail = err instanceof Error ? err.message : String(err);
+        setError(`Transcription failed: ${detail}`);
+      } finally {
         setProcessingChunk(false);
-      });
-    transcriptionPromiseRef.current = p;
-    return p;
-  }, [onTranscription, setProcessingChunk]);
+      }
+    };
+
+    return track(submit(1));
+  }, [onTranscription, setProcessingChunk, setRecorderNotice]);
+
+  const stopRecording = useCallback(async (): Promise<void> => {
+    if (stopInFlightRef.current) return;
+    // Gate on live resources: a stop when nothing is open is an idempotent
+    // no-op (issue #18, AC4).
+    if (!streamRef.current && !contextRef.current) return;
+    stopInFlightRef.current = true;
+    try {
+      setRecordingStatus('stopping');
+
+      // Flush remaining audio, then wait for EVERY in-flight chunk
+      // transcription — not just the latest one (issue #18, PRR-003).
+      await flushChunk();
+      if (transcriptionPromisesRef.current.size > 0) {
+        await Promise.allSettled([...transcriptionPromisesRef.current]);
+      }
+
+      // Cleanup
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach(track => track.stop());
+        streamRef.current = null;
+      }
+
+      if (sourceRef.current) {
+        sourceRef.current.disconnect();
+        sourceRef.current = null;
+      }
+
+      if (filterRef.current) {
+        filterRef.current.disconnect();
+        filterRef.current = null;
+      }
+
+      if (processorRef.current) {
+        processorRef.current.disconnect();
+        processorRef.current = null;
+      }
+
+      if (contextRef.current) {
+        const context = contextRef.current;
+        // Null the ref BEFORE awaiting close: a second racer re-reading the
+        // ref must see null and skip, never double-close (issue #18, F-056).
+        contextRef.current = null;
+        await context.close().catch(() => undefined);
+      }
+
+      await window.electronAPI.stopRecording();
+    } catch (err) {
+      // Stop failures are surfaced, never thrown: the recorder must always
+      // land idle (issue #18 plan, FSM transition stopping→idle incl. failure).
+      console.error('[useAudioRecorder] stopRecording failed:', err);
+      setRecorderNotice({ kind: 'info', text: 'Recording stopped with cleanup errors' });
+    } finally {
+      setAudioLevel(0);
+      setRecording(false);
+      stopInFlightRef.current = false;
+    }
+  }, [flushChunk, setRecording, setRecordingStatus, setRecorderNotice]);
+
+  stopRecordingRef.current = stopRecording;
 
   const startRecording = useCallback(async (deviceId?: string) => {
+    let stream: MediaStream | null = null;
     try {
       setError(null);
-      const stream = await navigator.mediaDevices.getUserMedia({
+      setRecorderNotice(null);
+      setRecordingStatus('starting');
+      stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           deviceId: deviceId ? { exact: deviceId } : undefined,
           echoCancellation: true,
@@ -110,32 +213,54 @@ const lastChunkTimeRef = useRef(0);
           autoGainControl: true,
         }
       });
-
       streamRef.current = stream;
-      
+
+      // Disconnect detection (issue #18, F-072): an unplugged or OS-muted
+      // microphone transitions the recorder to idle with a visible notice
+      // instead of silently capturing silence. Tolerates any event shape.
+      const handleDisconnected = () => {
+        setRecorderNotice({ kind: 'disconnected', text: 'Microphone disconnected — recording stopped' });
+        void stopRecordingRef.current?.();
+      };
+      stream.getTracks().forEach((track) => {
+        track.addEventListener('ended', handleDisconnected);
+        track.addEventListener('mute', handleDisconnected);
+      });
+
       // Initialize Audio Context with type guard for cross-browser compatibility
-      const AudioContextClass = ('AudioContext' in window) 
-        ? window.AudioContext 
-        : ('webkitAudioContext' in window) 
-          ? (window as any).webkitAudioContext 
+      const AudioContextClass = ('AudioContext' in window)
+        ? window.AudioContext
+        : ('webkitAudioContext' in window)
+          ? (window as any).webkitAudioContext
           : null;
       if (!AudioContextClass) {
         throw new Error('AudioContext not supported in this browser');
       }
       const context = new AudioContextClass({ sampleRate: 16000 }); // MedASR expects 16kHz
-      
+
       if (context.state === 'suspended') {
         await context.resume();
       }
       contextRef.current = context;
 
+      // Sample-rate truth (issue #18, A-recorder-026): the encode path
+      // stamps the WAV header with this constant, so anything other than
+      // the negotiated rate means a mis-headered file. Fail closed here —
+      // the cleanup below releases the mic and the rethrow surfaces the
+      // reason in the recorder banner.
+      if (context.sampleRate !== 16000) {
+        throw new Error(`Audio device opened at ${context.sampleRate}Hz but this build requires a 16000Hz capture context`);
+      }
+
       const source = context.createMediaStreamSource(stream);
       sourceRef.current = source;
 
-      // High-pass filter to remove rumble (< 100Hz)
+      // High-pass filter to remove rumble; cutoff is a persisted setting
+      // (issue #18, LOW-17 — was a hardcoded literal).
+      const highpassHz = useAppStore.getState().highpassHz;
       const filter = context.createBiquadFilter();
       filter.type = 'highpass';
-      filter.frequency.value = 100;
+      filter.frequency.value = highpassHz;
       filterRef.current = filter;
       source.connect(filter);
 
@@ -145,27 +270,29 @@ const lastChunkTimeRef = useRef(0);
       filter.connect(analyser);
       analyserRef.current = analyser;
 
-      // Processor for raw PCM access - use AudioWorklet if enabled, fallback to ScriptProcessor
+      // Processor for raw PCM access.
       // Buffer size 4096 = ~0.25s at 16kHz
-      // Shared accumulation for both branches: bounds check, early flush,
-      // chunk timing, and the throttled (quantized) level meter live in ONE
-      // place so the two paths cannot drift (issue #17, F-aislop-018).
+      // Shared accumulation: bounds check, early flush, chunk timing, and
+      // the throttled (quantized) level meter live in ONE place (issue #17).
       const accumulateSamples = (data: Float32Array) => {
+        const now = Date.now();
         // Clone: AudioBuffer channel data is a live view into a reused buffer;
         // pushing it un-cloned aliases every chunk.
         const copy = new Float32Array(data);
 
-        // Check buffer bounds before adding to prevent memory exhaustion
+        // Check buffer bounds before adding to prevent memory exhaustion.
+        // The capacity flush and the timer stamp share this block so the
+        // cadence can never desync (issue #18, F-058).
         if (bufferLengthRef.current + copy.length > MAX_AUDIO_BUFFER) {
           console.warn('[useAudioRecorder] Buffer full, flushing early to prevent memory exhaustion');
           flushChunk().catch(console.error);
+          lastChunkTimeRef.current = now;
         }
 
         audioBufferRef.current.push(copy);
         bufferLengthRef.current += copy.length;
 
         // Check if we should flush chunk (every 8 seconds)
-        const now = Date.now();
         // 8s chunks give inference headroom on 10th-gen i5 target hardware.
         // Clinical dictation sentences are typically 6-15s — 8s captures full context.
         if (now - lastChunkTimeRef.current >= CHUNK_DURATION_MS) {
@@ -185,110 +312,63 @@ const lastChunkTimeRef = useRef(0);
         }
       };
 
-      let processor: ScriptProcessorNode | null = null;
-      if (USE_AUDIO_WORKLET && context.audioWorklet) {
-        // Load the worklet module
-        try {
-          await context.audioWorklet.addModule('/AudioWorkletProcessor.js');
+      const processor = context.createScriptProcessor(4096, 1, 1);
+      processorRef.current = processor;
+      filter.connect(processor);
+      // The ScriptProcessor spec requires a destination connection to pump,
+      // but the mic graph must never reach the speakers: onaudioprocess never
+      // writes the node's output buffer, so only digital silence flows to
+      // outputDest (issue #18, C13).
+      const outputDest = context.destination;
+      processor.connect(outputDest);
+      processor.onaudioprocess = (e) => {
+        accumulateSamples(e.inputBuffer.getChannelData(0));
+      };
 
-          // Create AudioWorkletNode
-          const workletNode = new AudioWorkletNode(context, 'recording-processor');
-          workletNodeRef.current = workletNode;
-          filter.connect(workletNode);
-          workletNode.connect(context.destination);
-
-          // Set up message handling for worklet
-          workletNode.port.onmessage = (event) => {
-            const { type, data } = event.data;
-            if (type === 'buffer') {
-              accumulateSamples(new Float32Array(data));
-            }
-          };
-        } catch (workletError) {
-          console.warn('AudioWorklet not available, falling back to ScriptProcessor:', workletError);
-          // Fallback to ScriptProcessor if worklet fails
-          processor = context.createScriptProcessor(4096, 1, 1);
-          processorRef.current = processor;
-          filter.connect(processor);
-          processor.connect(context.destination); // Required for script processor to fire
-        }
-      } else {
-        // Fallback to ScriptProcessorNode
-        processor = context.createScriptProcessor(4096, 1, 1);
-        processorRef.current = processor;
-        filter.connect(processor);
-        processor.connect(context.destination); // Required for script processor to fire
-      }
-
-      if (processor) {
-          processor.onaudioprocess = (e) => {
-            accumulateSamples(e.inputBuffer.getChannelData(0));
-        };
-      }
-
-      setIsRecording(true);
-      lastChunkTimeRef.current = Date.now();
-      audioBufferRef.current = [];
-      bufferLengthRef.current = 0;
       // Notify backend to start worker if needed
       await window.electronAPI.startRecording();
 
+      setRecording(true);
+      lastChunkTimeRef.current = Date.now();
+      audioBufferRef.current = [];
+      bufferLengthRef.current = 0;
+
     } catch (err) {
       console.error('Failed to start recording:', err);
+      // Release EVERY acquired resource — no mic leak on any post-acquisition
+      // failure (issue #18, F-055/PRR-022) — then rethrow so the caller's
+      // catch runs and the failure is visible (F-055a).
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach(track => track.stop());
+        streamRef.current = null;
+      }
+      if (sourceRef.current) {
+        sourceRef.current.disconnect();
+        sourceRef.current = null;
+      }
+      if (filterRef.current) {
+        filterRef.current.disconnect();
+        filterRef.current = null;
+      }
+      if (processorRef.current) {
+        processorRef.current.disconnect();
+        processorRef.current = null;
+      }
+      if (contextRef.current) {
+        const context = contextRef.current;
+        contextRef.current = null;
+        await context.close().catch(() => undefined);
+      }
+      stream = null;
       setError('Failed to access microphone');
-      setIsRecording(false);
+      setRecording(false);
+      throw err;
     }
-  }, [flushChunk]);
+  }, [flushChunk, setRecording, setRecordingStatus, setRecorderNotice]);
 
-  const stopRecording = useCallback(async () => {
-    if (!isRecording) return;
-
-// Flush remaining audio
-    await flushChunk();
-
-    // Also wait for any pending transcription from background flushes
-    if (transcriptionPromiseRef.current) {
-      await transcriptionPromiseRef.current;
-    }
-
-    // Cleanup
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach(track => track.stop());
-      streamRef.current = null;
-    }
-    
-    if (sourceRef.current) {
-      sourceRef.current.disconnect();
-      sourceRef.current = null;
-    }
-
-    if (filterRef.current) {
-      filterRef.current.disconnect();
-      filterRef.current = null;
-    }
-
-    if (processorRef.current) {
-      processorRef.current.disconnect();
-      processorRef.current = null;
-    }
-
-    if (workletNodeRef.current) {
-      workletNodeRef.current.disconnect();
-      workletNodeRef.current = null;
-    }
-
-    if (contextRef.current) {
-      await contextRef.current.close();
-      contextRef.current = null;
-    }
-
-    setIsRecording(false);
-    setAudioLevel(0);
-    
-    await window.electronAPI.stopRecording();
-  }, [isRecording, flushChunk]);
-
-  // Helper: Encode Float32Array to 16-bit PCM WAV ArrayBuffer
+  // Helper: Encode Float32Array to 16-bit PCM WAV ArrayBuffer.
+  // Bulk conversion (issue #18, M9): one typed-array view over the data
+  // region replaces the per-sample DataView writes.
   const encodeWAV = (samples: Float32Array, sampleRate: number) => {
     const buffer = new ArrayBuffer(44 + samples.length * 2);
     const view = new DataView(buffer);
@@ -320,17 +400,14 @@ const lastChunkTimeRef = useRef(0);
     // data chunk length
     view.setUint32(40, samples.length * 2, true);
 
-    // Write PCM samples
-    floatTo16BitPCM(view, 44, samples);
+    // Write PCM samples in bulk
+    const pcm = new Int16Array(buffer, 44, samples.length);
+    for (let i = 0; i < samples.length; i++) {
+      const s = Math.max(-1, Math.min(1, samples[i]));
+      pcm[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+    }
 
     return new Uint8Array(buffer); // Convert to Uint8Array for IPC
-  };
-
-  const floatTo16BitPCM = (output: DataView, offset: number, input: Float32Array) => {
-    for (let i = 0; i < input.length; i++, offset += 2) {
-      const s = Math.max(-1, Math.min(1, input[i]));
-      output.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7FFF, true);
-    }
   };
 
   const writeString = (view: DataView, offset: number, string: string) => {
@@ -342,7 +419,6 @@ const lastChunkTimeRef = useRef(0);
   return {
     startRecording,
     stopRecording,
-    isRecording,
     audioLevel,
     error,
     clearError: () => setError(null),

@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useAppStore } from '../stores/appStore';
+import { isIpcFailure } from '../lib/ipcResult';
 import { Button } from './common/Button';
 
 interface VocabularyCorrection {
@@ -21,6 +22,10 @@ export function TrainingMode() {
   const [activeWord, setActiveWord] = useState<ActiveWord | null>(null);
   const [correctionInput, setCorrectionInput] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  // Vocabulary IPC failures surface here instead of masquerading as success
+  // (issue #18, F-057/PRR-025): main resolves errors as payloads, so a
+  // `catch` cannot see them — every result passes through isIpcFailure.
+  const [vocabError, setVocabError] = useState<string | null>(null);
   const transcriptRef = useRef(transcript);
   transcriptRef.current = transcript;
 
@@ -33,7 +38,15 @@ export function TrainingMode() {
   const loadCorrections = async () => {
     try {
       const result = await window.electronAPI.getVocabularyTerms();
-      const correctionsArray = (result as any).corrections || {};
+      if (result.error) {
+        // Failed get renders the error, never a silent "0 correction(s)"
+        // (issue #18, F-057c).
+        setVocabError(`Failed to load vocabulary: ${result.error}`);
+        setCorrections([]);
+        return;
+      }
+      setVocabError(null);
+      const correctionsArray = result.corrections || {};
       setCorrections(
         Object.entries(correctionsArray).map(([spoken, correct]) => ({
           spoken,
@@ -42,6 +55,8 @@ export function TrainingMode() {
       );
     } catch (error) {
       console.error('Failed to load corrections:', error);
+      setVocabError('Failed to load vocabulary');
+      setCorrections([]);
     }
   };
 
@@ -91,7 +106,13 @@ export function TrainingMode() {
         return;
       }
 
-      await window.electronAPI.addVocabularyTerm(activeWord.text, correctionInput.trim());
+      const result = await window.electronAPI.addVocabularyTerm(activeWord.text, correctionInput.trim());
+      if (isIpcFailure(result)) {
+        // Failed save: surface the error and leave the form and the
+        // transcript exactly as they are (issue #18, F-057c/PRR-025).
+        setVocabError(`Failed to save correction: ${result.error}`);
+        return;
+      }
 
       // Update local corrections list
       setCorrections((prev) => {
@@ -122,18 +143,28 @@ export function TrainingMode() {
 
   const handleDeleteCorrection = async (spoken: string) => {
     try {
-      await window.electronAPI.deleteVocabularyTerm(spoken);
-      
+      const result = await window.electronAPI.deleteVocabularyTerm(spoken);
+      if (isIpcFailure(result)) {
+        setVocabError(`Failed to delete correction: ${result.error}`);
+        return;
+      }
+      if (result === false) {
+        setVocabError(`Correction for "${spoken}" was not found`);
+        return;
+      }
+
       // Update local state
       const newCorrections = corrections.filter((c) => c.spoken !== spoken);
       setCorrections(newCorrections);
-      
+      setVocabError(null);
+
       // If the deleted correction was for the active word, clear the input
       if (activeWord && activeWord.text === spoken) {
         setCorrectionInput('');
       }
     } catch (error) {
       console.error('Failed to delete correction:', error);
+      setVocabError('Failed to delete correction');
     }
   };
 
@@ -256,9 +287,15 @@ export function TrainingMode() {
       <div className="w-80 bg-surface border-l border-border-color overflow-y-auto flex flex-col">
         <div className="p-4 border-b border-border-color">
           <h3 className="text-base font-semibold text-text-primary mb-2">Vocabulary Corrections</h3>
-          <p className="text-sm text-text-secondary">
-            {corrections.length} correction(s)
-          </p>
+          {vocabError ? (
+            <p role="alert" aria-live="polite" className="text-sm text-error">
+              {vocabError}
+            </p>
+          ) : (
+            <p className="text-sm text-text-secondary">
+              {corrections.length} correction(s)
+            </p>
+          )}
         </div>
 
         <div className="p-2 flex-1 overflow-y-auto">
