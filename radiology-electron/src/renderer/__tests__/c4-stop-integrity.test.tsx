@@ -186,13 +186,16 @@ test('stop awaits ALL in-flight chunk transcriptions (promise collection, PRR-00
 });
 
 test('stopRecording does not resolve while an in-flight chunk transcription is pending (behavioral, PRR-003)', async () => {
-  // Behavioral pin (implementation review M10): deleting the
+  // Behavioral pin (implementation review M10/M10b, round 2 F1): deleting the
   // `await Promise.allSettled([...transcriptionPromisesRef.current])` from
   // stopRecording leaves the source scan green — this test fails that
-  // mutation. A capacity flush puts one chunk in flight whose IPC we hold;
-  // stopRecording must not settle (nor reach the stop IPC) until every held
-  // chunk resolves. Note stop's own leftover-buffer flush adds a second held
-  // chunk, so ALL resolvers are released before awaiting stop.
+  // mutation. Discriminating state: the TIMED flush path (which empties the
+  // buffer completely) leaves ONE held chunk in flight and an EMPTY leftover
+  // buffer, so stop's own `await flushChunk()` submits nothing and the ONLY
+  // thing gating stop is the await-all. Round-2 F1: a capacity-flush setup
+  // leaves 4096 buffered samples whose stop-side flush gated stop by itself
+  // and let M10 stay green — this shape closes that hole.
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
   const resolvers: Array<(value: { text: string }) => void> = [];
   const transcribeAudio = vi.fn(
     () =>
@@ -209,33 +212,37 @@ test('stopRecording does not resolve while an in-flight chunk transcription is p
   });
   const processor = FakeAudioContext.instances[0].scriptProcessors[0];
 
-  // 33 loud callbacks of 4096 samples cross MAX_AUDIO_BUFFER (132096): the
-  // capacity flush submits the chunk, held unresolved. The 33rd callback's
-  // own samples stay buffered (stop's flush will submit them as a second
-  // held chunk — both are released below).
+  // Cross the 8 s boundary and deliver ONE loud callback: the TIMED flush
+  // runs after the push, so the chunk is in flight AND the buffer is empty.
   await act(async () => {
-    const loud = () => new Float32Array(4096).fill(0.5);
-    for (let i = 0; i < 33; i++) {
-      processor.onaudioprocess!({ inputBuffer: { getChannelData: loud } });
-    }
+    vi.setSystemTime(Date.now() + 8010);
+    const loud = new Float32Array(4096).fill(0.5);
+    processor.onaudioprocess!({ inputBuffer: { getChannelData: () => loud } });
   });
-  expect(transcribeAudio, 'C4 setup: the capacity flush must have submitted the chunk').toHaveBeenCalledTimes(1);
+  expect(transcribeAudio, 'C4 setup: the timed flush must have submitted the chunk').toHaveBeenCalledTimes(1);
 
   const stopSettled = { value: false };
+  const ipcStop = (window as any).electronAPI.stopRecording as ReturnType<typeof vi.fn>;
   await act(async () => {
     const stop = result.current.stopRecording().then(() => {
       stopSettled.value = true;
     });
-    // Real macrotask beat: with the await-all in place, stop cannot settle
-    // (its cleanup chain sits behind the held chunk promises).
+    // Real beat on the faked clock: with the await-all in place, stop cannot
+    // settle (it sits behind the held chunk promise), so advancing the clock
+    // 60 s resolves the race as 'pending'. Under the M10 mutation stop
+    // settles on its own microtasks and the race yields 'settled' — RED.
     const raced = await Promise.race([
       stop.then(() => 'settled' as const),
-      new Promise((r) => setTimeout((v) => r(v), 50, 'pending' as const)),
+      vi.advanceTimersByTimeAsync(60_000).then(() => 'pending' as const),
     ]);
     expect(
       raced,
-      'C4: stopRecording must NOT resolve while an in-flight chunk transcription is pending — an early-settling stop lets a late chunk append after stop (PRR-003; M10 mutation must fail here)'
+      'C4: stopRecording must NOT resolve while an in-flight chunk transcription is pending — an early-settling stop lets a late chunk append after stop (PRR-003; the M10 mutation must fail here)'
     ).toBe('pending');
+    expect(
+      ipcStop,
+      'C4: stop must not have reached the stop IPC while a chunk is still in flight (the await-all gates the whole stop chain)'
+    ).not.toHaveBeenCalled();
     resolvers.forEach((resolve) => resolve({ text: 'late chunk' }));
     await stop;
   });
@@ -245,6 +252,7 @@ test('stopRecording does not resolve while an in-flight chunk transcription is p
     onTranscription,
     'C4: the awaited chunk text must have been applied before stop settled'
   ).toHaveBeenCalledWith('late chunk');
+  vi.useRealTimers();
 });
 
 test('stop when never started is an idempotent no-op (guard)', async () => {

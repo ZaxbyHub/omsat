@@ -42,10 +42,9 @@ function App(): JSX.Element {
       }
     } catch (err) {
       console.error('Recording toggle failed:', err);
-      // Safety net: the recorder's own catch already landed the store idle;
-      // this guards against any unexpected throw path.
-      useAppStore.getState().setRecording(false);
-      // Surface the failure inline (no blocking dialog) so it is visible,
+      // Store writes belong to the recorder's own generation (a superseded
+      // start's failure must not touch a newer start's state) — surface the
+      // failure inline only (no blocking dialog) so it is visible,
       // dismissible, and screen-reader announced.
       setRecordError(`Recording failed: ${err instanceof Error ? err.message : 'Unknown error'}`);
     }

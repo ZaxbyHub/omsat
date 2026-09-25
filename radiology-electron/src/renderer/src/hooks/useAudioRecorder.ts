@@ -214,7 +214,18 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
   stopRecordingRef.current = stopRecording;
 
   const startRecording = useCallback(async (deviceId?: string) => {
+    // Every acquired resource is hoisted so the failure cleanup can tell
+    // "still mine" from "replaced by a newer generation" (review round-2 Q1).
     let stream: MediaStream | null = null;
+    // Generation-scoped handles for the failure cleanup: identity is compared
+    // through `mine` so a superseded start can never tear down a newer
+    // generation's graph (review round-2 Q1).
+    const mine: {
+      context?: AudioContext;
+      source?: MediaStreamAudioSourceNode;
+      filter?: BiquadFilterNode;
+      processor?: ScriptProcessorNode;
+    } = {};
     const myGeneration = ++startGenerationRef.current;
     try {
       setError(null);
@@ -254,6 +265,7 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
         throw new Error('AudioContext not supported in this browser');
       }
       const context = new AudioContextClass({ sampleRate: 16000 }); // MedASR expects 16kHz
+      mine.context = context;
 
       if (context.state === 'suspended') {
         await context.resume();
@@ -270,12 +282,14 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
       }
 
       const source = context.createMediaStreamSource(stream);
+      mine.source = source;
       sourceRef.current = source;
 
       // High-pass filter to remove rumble; cutoff is a persisted setting
       // (issue #18, LOW-17 — was a hardcoded literal).
       const highpassHz = useAppStore.getState().highpassHz;
       const filter = context.createBiquadFilter();
+      mine.filter = filter;
       filter.type = 'highpass';
       filter.frequency.value = highpassHz;
       filterRef.current = filter;
@@ -330,6 +344,7 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
       };
 
       const processor = context.createScriptProcessor(4096, 1, 1);
+      mine.processor = processor;
       processorRef.current = processor;
       filter.connect(processor);
       // The ScriptProcessor spec requires a destination connection to pump,
@@ -355,7 +370,7 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
       // A stop or disconnect that raced this start invalidated the
       // generation: do NOT come up recording over a torn-down graph
       // (review finding 4). The catch below cleans up and lands idle.
-      if (startGenerationRef.current !== myGeneration || contextRef.current !== context) {
+      if (startGenerationRef.current !== myGeneration || contextRef.current !== mine.context) {
         throw new Error('Recording start superseded by a stop or disconnect');
       }
 
@@ -363,33 +378,41 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
 
     } catch (err) {
       console.error('Failed to start recording:', err);
-      // Release EVERY acquired resource — no mic leak on any post-acquisition
-      // failure (issue #18, F-055/PRR-022) — then rethrow so the caller's
-      // catch runs and the failure is visible (F-055a).
-      if (streamRef.current) {
-        streamRef.current.getTracks().forEach(track => track.stop());
+      // Release EVERY resource THIS start acquired — no mic leak on any
+      // post-acquisition failure (issue #18, F-055/PRR-022) — then rethrow so
+      // the caller's catch runs and the failure is visible (F-055a).
+      // Ownership guard (review round-2 Q1): each teardown step touches only
+      // a ref that still points at THIS start's object; a newer generation's
+      // graph is never torn down by a superseded start.
+      if (streamRef.current === stream && stream) {
+        stream.getTracks().forEach(track => track.stop());
         streamRef.current = null;
+      } else if (stream) {
+        stream.getTracks().forEach(track => track.stop());
       }
-      if (sourceRef.current) {
-        sourceRef.current.disconnect();
+      if (sourceRef.current === mine.source && mine.source) {
+        mine.source.disconnect();
         sourceRef.current = null;
       }
-      if (filterRef.current) {
-        filterRef.current.disconnect();
+      if (filterRef.current === mine.filter && mine.filter) {
+        mine.filter.disconnect();
         filterRef.current = null;
       }
-      if (processorRef.current) {
-        processorRef.current.disconnect();
+      if (processorRef.current === mine.processor && mine.processor) {
+        mine.processor.disconnect();
         processorRef.current = null;
       }
-      if (contextRef.current) {
-        const context = contextRef.current;
+      if (contextRef.current === mine.context && mine.context) {
         contextRef.current = null;
-        await context.close().catch(() => undefined);
+        await mine.context.close().catch(() => undefined);
       }
-      stream = null;
-      setError('Failed to access microphone');
-      setRecording(false);
+      // Store writes only when this start still owns the generation — a
+      // superseded start's failure must not release the latch or idle the
+      // store out from under the newer start (review round-2 Q1).
+      if (startGenerationRef.current === myGeneration) {
+        setError('Failed to access microphone');
+        setRecording(false);
+      }
       throw err;
     }
   }, [flushChunk, setRecording, setRecordingStatus, setRecorderNotice]);
