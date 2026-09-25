@@ -185,6 +185,68 @@ test('stop awaits ALL in-flight chunk transcriptions (promise collection, PRR-00
   ).toBe(true);
 });
 
+test('stopRecording does not resolve while an in-flight chunk transcription is pending (behavioral, PRR-003)', async () => {
+  // Behavioral pin (implementation review M10): deleting the
+  // `await Promise.allSettled([...transcriptionPromisesRef.current])` from
+  // stopRecording leaves the source scan green — this test fails that
+  // mutation. A capacity flush puts one chunk in flight whose IPC we hold;
+  // stopRecording must not settle (nor reach the stop IPC) until every held
+  // chunk resolves. Note stop's own leftover-buffer flush adds a second held
+  // chunk, so ALL resolvers are released before awaiting stop.
+  const resolvers: Array<(value: { text: string }) => void> = [];
+  const transcribeAudio = vi.fn(
+    () =>
+      new Promise<{ text: string }>((resolve) => {
+        resolvers.push(resolve);
+      })
+  );
+  (window as any).electronAPI.transcribeAudio = transcribeAudio;
+  const onTranscription = vi.fn();
+  const { result } = renderHook(() => useAudioRecorder({ onTranscription }));
+
+  await act(async () => {
+    await result.current.startRecording();
+  });
+  const processor = FakeAudioContext.instances[0].scriptProcessors[0];
+
+  // 33 loud callbacks of 4096 samples cross MAX_AUDIO_BUFFER (132096): the
+  // capacity flush submits the chunk, held unresolved. The 33rd callback's
+  // own samples stay buffered (stop's flush will submit them as a second
+  // held chunk — both are released below).
+  await act(async () => {
+    const loud = () => new Float32Array(4096).fill(0.5);
+    for (let i = 0; i < 33; i++) {
+      processor.onaudioprocess!({ inputBuffer: { getChannelData: loud } });
+    }
+  });
+  expect(transcribeAudio, 'C4 setup: the capacity flush must have submitted the chunk').toHaveBeenCalledTimes(1);
+
+  const stopSettled = { value: false };
+  await act(async () => {
+    const stop = result.current.stopRecording().then(() => {
+      stopSettled.value = true;
+    });
+    // Real macrotask beat: with the await-all in place, stop cannot settle
+    // (its cleanup chain sits behind the held chunk promises).
+    const raced = await Promise.race([
+      stop.then(() => 'settled' as const),
+      new Promise((r) => setTimeout((v) => r(v), 50, 'pending' as const)),
+    ]);
+    expect(
+      raced,
+      'C4: stopRecording must NOT resolve while an in-flight chunk transcription is pending — an early-settling stop lets a late chunk append after stop (PRR-003; M10 mutation must fail here)'
+    ).toBe('pending');
+    resolvers.forEach((resolve) => resolve({ text: 'late chunk' }));
+    await stop;
+  });
+
+  expect(stopSettled.value, 'C4: stop settles once every in-flight chunk resolves').toBe(true);
+  expect(
+    onTranscription,
+    'C4: the awaited chunk text must have been applied before stop settled'
+  ).toHaveBeenCalledWith('late chunk');
+});
+
 test('stop when never started is an idempotent no-op (guard)', async () => {
   const ipcStop = (window as any).electronAPI.stopRecording as ReturnType<typeof vi.fn>;
   const { result } = renderHook(() => useAudioRecorder({}));

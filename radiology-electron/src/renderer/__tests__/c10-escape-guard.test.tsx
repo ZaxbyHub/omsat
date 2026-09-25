@@ -136,6 +136,26 @@ describe('C10 (AC10): Escape guard — single and repeated Escape must not wipe 
     ).toBe('clinical note text');
   });
 
+  it('the armed clear state is announced via a polite live region', async () => {
+    // AC10 clause (implementation review finding 3): arming the destructive
+    // confirm must be ANNOUNCED — a polite live region, not just the button
+    // label. RED at base: base has no arm state at all.
+    useAppStore.setState({ transcript: 'clinical note text' });
+    render(<App />);
+    await act(async () => {
+      fireEvent.keyDown(window, { code: 'Escape', key: 'Escape' });
+    });
+    const liveRegions = screen.getAllByRole('status');
+    expect(
+      liveRegions.some(
+        (el) =>
+          el.getAttribute('aria-live') === 'polite' &&
+          /confirm/i.test(el.textContent || '')
+      ),
+      'C10: arming the clear confirmation must be announced by a polite live region whose text mentions the confirm step'
+    ).toBe(true);
+  });
+
   it('test_repeat_escape_is_ignored_entirely', async () => {
     useAppStore.setState({ transcript: 'clinical note text' });
     render(<App />);

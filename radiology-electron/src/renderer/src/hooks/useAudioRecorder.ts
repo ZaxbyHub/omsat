@@ -52,6 +52,10 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
   // on the App-level store status (issue #18 plan, critic R1-2 — the stop
   // path must work when the hook is driven directly).
   const stopInFlightRef = useRef(false);
+  // Start generation: captured by each startRecording and bumped by every
+  // stopRecording, so an out-of-band stop or disconnect invalidates an
+  // in-flight start instead of racing it (issue #18 review finding 4).
+  const startGenerationRef = useRef(0);
   // Late-bound reference to stopRecording so the disconnect handler defined
   // in startRecording can reach it without an ordering cycle.
   const stopRecordingRef = useRef<(() => Promise<void>) | null>(null);
@@ -141,10 +145,20 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
 
   const stopRecording = useCallback(async (): Promise<void> => {
     if (stopInFlightRef.current) return;
-    // Gate on live resources: a stop when nothing is open is an idempotent
-    // no-op (issue #18, AC4).
-    if (!streamRef.current && !contextRef.current) return;
+    if (!streamRef.current && !contextRef.current) {
+      // Idempotent no-op — but if a start was in flight it has been
+      // superseded (the generation bump below runs at every real stop), so
+      // land the store idle and release the toggle latch instead of leaving
+      // the record button dead-locked in 'stopping' (review finding 4).
+      // While a start is still attaching resources ('starting') a stop must
+      // NOT release anything — the start's own terminal writer owns that.
+      if (useAppStore.getState().recordingStatus !== 'starting') {
+        setRecording(false);
+      }
+      return;
+    }
     stopInFlightRef.current = true;
+    startGenerationRef.current += 1; // invalidate any in-flight start
     try {
       setRecordingStatus('stopping');
 
@@ -201,6 +215,7 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
 
   const startRecording = useCallback(async (deviceId?: string) => {
     let stream: MediaStream | null = null;
+    const myGeneration = ++startGenerationRef.current;
     try {
       setError(null);
       setRecorderNotice(null);
@@ -217,8 +232,10 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
 
       // Disconnect detection (issue #18, F-072): an unplugged or OS-muted
       // microphone transitions the recorder to idle with a visible notice
-      // instead of silently capturing silence. Tolerates any event shape.
+      // instead of silently capturing silence. Tolerates any event shape,
+      // and events from a SUPERSEDED start are ignored (review finding 4).
       const handleDisconnected = () => {
+        if (startGenerationRef.current !== myGeneration) return;
         setRecorderNotice({ kind: 'disconnected', text: 'Microphone disconnected — recording stopped' });
         void stopRecordingRef.current?.();
       };
@@ -321,6 +338,13 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
       // outputDest (issue #18, C13).
       const outputDest = context.destination;
       processor.connect(outputDest);
+      // Stamp the cadence clock and reset the buffer BEFORE the handler can
+      // ever fire: a stale clock (0 on the first session, or the previous
+      // session's stamp) would flush a spurious ~0.26 s chunk on the first
+      // callback (review finding 5).
+      lastChunkTimeRef.current = Date.now();
+      audioBufferRef.current = [];
+      bufferLengthRef.current = 0;
       processor.onaudioprocess = (e) => {
         accumulateSamples(e.inputBuffer.getChannelData(0));
       };
@@ -328,10 +352,14 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
       // Notify backend to start worker if needed
       await window.electronAPI.startRecording();
 
+      // A stop or disconnect that raced this start invalidated the
+      // generation: do NOT come up recording over a torn-down graph
+      // (review finding 4). The catch below cleans up and lands idle.
+      if (startGenerationRef.current !== myGeneration || contextRef.current !== context) {
+        throw new Error('Recording start superseded by a stop or disconnect');
+      }
+
       setRecording(true);
-      lastChunkTimeRef.current = Date.now();
-      audioBufferRef.current = [];
-      bufferLengthRef.current = 0;
 
     } catch (err) {
       console.error('Failed to start recording:', err);

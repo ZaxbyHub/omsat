@@ -114,7 +114,16 @@ export const useAppStore = create<AppState>()(
       sessionEpoch: 0,
       clearArmed: false,
 
-      setTranscript: (text) => set({ transcript: text }),
+      // Manual transcript edits flow through here too: wiping the transcript
+      // by hand IS a session clear, so the epoch bumps on the transition to
+      // empty and in-flight chunk results are dropped (issue #18 review
+      // finding 6 — AC9's "every transcript clear bumps the epoch").
+      setTranscript: (text) =>
+        set((state) => ({
+          transcript: text,
+          sessionEpoch:
+            text === '' && state.transcript !== '' ? state.sessionEpoch + 1 : state.sessionEpoch,
+        })),
       appendTranscript: (text) => set((state) => ({ transcript: state.transcript + text })),
       // Legacy combined writer, kept for callers/tests that only know the
       // boolean: terminal states of the FSM in one write. This is ALSO the

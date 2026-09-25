@@ -164,3 +164,39 @@ test('BUSY_TRY_LATER chunk is retried, not silently dropped', async () => {
     'C7: BUSY_TRY_LATER must produce visible feedback (hook error/status or store status)'
   ).toBe(true);
 });
+
+test('the BUSY retry is BOUNDED: an always-busy backend terminates with a visible drop notice', async () => {
+  // Behavioral pin (implementation review M12): only the retry LOWER bound
+  // above is load-bearing otherwise — `attempt < MAX_BUSY_RETRIES` mutated to
+  // `attempt < 1e6` (unbounded retry, FSM-freezing stop) kept every test
+  // green. Every attempt here is BUSY; after the bound the recorder must stop
+  // retrying and surface the terminal drop notice.
+  transcribeAudio.mockImplementation(async () => ({ error: 'BUSY_TRY_LATER' }));
+
+  const { result } = renderHook(() => useAudioRecorder({}));
+  await act(async () => {
+    await result.current.startRecording();
+  });
+  const processor = FakeAudioContext.instances[0].scriptProcessors[0];
+
+  vi.setSystemTime(Date.now() + 8010);
+  act(() => {
+    const loud = new Float32Array(4096).fill(0.5);
+    processor.onaudioprocess!({ inputBuffer: { getChannelData: () => loud } });
+  });
+  await act(async () => { await drainMicrotasks(); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+
+  // LOAD-BOUND (GREEN at base too — 1 call is within any bound; the M12
+  // mutation is what fails here): 1 initial submit + at most 3 retries.
+  expect(
+    transcribeAudio.mock.calls.length,
+    'C7: the BUSY retry must be BOUNDED — an unbounded retry loop (mutated bound) freezes stop on allSettled and spams the backend'
+  ).toBeLessThanOrEqual(4);
+
+  const surfaces = `${JSON.stringify(useAppStore.getState())} ${document.body.textContent || ''}`;
+  expect(
+    /stayed busy|dropped/i.test(surfaces),
+    'C7: after the retry bound is exhausted the chunk drop must be visibly surfaced (terminal notice)'
+  ).toBe(true);
+});

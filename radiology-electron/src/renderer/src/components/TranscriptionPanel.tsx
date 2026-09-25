@@ -122,6 +122,13 @@ export function TranscriptionPanel() {
 
       {/* New Session button */}
       <div className="flex justify-end mt-4">
+        {/* The armed destructive-confirm is announced to assistive tech and
+            visible in its own right (issue #18, AC10 / PRR-024 remainder). */}
+        {clearArmed && (
+          <p role="status" aria-live="polite" className="mr-auto self-center text-xs text-accent-record">
+            Press New Session again to confirm clearing the transcript.
+          </p>
+        )}
         <button
           onClick={handleClear}
           disabled={!transcript}
