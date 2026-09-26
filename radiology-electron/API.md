@@ -249,11 +249,12 @@ if (!isIpcFailure(result) && result === false) {
 
 ---
 
-### `getVocabularyTerms(): Promise<VocabularyData>`
+### `getVocabularyTerms(): Promise<IpcResult<VocabularyData>>`
 
 Returns all vocabulary corrections.
 
 **Returns:**
+- An IpcFailure envelope (`{ error, code?, message? }`) on handler failure, or
 ```typescript
 {
   version?: string
@@ -261,11 +262,16 @@ Returns all vocabulary corrections.
   error?: string
 }
 ```
+(the success shape's own optional `error` field — check both before trusting `corrections`, issue #18)
 
 **Example:**
 ```typescript
 const vocab = await window.electronAPI.getVocabularyTerms();
-console.log('Vocabulary entries:', Object.keys(vocab.corrections || {}));
+if (isIpcFailure(vocab) || vocab.error) {
+  console.error(`Load failed: ${isIpcFailure(vocab) ? vocab.error : vocab.error}`);
+} else {
+  console.log('Vocabulary entries:', Object.keys(vocab.corrections || {}));
+}
 ```
 
 ---

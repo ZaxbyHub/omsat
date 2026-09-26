@@ -563,8 +563,8 @@ All Electron APIs are exposed via `window.electronAPI` with namespaced `omsat:` 
 - **Parameters:** `spoken` (wrong term to remove)
 - **Description:** Removes vocabulary correction; `true` deleted, `false` not found, or an IpcFailure envelope (issue #18)
 
-**`getVocabularyTerms(): Promise<VocabularyData>`**
-- **Returns:** Object with `version` and `corrections` dictionary
+**`getVocabularyTerms(): Promise<IpcResult<VocabularyData>>`**
+- **Returns:** Object with `version` and `corrections` dictionary, or an IpcFailure envelope / a payload carrying `error` — check before trusting `corrections` (issue #18)
 
 **`clearTranscript(): Promise<void>`** — DEPRECATED dead surface (issue #18, F-076): the main-side handler is a no-op and no renderer code calls it; the renderer clears via the store's `clearSession`.
 
