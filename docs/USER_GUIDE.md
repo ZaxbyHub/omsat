@@ -315,7 +315,7 @@ OMSAT-C includes medical terminology databases:
 | `Ctrl + R` | Start recording |
 | `Ctrl + S` | Stop recording |
 | `Space` | Toggle record/stop |
-| `Esc` | Cancel recording |
+| `Esc` | Stop recording; when idle, arms the New Session confirm (press again within 3s to clear) |
 
 ### Navigation
 

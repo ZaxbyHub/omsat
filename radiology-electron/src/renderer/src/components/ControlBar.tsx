@@ -1,12 +1,36 @@
+import { useEffect } from 'react';
 import { useAppStore } from '../stores/appStore';
+import { isIpcFailure } from '../lib/ipcResult';
 
 export function ControlBar() {
-  const { settingsOpen, setSettingsOpen, helpOpen, setHelpOpen, alwaysOnTop, setAlwaysOnTop } = useAppStore();
+  const { settingsOpen, setSettingsOpen, helpOpen, setHelpOpen, alwaysOnTop, setAlwaysOnTop, setRecorderNotice } = useAppStore();
 
-  const handlePinToggle = () => {
+  // Re-apply the persisted always-on-top preference once on mount — the
+  // main-process window flag does not survive an app restart, so a persisted
+  // `true` must be pushed to the OS again (issue #18, F-069). The call is
+  // guarded: not every environment that renders this tree exposes the method.
+  useEffect(() => {
+    const apply = window.electronAPI.setAlwaysOnTop;
+    if (typeof apply === 'function') {
+      Promise.resolve(apply.call(window.electronAPI, useAppStore.getState().alwaysOnTop)).catch(() => undefined);
+    }
+  }, []);
+
+  const handlePinToggle = async () => {
     const next = !alwaysOnTop;
     setAlwaysOnTop(next);
-    window.electronAPI.setAlwaysOnTop(next);
+    try {
+      const result = await window.electronAPI.setAlwaysOnTop(next);
+      if (isIpcFailure(result)) {
+        // Roll the optimistic write back so the persisted preference and the
+        // window state stay truthful (review PRR-015).
+        setAlwaysOnTop(!next);
+        setRecorderNotice({ kind: 'info', text: `Window pin failed: ${result.error}` });
+      }
+    } catch {
+      setAlwaysOnTop(!next);
+      setRecorderNotice({ kind: 'info', text: 'Window pin failed' });
+    }
   };
 
   return (

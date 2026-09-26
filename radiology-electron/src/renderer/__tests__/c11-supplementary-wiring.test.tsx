@@ -443,8 +443,10 @@ describe('C11 supplementary (issue #17): wiring, inertness, render rate, splice,
 
   it('(15) backend-status IPC events drive the store (event branch of the AC1 wiring)', () => {
     let statusHandler: ((event: unknown, payload: { status: string; message: string }) => void) | null = null;
-    (window as any).electronAPI.on = vi.fn((_channel: string, cb: typeof statusHandler) => {
-      statusHandler = cb;
+    // Issue #18 adds a second mount subscription (backend-progress), so the
+    // capture is per-channel — this test pins the backend-status listener.
+    (window as any).electronAPI.on = vi.fn((channel: string, cb: typeof statusHandler) => {
+      if (channel === 'backend-status') statusHandler = cb;
       return () => undefined;
     });
     render(<App />);

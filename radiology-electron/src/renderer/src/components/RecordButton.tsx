@@ -36,7 +36,9 @@ export function RecordButton({ recording, onClick, disabled }: RecordButtonProps
       <button
         onClick={onClick}
         disabled={disabled}
-        title={disabled ? 'AI engine is still loading...' : recording ? 'Stop Recording' : 'Start Recording'}
+        title={disabled
+          ? (recording ? 'Stopping recording…' : 'AI engine is still loading...')
+          : recording ? 'Stop Recording' : 'Start Recording'}
         className={`
           w-16 h-16 rounded-full flex items-center justify-center
           transition-all duration-300 ease-out

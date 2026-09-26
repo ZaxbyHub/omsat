@@ -38,6 +38,26 @@ export interface InferenceResult {
 }
 
 /**
+ * IPC failure envelope (issue #18, F-057): main-process handlers resolve
+ * failures as payloads — never rejections — so the renderer must check every
+ * `IpcResult`-typed value with the `isIpcFailure` guard
+ * (src/renderer/src/lib/ipcResult.ts) before trusting it. A `catch` block
+ * cannot see these failures.
+ */
+export interface IpcFailure {
+  error: string
+  code?: string
+  message?: string
+}
+
+/**
+ * Result of an IPC call whose failure mode is a resolved payload, not a
+ * rejected promise. `T` is the success shape (which may itself carry optional
+ * error fields, e.g. VocabularyData).
+ */
+export type IpcResult<T> = T | IpcFailure
+
+/**
  * Vocabulary data structure
  */
 export interface VocabularyData {
@@ -59,7 +79,7 @@ export interface BackendStatus {
  * Progress update event
  */
 export interface ProgressUpdate {
-  percent: number
+  percent: number | null
   message: string
 }
 
@@ -88,32 +108,26 @@ export interface ElectronAPI {
   /**
    * Pin or unpin the window above all other windows
    * @param enabled - true to keep on top, false to restore normal z-order
+   * @returns `{ success: boolean }` on acceptance, or an IpcFailure envelope
+   * (validation failure / unauthorized sender) — check with isIpcFailure
+   * before treating the flag as applied (issue #18, F-057).
    */
-  setAlwaysOnTop(enabled: boolean): Promise<{ success: boolean }>
+  setAlwaysOnTop(enabled: boolean): Promise<IpcResult<{ success: boolean }>>
 
   /**
-   * Manually restart the Python worker process
+   * Restart the Python worker process
    *
    * Use this for:
    * - Recovery from worker errors
    * - After model updates to trigger warmup recreation
    * - Manual recovery via UI Retry button
    *
-   * Returns a Promise that resolves when the backend restarts.
-   * The backend may still be loading after this call completes.
-   *
-   * @returns Promise<{ success: boolean }>
-   * @example
-   * ```typescript
-   * try {
-   *   await window.electronAPI.restartBackend();
-   *   console.log('Backend restarted successfully');
-   * } catch (error) {
-   *   console.error('Failed to restart backend:', error);
-   * }
-   * ```
+   * @returns `{ success: boolean }` on acceptance, or an IpcFailure envelope
+   * from the error boundary — check with isIpcFailure before treating the
+   * restart as accepted (issue #18, F-057). The backend may still be loading
+   * after this call completes.
    */
-  restartBackend(): Promise<{ success: boolean }>
+  restartBackend(): Promise<IpcResult<{ success: boolean }>>
 
   /**
    * Get backend information
@@ -152,28 +166,45 @@ export interface ElectronAPI {
    * Add a vocabulary correction
    * @param spoken - The wrong term (as transcribed)
    * @param correct - The correct medical term
+   * @returns `true` on success, or an IpcFailure envelope — check with
+   * isIpcFailure before treating the save as applied (issue #18, F-057).
    * @example
    * ```typescript
-   * await window.electronAPI.addVocabularyTerm('cadiac', 'cardiac');
+   * const result = await window.electronAPI.addVocabularyTerm('cadiac', 'cardiac');
+   * if (isIpcFailure(result)) {
+   *   console.error(`Save failed: ${result.error}`);
+   * }
    * ```
    */
-  addVocabularyTerm(spoken: string, correct: string): Promise<void>
+  addVocabularyTerm(spoken: string, correct: string): Promise<IpcResult<true>>
 
   /**
    * Delete a vocabulary correction
    * @param spoken - The wrong term to remove
+   * @returns `true` when deleted, `false` when the term was not found, or an
+   * IpcFailure envelope — check with isIpcFailure first, then the boolean
+   * (issue #18, F-057).
    */
-  deleteVocabularyTerm(spoken: string): Promise<void>
+  deleteVocabularyTerm(spoken: string): Promise<IpcResult<boolean>>
 
   /**
    * Get all vocabulary corrections (served live: an add/delete is visible
    * to the next call without a restart)
-   * @returns Vocabulary data with corrections dictionary
+   * @returns Vocabulary data with corrections dictionary, or an IpcFailure
+   * envelope / a VocabularyData carrying `error` — check `error` (the
+   * success shape's own failure field) before trusting `corrections`
+   * (issue #18, F-057).
    */
-  getVocabularyTerms(): Promise<VocabularyData>
+  getVocabularyTerms(): Promise<IpcResult<VocabularyData>>
 
   /**
    * Clear current transcription session
+   *
+   * @deprecated DEAD SURFACE (issue #18, F-076): the main-side handler is a
+   * no-op and no renderer code invokes this. The renderer clears the
+   * transcript locally (store `clearSession`). Removal from the preload
+   * bridge and the main handler registry is owned by the J workstream
+   * (shared-file rule for src/main/index.ts, tracker #26).
    */
   clearTranscript(): Promise<void>
 

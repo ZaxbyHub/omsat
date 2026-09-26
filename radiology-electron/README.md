@@ -475,7 +475,7 @@ Access the **Settings Panel** to:
 ### Keyboard Shortcuts
 
 - `Space` - Toggle recording
-- `Escape` - Stop recording and clear
+- `Escape` - Stop recording; when idle, arms the New Session confirm (press again within 3s to clear — issue #18)
 - `Ctrl+,` (Win/Linux) / `Cmd+,` (Mac) - Open settings
 
 ## API Documentation
@@ -487,7 +487,7 @@ All Electron APIs are exposed via `window.electronAPI` with namespaced `omsat:` 
 #### Backend Control
 
 **`restartBackend()`**
-- **Returns:** `Promise<{ success: boolean }>`
+- **Returns:** `Promise<IpcResult<{ success: boolean }>>` — `{ success }` on acceptance or an IpcFailure envelope; check with `isIpcFailure` (issue #18)
 - **Description:** Manually restarts the Python worker process
 - **Use Case:** Recovery from worker errors, after model updates
 - **Example:**
@@ -504,7 +504,7 @@ All Electron APIs are exposed via `window.electronAPI` with namespaced `omsat:` 
 
 **`startRecording()`**
 - **Returns:** `Promise<void>`
-- **Description:** Starts audio capture with high-pass filtering (100Hz cutoff); the renderer selects the input device itself via `navigator.mediaDevices`
+- **Description:** Starts audio capture with high-pass filtering (user setting, 50-500 Hz, default 100 — issue #18); the renderer selects the input device itself via `navigator.mediaDevices`
 - **Example:**
   ```typescript
   await window.electronAPI.startRecording();
@@ -555,19 +555,18 @@ All Electron APIs are exposed via `window.electronAPI` with namespaced `omsat:` 
 
 #### Vocabulary Management
 
-**`addVocabularyTerm(spoken: string, correct: string): Promise<void>`**
+**`addVocabularyTerm(spoken: string, correct: string): Promise<IpcResult<true>>`**
 - **Parameters:** `spoken` (wrong term), `correct` (right term)
-- **Description:** Adds custom vocabulary correction
+- **Description:** Adds custom vocabulary correction; returns `true` or an IpcFailure envelope — check with `isIpcFailure` (issue #18)
 
-**`deleteVocabularyTerm(spoken: string): Promise<void>`**
+**`deleteVocabularyTerm(spoken: string): Promise<IpcResult<boolean>>`**
 - **Parameters:** `spoken` (wrong term to remove)
-- **Description:** Removes vocabulary correction
+- **Description:** Removes vocabulary correction; `true` deleted, `false` not found, or an IpcFailure envelope (issue #18)
 
-**`getVocabularyTerms(): Promise<VocabularyData>`**
-- **Returns:** Object with `version` and `corrections` dictionary
+**`getVocabularyTerms(): Promise<IpcResult<VocabularyData>>`**
+- **Returns:** Object with `version` and `corrections` dictionary, or an IpcFailure envelope / a payload carrying `error` — check before trusting `corrections` (issue #18)
 
-**`clearTranscript(): Promise<void>`**
-- **Description:** Clears current transcription session
+**`clearTranscript(): Promise<void>`** — DEPRECATED dead surface (issue #18, F-076): the main-side handler is a no-op and no renderer code calls it; the renderer clears via the store's `clearSession`.
 
 ### Event Listeners
 
