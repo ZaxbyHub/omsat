@@ -30,7 +30,13 @@ const PIN_PATTERN = /const EXPECTED_PYTHON_WORKER_HASH\s*=\s*"([0-9a-f]*)";/;
 const checkOnly = process.argv.slice(2).some((a) => a === '--check' || a === '--verify');
 
 // Compute hash (LF-normalised, same algorithm as runtime verification)
-const raw = readFileSync(WORKER_PATH);
+let raw;
+try {
+  raw = readFileSync(WORKER_PATH);
+} catch (err) {
+  console.error(`[inject-worker-hash] ERROR: cannot read worker file ${WORKER_PATH}: ${err.message}`);
+  process.exit(1);
+}
 const normalised = raw.toString('utf8').replace(/\r\n/g, '\n');
 const hash = createHash('sha256').update(normalised).digest('hex');
 

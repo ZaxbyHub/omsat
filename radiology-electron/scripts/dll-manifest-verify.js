@@ -48,6 +48,11 @@ function loadDllManifest(scriptsDir) {
   if (!manifest || typeof manifest !== 'object' || !manifest.dlls || typeof manifest.dlls !== 'object') {
     throw new Error(`DLL manifest at ${manifestPath} has no "dlls" object`);
   }
+  if (Object.keys(manifest.dlls).length === 0) {
+    // An empty answer key would make verifyAllDlls vacuously pass an empty
+    // runtime directory - a truncated manifest must fail the gate, not pass it.
+    throw new Error(`DLL manifest at ${manifestPath} has zero dll entries - refusing to verify against a degenerate answer key`);
+  }
   for (const [name, entry] of Object.entries(manifest.dlls)) {
     const hash = entry && entry.hash;
     if (typeof hash !== 'string' || !HEX64.test(hash)) {

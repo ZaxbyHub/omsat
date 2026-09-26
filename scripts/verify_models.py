@@ -57,7 +57,8 @@ EXPECTED_MODELS = {
 # Expected vocabulary files
 EXPECTED_VOCABULARY = [
     "abbreviations.json",
-    "radlex-core.json"
+    "radlex-core.json",
+    "hotwords.txt"
 ]
 
 # Zero-byte floor: an existing file of 0 bytes is invalid regardless of hash.
@@ -207,6 +208,8 @@ This document describes the model files included in RadiologyApp and provides ve
 **Files Required**:
 - `abbreviations.json` - Medical abbreviation mapping
 - `radlex-core.json` - RADLEX medical terminology database
+- `hotwords.txt` - Generated single-word hotword list (SymSpell biasing;
+  regenerate with `node scripts/generate-hotwords.js`, do not hand-edit)
 
 ## File Verification
 

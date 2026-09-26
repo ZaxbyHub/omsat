@@ -508,7 +508,7 @@ def main():
     runtime_dir = project_root / "radiology-electron" / "python-runtime"
     if "--runtime-dir" in sys.argv:
         idx = sys.argv.index("--runtime-dir")
-        if idx + 1 >= len(sys.argv):
+        if idx + 1 >= len(sys.argv) or sys.argv[idx + 1].startswith("-"):
             print_color("--runtime-dir requires a path argument", "RED", bold=True)
             sys.exit(2)
         runtime_dir = Path(sys.argv[idx + 1])

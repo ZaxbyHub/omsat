@@ -28,6 +28,8 @@ This document describes the model files included in RadiologyApp and provides ve
 **Files Required**:
 - `abbreviations.json` - Medical abbreviation mapping
 - `radlex-core.json` - RADLEX medical terminology database
+- `hotwords.txt` - Generated single-word hotword list (SymSpell biasing;
+  regenerate with `node scripts/generate-hotwords.js`, do not hand-edit)
 
 ## File Verification
 
@@ -41,6 +43,7 @@ This document describes the model files included in RadiologyApp and provides ve
 | `tokens.txt` | 0.00 MB | a405ccee5098d89edb040f95ceaf92331b53bf0910e9d2d4dd001affcf0074b9 |
 | `abbreviations.json` | 0.01 MB | bc0d81ce55ae5146a41d4649b0ca9c33e173d537720b07925c762c2feff3a52f |
 | `radlex-core.json` | 0.00 MB | efbb33837a8dee99ce5172b3b1388a621ed2ae3b1d186e47f4502a3c16b1053d |
+| `hotwords.txt` | 0.81 KB | 23828792ae791b5e98efb793ba560ffc44bc411eb1cfebebc9af0329fc61dae8 |
 
 ## Installation/Verification Procedure
 

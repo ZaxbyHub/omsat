@@ -9,9 +9,11 @@
  * Output contract (shaped by the consumer, python/inference_worker.py's
  * SymSpell augmentation): one term per line, single-word terms only, length
  * >= 3, lowercased. The provenance header MUST NOT introduce dictionary
- * entries: the worker parses `line.rsplit(None, 1)[0]` from EVERY line, so
- * each header line starts with "# " (a 1-char first token that fails the
- * length gate) and carries >= 3 whitespace-separated tokens.
+ * entries: the worker parses `line.rsplit(None, 1)[0]` from EVERY line, so a
+ * header line's parsed candidate is its whole text minus the last token -
+ * which always contains spaces (and starts with "#"), tripping the worker's
+ * space-in-term guard. Keep every header line multi-token so that prefix can
+ * never collapse to a single >=3-char word.
  *
  * Usage: node scripts/generate-hotwords.js
  */

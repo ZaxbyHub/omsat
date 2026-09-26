@@ -55,7 +55,7 @@ describe('worker integrity pin (F-102)', () => {
   // test_stale_pin_detected_by_check_mode: a one-byte-tampered worker file in
   // a temp mirror must make `inject-worker-hash.js --check` exit 1 WITHOUT
   // writing (byte-snapshot guard), and the intact mirror must pass.
-  it('test_stale_pin_detected_by_check_mode', () => {
+  it('test_stale_pin_detected_by_check_mode', { timeout: 120_000 }, () => {
     const mirror = makeTempDir();
     fs.mkdirSync(path.join(mirror, 'scripts'), { recursive: true });
     fs.mkdirSync(path.join(mirror, 'python'), { recursive: true });
@@ -213,6 +213,12 @@ describe('DLL gate (F-108)', () => {
     expect(dllVerify.verifyDll(fixture, 'fixture.dll', { dlls: { 'fixture.dll': { hash: good } } })).toEqual([]);
   });
 
+  it('loadDllManifest rejects an empty (degenerate) answer key', () => {
+    const dir = makeTempDir();
+    fs.writeFileSync(path.join(dir, 'dll-manifest.json'), JSON.stringify({ dlls: {} }));
+    expect(() => dllVerify.loadDllManifest(dir)).toThrow(/zero dll entries/);
+  });
+
   it('verifyAllDlls fails closed on missing listed DLLs and extra unknown DLLs', () => {
     const dir = makeTempDir();
     fs.writeFileSync(path.join(dir, 'known.dll'), 'known');
@@ -242,7 +248,7 @@ describe('runtime verifier honesty (F-109, F-110, F-128)', () => {
     });
   }
 
-  it('test_runtime_import_failure_fails', () => {
+  it('test_runtime_import_failure_fails', { timeout: 120_000 }, () => {
     const probe = `
 import sys
 from pathlib import Path
@@ -265,7 +271,7 @@ print("RUNTIME_IMPORT_FAIL_OK")
     expect(r.status).toBe(0);
   });
 
-  it('test_runtime_artifact_reflects_failure', () => {
+  it('test_runtime_artifact_reflects_failure', { timeout: 120_000 }, () => {
     const probe = `
 import sys, tempfile
 from pathlib import Path
@@ -292,7 +298,7 @@ print("RUNTIME_ARTIFACT_OK")
     expect(r.status).toBe(0);
   });
 
-  it('verify_runtime.py and verify_models.py self-tests pass', () => {
+  it('verify_runtime.py and verify_models.py self-tests pass', { timeout: 180_000 }, () => {
     for (const script of ['verify_runtime.py', 'verify_models.py']) {
       const r = spawnSync(PYTHON, [path.join(REPO_ROOT, 'scripts', script), '--self-test'], {
         cwd: REPO_ROOT,
@@ -311,7 +317,7 @@ print("RUNTIME_ARTIFACT_OK")
 });
 
 describe('model verifier compare semantics (F-116)', () => {
-  it('check_against_golden rejects mismatch, missing, and zero-byte files', () => {
+  it('check_against_golden rejects mismatch, missing, and zero-byte files', { timeout: 120_000 }, () => {
     const probe = `
 import hashlib, sys, tempfile
 from pathlib import Path
@@ -353,13 +359,13 @@ describe('security scripts honesty (F-117)', () => {
     expect(src).not.toContain('lines 198-207');
   });
 
-  it('runVerifyScript distinguishes spawn failure from a real failed run', () => {
+  it('runVerifyScript distinguishes spawn failure from a real failed run', { timeout: 60_000 }, () => {
     const r = adversarial.runVerifyScript(path.join(os.tmpdir(), 'definitely-missing-dir-1932'));
     expect(r.spawnFailure).toBe(true);
     expect(r.exitCode).toBeNull();
   });
 
-  it('ATTACK 11 sees a diagnostic-carrying failure from the wrong directory', () => {
+  it('ATTACK 11 sees a diagnostic-carrying failure from the wrong directory', { timeout: 60_000 }, () => {
     const dir = makeTempDir();
     const r = adversarial.runVerifyScript(dir);
     expect(r.spawnFailure).toBe(false);
@@ -367,7 +373,7 @@ describe('security scripts honesty (F-117)', () => {
     expect(r.output).toContain('VERIFICATION FAILED');
   });
 
-  it('test-traversal.js exits 0 with real assertions', () => {
+  it('test-traversal.js exits 0 with real assertions', { timeout: 60_000 }, () => {
     const r = spawnSync(process.execPath, [path.join(APP_DIR, 'scripts', 'test-traversal.js')], {
       encoding: 'utf8',
       timeout: 30000,

@@ -85,7 +85,9 @@ const KNOWN_MODEL_HASHES = {
   'data/vocabulary/abbreviations.json':
     'bc0d81ce55ae5146a41d4649b0ca9c33e173d537720b07925c762c2feff3a52f',
   'data/vocabulary/radlex-core.json':
-    'efbb33837a8dee99ce5172b3b1388a621ed2ae3b1d186e47f4502a3c16b1053d'
+    'efbb33837a8dee99ce5172b3b1388a621ed2ae3b1d186e47f4502a3c16b1053d',
+  'data/vocabulary/hotwords.txt':
+    '23828792ae791b5e98efb793ba560ffc44bc411eb1cfebebc9af0329fc61dae8'
 };
 
 /**
