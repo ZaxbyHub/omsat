@@ -115,8 +115,8 @@ test('failed vocabulary load renders an error indication, not a zero count', asy
   const zeroCountShown = /0 correction/.test(bodyText);
 
   expect(
-    errorVisible || !zeroCountShown,
-    'C5: getVocabularyTerms resolving {error} must render an error indication instead of the "0 correction(s)" empty-state — at base (result as any).corrections || {} coerces the failure to an empty list (F-057)'
+    errorVisible && !zeroCountShown,
+    'C5: getVocabularyTerms resolving {error} must render an error indication INSTEAD OF the "0 correction(s)" empty-state — the && rejects both the base coercion (error absent, count shown) and a render-nothing regression (review PRR-010)'
   ).toBe(true);
 });
 

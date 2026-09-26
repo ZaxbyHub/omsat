@@ -41,6 +41,10 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
   // all of them so a chunk flushed early cannot append after the stop
   // (issue #18, F-061/PRR-003).
   const transcriptionPromisesRef = useRef<Set<Promise<void>>>(new Set());
+  // Count of in-flight chunk submissions backing the Processing indicator
+  // (review PRR-009): overlapping submits keep it truthy until the last one
+  // settles.
+  const processingCountRef = useRef(0);
 
   // Buffer for accumulation
   const audioBufferRef = useRef<Float32Array[]>([]);
@@ -52,6 +56,11 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
   // on the App-level store status (issue #18 plan, critic R1-2 — the stop
   // path must work when the hook is driven directly).
   const stopInFlightRef = useRef(false);
+  // Set once the stop's own final flush has run: any flushChunk call after
+  // this point (an 8s cadence or capacity boundary crossing inside the
+  // await-all window) is REFUSED, so no chunk can be submitted after stop
+  // began (review PRR-005 — probe-verified post-stop append).
+  const stopRequestedRef = useRef(false);
   // Start generation: captured by each startRecording and bumped by every
   // stopRecording, so an out-of-band stop or disconnect invalidates an
   // in-flight start instead of racing it (issue #18 review finding 4).
@@ -62,6 +71,11 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
 
   // flushChunk must be defined before startRecording since it's called inside startRecording
   const flushChunk = useCallback((): Promise<void> => {
+    // Refuse submissions once a stop has passed its own final flush: the
+    // await-all snapshot must stay complete (review PRR-005).
+    if (stopRequestedRef.current) {
+      return Promise.resolve();
+    }
     const track = (p: Promise<void>): Promise<void> => {
       transcriptionPromisesRef.current.add(p);
       void p.finally(() => transcriptionPromisesRef.current.delete(p));
@@ -105,6 +119,11 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
     const epochAtSubmit = useAppStore.getState().sessionEpoch;
 
     const submit = async (attempt: number): Promise<void> => {
+      // In-flight counter, not a bare boolean: overlapping submits (a BUSY
+      // retry chain crossing the next 8s cadence boundary, or inference
+      // latency > cadence) must keep the Processing indicator truthful
+      // (review PRR-009 — probe-verified early flip with a bare boolean).
+      processingCountRef.current += 1;
       setProcessingChunk(true);
       try {
         const result = await window.electronAPI.transcribeAudio(wavBuffer);
@@ -136,7 +155,11 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
         const detail = err instanceof Error ? err.message : String(err);
         setError(`Transcription failed: ${detail}`);
       } finally {
-        setProcessingChunk(false);
+        processingCountRef.current -= 1;
+        if (processingCountRef.current <= 0) {
+          processingCountRef.current = 0;
+          setProcessingChunk(false);
+        }
       }
     };
 
@@ -165,6 +188,10 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
       // Flush remaining audio, then wait for EVERY in-flight chunk
       // transcription — not just the latest one (issue #18, PRR-003).
       await flushChunk();
+      // From here on, refuse NEW flush submissions: a cadence or capacity
+      // boundary crossing inside the await-all window must not add a chunk
+      // that stop will never await (review PRR-005).
+      stopRequestedRef.current = true;
       if (transcriptionPromisesRef.current.size > 0) {
         await Promise.allSettled([...transcriptionPromisesRef.current]);
       }
@@ -231,6 +258,7 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
       setError(null);
       setRecorderNotice(null);
       setRecordingStatus('starting');
+      stopRequestedRef.current = false;
       stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           deviceId: deviceId ? { exact: deviceId } : undefined,
@@ -266,11 +294,14 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
       }
       const context = new AudioContextClass({ sampleRate: 16000 }); // MedASR expects 16kHz
       mine.context = context;
+      // Register in the ref BEFORE the first await: a resume() rejection must
+      // find the context owned by this start so the catch teardown closes it
+      // (review PRR-001 — probe-verified leak when assigned after the await).
+      contextRef.current = context;
 
       if (context.state === 'suspended') {
         await context.resume();
       }
-      contextRef.current = context;
 
       // Sample-rate truth (issue #18, A-recorder-026): the encode path
       // stamps the WAV header with this constant, so anything other than

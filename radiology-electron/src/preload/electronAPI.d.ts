@@ -79,7 +79,7 @@ export interface BackendStatus {
  * Progress update event
  */
 export interface ProgressUpdate {
-  percent: number
+  percent: number | null
   message: string
 }
 
@@ -108,8 +108,11 @@ export interface ElectronAPI {
   /**
    * Pin or unpin the window above all other windows
    * @param enabled - true to keep on top, false to restore normal z-order
+   * @returns `{ success: boolean }` on acceptance, or an IpcFailure envelope
+   * (validation failure / unauthorized sender) — check with isIpcFailure
+   * before treating the flag as applied (issue #18, F-057).
    */
-  setAlwaysOnTop(enabled: boolean): Promise<{ success: boolean }>
+  setAlwaysOnTop(enabled: boolean): Promise<IpcResult<{ success: boolean }>>
 
   /**
    * Restart the Python worker process
@@ -187,9 +190,12 @@ export interface ElectronAPI {
   /**
    * Get all vocabulary corrections (served live: an add/delete is visible
    * to the next call without a restart)
-   * @returns Vocabulary data with corrections dictionary
+   * @returns Vocabulary data with corrections dictionary, or an IpcFailure
+   * envelope / a VocabularyData carrying `error` — check `error` (the
+   * success shape's own failure field) before trusting `corrections`
+   * (issue #18, F-057).
    */
-  getVocabularyTerms(): Promise<VocabularyData>
+  getVocabularyTerms(): Promise<IpcResult<VocabularyData>>
 
   /**
    * Clear current transcription session

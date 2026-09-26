@@ -26,11 +26,13 @@
  */
 import { test, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-// Source-scan target: the recorder hook (vitest runs with cwd = radiology-electron).
+// Source-scan target: the recorder hook, resolved from THIS file's location
+// so the check is independent of the vitest working directory (review PRR-016).
 const SRC = readFileSync(
-  resolve(process.cwd(), 'src/renderer/src/hooks/useAudioRecorder.ts'),
+  resolve(dirname(fileURLToPath(import.meta.url)), '../src/hooks/useAudioRecorder.ts'),
   'utf-8'
 );
 

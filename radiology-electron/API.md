@@ -27,7 +27,7 @@ Starts audio recording with the microphone.
 **Behavior:**
 - Requests microphone access via system dialog
 - Enables echo cancellation, noise suppression, and auto-gain control
-- Applies high-pass filter (100Hz cutoff) to remove rumble
+- Applies a high-pass filter to remove rumble (cutoff is a user setting, 50-500 Hz, default 100 — issue #18)
 - Captures audio in fixed 8‑second (8000 ms) chunks as defined by `CHUNK_DURATION_MS` for consistent processing latency
 
 **Example:**
@@ -55,7 +55,7 @@ await window.electronAPI.stopRecording();
 
 ## Backend Control
 
-### `restartBackend(): Promise<{ success: boolean }>`
+### `restartBackend(): Promise<IpcResult<{ success: boolean }>>`
 
 Manually restarts the Python worker process.
 
@@ -65,7 +65,7 @@ Manually restarts the Python worker process.
 - Manual recovery via UI Retry button
 
 **Returns:**
-- `Promise<{ success: boolean }>` - Resolves when restart is initiated
+- Resolves `{ success: boolean }` on acceptance, or an IpcFailure envelope (`{ error, code?, message? }`) — check with `isIpcFailure` before treating the restart as accepted (issue #18)
 
 **Behavior:**
 1. Stops worker health check
@@ -203,7 +203,7 @@ try {
 
 ## Vocabulary Management
 
-### `addVocabularyTerm(spoken: string, correct: string): Promise<void>`
+### `addVocabularyTerm(spoken: string, correct: string): Promise<IpcResult<true>>`
 
 Adds a custom vocabulary correction.
 
@@ -216,23 +216,35 @@ Adds a custom vocabulary correction.
 - Maximum 100 characters per term
 - Control characters removed (0x00-0x1F, 0x7F)
 
+**Returns:**
+- `true` on success, or an IpcFailure envelope — check with `isIpcFailure` before treating the save as applied (issue #18)
+
 **Example:**
 ```typescript
-await window.electronAPI.addVocabularyTerm('cadiac', 'cardiac');
+const result = await window.electronAPI.addVocabularyTerm('cadiac', 'cardiac');
+if (isIpcFailure(result)) {
+  console.error(`Save failed: ${result.error}`);
+}
 ```
 
 ---
 
-### `deleteVocabularyTerm(spoken: string): Promise<void>`
+### `deleteVocabularyTerm(spoken: string): Promise<IpcResult<boolean>>`
 
 Deletes a vocabulary correction.
 
 **Parameters:**
 - `spoken` - The wrong term to remove
 
+**Returns:**
+- `true` when deleted, `false` when the term was not found, or an IpcFailure envelope — check with `isIpcFailure` first, then the boolean (issue #18)
+
 **Example:**
 ```typescript
-await window.electronAPI.deleteVocabularyTerm('cadiac');
+const result = await window.electronAPI.deleteVocabularyTerm('cadiac');
+if (!isIpcFailure(result) && result === false) {
+  console.log('Term not found');
+}
 ```
 
 ---
@@ -258,18 +270,12 @@ console.log('Vocabulary entries:', Object.keys(vocab.corrections || {}));
 
 ---
 
-### `clearTranscript(): Promise<void>`
+### `clearTranscript(): Promise<void>` — DEPRECATED (dead surface)
 
-Clears the current transcription session.
-
-**Behavior:**
-- Does not affect vocabulary
-- Clears in-memory transcription buffer
-
-**Example:**
-```typescript
-await window.electronAPI.clearTranscript();
-```
+**Do not call.** The main-side handler is a no-op and no renderer code invokes
+this (issue #18, F-076): the renderer clears the transcript locally via the
+store's `clearSession` action. Removal from the preload bridge and the main
+handler registry is owned by the J workstream (tracker #26).
 
 ---
 

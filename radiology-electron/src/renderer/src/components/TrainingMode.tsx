@@ -38,9 +38,16 @@ export function TrainingMode() {
   const loadCorrections = async () => {
     try {
       const result = await window.electronAPI.getVocabularyTerms();
+      // Failure paths, in order: the hard IpcFailure envelope (registrar /
+      // error boundary), then the success shape's own soft `error` field.
+      // Failed get renders the error, never a silent "0 correction(s)"
+      // (issue #18, F-057c).
+      if (isIpcFailure(result)) {
+        setVocabError(`Failed to load vocabulary: ${result.error}`);
+        setCorrections([]);
+        return;
+      }
       if (result.error) {
-        // Failed get renders the error, never a silent "0 correction(s)"
-        // (issue #18, F-057c).
         setVocabError(`Failed to load vocabulary: ${result.error}`);
         setCorrections([]);
         return;

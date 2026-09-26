@@ -199,3 +199,68 @@ test('manually wiping the transcript bumps the session epoch (review finding 6)'
   useAppStore.getState().setTranscript('dictated text edited');
   expect(useAppStore.getState().sessionEpoch).toBe(afterWipe);
 });
+
+test('requestClear drives the two-step arm: clears on confirm, auto-disarms after 3s (review PRR-003)', async () => {
+  useAppStore.getState().setTranscript('clinical note');
+  // First press arms.
+  useAppStore.getState().requestClear();
+  expect(useAppStore.getState().clearArmed, 'pin(3): the first requestClear must ARM, not clear').toBe(true);
+  // Second press within the window clears and bumps the epoch.
+  const epochBefore = useAppStore.getState().sessionEpoch;
+  useAppStore.getState().requestClear();
+  expect(useAppStore.getState().transcript).toBe('');
+  expect(useAppStore.getState().clearArmed).toBe(false);
+  expect(useAppStore.getState().sessionEpoch).toBe(epochBefore + 1);
+
+  // Arm again, let the window lapse: the disarm timer must fire (a removed
+  // or over-long timer leaves this RED — mutation-verified invisible before
+  // this pin existed).
+  useAppStore.getState().setTranscript('clinical note again');
+  useAppStore.getState().requestClear();
+  expect(useAppStore.getState().clearArmed).toBe(true);
+  await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+  expect(
+    useAppStore.getState().clearArmed,
+    'pin(3): the armed clear must AUTO-DISARM after the 3s window'
+  ).toBe(false);
+  // After a disarm, a fresh arm is required before a clear can happen.
+  useAppStore.getState().requestClear();
+  expect(useAppStore.getState().clearArmed).toBe(true);
+  expect(useAppStore.getState().transcript).toBe('clinical note again');
+});
+
+test('setHighpassHz clamps to the 50-500 window and rounds (review PRR-003)', () => {
+  const cases: Array<[number, number]> = [
+    [30, 50], [600, 500], [100.7, 101], [100, 100], [50, 50], [500, 500],
+  ];
+  for (const [input, expected] of cases) {
+    useAppStore.getState().setHighpassHz(input);
+    expect(
+      useAppStore.getState().highpassHz,
+      `pin(3): setHighpassHz(${input}) must be clamped/rounded to ${expected} (a removed clamp or round is RED here)`
+    ).toBe(expected);
+  }
+});
+
+test('requestRecordToggle writes the FSM status and overwrites a stale cross-write (review PRR-003)', async () => {
+  // idle -> starting (latch taken), released by the terminal writer.
+  expect(useAppStore.getState().requestRecordToggle()).toBe('start');
+  expect(
+    useAppStore.getState().recordingStatus,
+    'pin(3): admitting a toggle must write recordingStatus=starting (a deleted status write is RED here)'
+  ).toBe('starting');
+  useAppStore.getState().setRecording(false);
+
+  // Stale cross-write: a non-idle status with isRecording=false must be
+  // overwritten, not left stuck.
+  useAppStore.setState({ recordingStatus: 'stopping', isRecording: false });
+  expect(useAppStore.getState().requestRecordToggle()).toBe('start');
+  expect(useAppStore.getState().recordingStatus).toBe('starting');
+  useAppStore.getState().setRecording(false);
+
+  // recording -> stopping.
+  useAppStore.setState({ isRecording: true, recordingStatus: 'recording' });
+  expect(useAppStore.getState().requestRecordToggle()).toBe('stop');
+  expect(useAppStore.getState().recordingStatus).toBe('stopping');
+  useAppStore.getState().setRecording(false);
+});

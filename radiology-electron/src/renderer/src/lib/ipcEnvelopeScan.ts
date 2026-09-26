@@ -1,8 +1,11 @@
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
-// Methods typed IpcResult<...> in src/preload/electronAPI.d.ts — their
-// failures arrive as resolved payloads, invisible to a renderer catch block.
+// Envelope-bearing IPC methods: every method whose d.ts declaration is
+// `Promise<IpcResult<...>>` (or whose success shape itself carries an
+// `error` field, e.g. VocabularyData). Keep in lockstep with
+// src/preload/electronAPI.d.ts — a new IpcResult-typed method MUST be added
+// here or its call sites escape this guardrail.
 export const ENVELOPE_METHODS = [
   'addVocabularyTerm',
   'deleteVocabularyTerm',

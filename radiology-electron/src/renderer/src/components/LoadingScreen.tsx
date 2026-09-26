@@ -74,6 +74,7 @@ export function LoadingScreen({ status, message, progress }: LoadingScreenProps)
           <div className="w-full mt-4">
             <div
               role="progressbar"
+              aria-label="Backend load progress"
               aria-valuenow={progress.percent}
               aria-valuemin={0}
               aria-valuemax={100}

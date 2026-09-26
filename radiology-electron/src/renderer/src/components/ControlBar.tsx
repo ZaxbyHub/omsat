@@ -22,9 +22,13 @@ export function ControlBar() {
     try {
       const result = await window.electronAPI.setAlwaysOnTop(next);
       if (isIpcFailure(result)) {
+        // Roll the optimistic write back so the persisted preference and the
+        // window state stay truthful (review PRR-015).
+        setAlwaysOnTop(!next);
         setRecorderNotice({ kind: 'info', text: `Window pin failed: ${result.error}` });
       }
     } catch {
+      setAlwaysOnTop(!next);
       setRecorderNotice({ kind: 'info', text: 'Window pin failed' });
     }
   };
