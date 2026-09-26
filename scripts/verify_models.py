@@ -1,13 +1,35 @@
 #!/usr/bin/env python3
 """
 Model Verification Script for RadiologyApp
-Verifies model files exist, compute SHA256 checksums, validate JSON structure
+Verifies model and vocabulary files against the committed golden manifest
+(models/MODEL_MANIFEST.md) by SHA-256 comparison.
+
+Modes:
+  python scripts/verify_models.py                 check (DEFAULT): compare every
+        expected file against its recorded golden hash; exit 1 on any mismatch,
+        missing file, or missing golden row. Never writes.
+  python scripts/verify_models.py --write-golden  regenerate the golden manifest
+        from on-disk content. The ONLY mode that writes models/MODEL_MANIFEST.md.
+        Rows for absent files that already have a recorded hash are preserved
+        (fetched-at-build artifacts); absent files with no prior row get no row
+        (fabricating a hash would be answer-key forgery).
+  python scripts/verify_models.py --self-test     internal probes used by the
+        vitest gate (compare semantics incl. zero-byte rejection; default mode
+        leaves the tracked manifest byte-identical).
+
+Note: on a clean checkout the fetched-at-build binaries (openvino_model.bin,
+model.int8.onnx) are absent, so check mode legitimately exits 1 listing exactly
+those absences. That red is the fail-closed contract (issue #19 / AC8), not a
+script fault; provision the binaries (E-2 fetch-assets) to turn it green.
 """
 
-import os
-import sys
-import json
 import hashlib
+import json
+import os
+import re
+import sys
+import tempfile
+from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Tuple
 
@@ -25,6 +47,10 @@ EXPECTED_MODELS = {
         "xml": "openvino_model.xml",
         "bin": "openvino_model.bin",
         "tokenizer": "tokenizer.json"
+    },
+    "medasr-onnx": {
+        "model": "model.int8.onnx",
+        "tokens": "tokens.txt"
     }
 }
 
@@ -33,6 +59,9 @@ EXPECTED_VOCABULARY = [
     "abbreviations.json",
     "radlex-core.json"
 ]
+
+# Zero-byte floor: an existing file of 0 bytes is invalid regardless of hash.
+MIN_FILE_BYTES = 1
 
 
 def calculate_sha256(file_path: Path) -> str:
@@ -61,161 +90,93 @@ def validate_json_file(file_path: Path) -> Tuple[bool, str]:
         return False, f"Error: {e}"
 
 
-def verify_model_file_exists(model_dir: Path, expected_file: str) -> bool:
-    """Verify a specific model file exists."""
-    file_path = model_dir / expected_file
-    return file_path.exists()
-
-
-def verify_all_model_files() -> Tuple[Dict, Dict]:
-    """Verify all expected model files exist and are valid."""
-    results = {}
-    manifest = {
-        "models": {},
-        "vocabulary": {},
-        "verification_timestamp": None
-    }
-
-    # Verify model directories
-    all_models_valid = True
+def expected_file_paths() -> List[Path]:
+    """Canonical ordered list of every file the manifest is expected to cover."""
+    paths: List[Path] = []
     for model_name, files in EXPECTED_MODELS.items():
-        model_path = MODELS_DIR / model_name
-        model_files = {}
-        all_files_exist = True
+        for filename in files.values():
+            paths.append(MODELS_DIR / model_name / filename)
+    for vocab_file in EXPECTED_VOCABULARY:
+        paths.append(VOCAB_DIR / vocab_file)
+    return paths
 
-        if not model_path.exists():
-            results[model_name] = {
-                "status": "error",
-                "message": f"Model directory not found: {model_path}",
-                "files": {}
-            }
-            all_models_valid = False
+
+def check_against_golden(file_path: Path, expected_sha256: str) -> Tuple[bool, str]:
+    """Compare one file's content against its recorded golden SHA-256.
+
+    Fail-closed and never raising: a missing file, a zero-byte file (even when
+    paired with the correct hash of empty bytes), or a malformed expected value
+    is a reported failure, not an exception.
+    """
+    if not isinstance(expected_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_sha256):
+        return False, "invalid golden hash record"
+    if not file_path.exists():
+        return False, "missing file"
+    if not file_path.is_file():
+        return False, "not a regular file"
+    size = file_path.stat().st_size
+    if size < MIN_FILE_BYTES:
+        return False, f"zero-byte file (size {size}) - content invalid regardless of hash"
+    try:
+        actual = calculate_sha256(file_path)
+    except OSError as e:
+        return False, f"unreadable file: {e}"
+    if actual != expected_sha256:
+        return False, f"sha256 mismatch (golden {expected_sha256[:12]}..., disk {actual[:12]}...)"
+    return True, "verified against golden manifest"
+
+
+def parse_golden_rows(md_text: str) -> Dict[str, str]:
+    """Parse the `| `file` | size | hash |` table from the golden manifest."""
+    rows: Dict[str, str] = {}
+    for match in re.finditer(r"^\| `([^`]+)` \| [^|]+ \| ([0-9a-f]{64}) \|", md_text, re.M):
+        rows[match.group(1)] = match.group(2)
+    return rows
+
+
+def load_golden_rows() -> Dict[str, str]:
+    """Read the committed golden manifest's hash rows (empty when absent)."""
+    if not MANIFEST_PATH.exists():
+        return {}
+    return parse_golden_rows(MANIFEST_PATH.read_text(encoding="utf-8"))
+
+
+def run_check() -> int:
+    """Check mode (default): compare every expected file against the golden
+    manifest. Returns the number of problems found."""
+    golden = load_golden_rows()
+    problems: List[str] = []
+    verified = 0
+
+    print("Checking files against golden manifest...")
+    for path in expected_file_paths():
+        expected = golden.get(path.name)
+        if expected is None:
+            problems.append(f"{path.name}: no golden row in {MANIFEST_PATH.name}")
+            print(f"  [FAIL] {path.name}: no golden row recorded")
             continue
-
-        for ext, filename in files.items():
-            if not verify_model_file_exists(model_path, filename):
-                all_files_exist = False
-                all_models_valid = False
-                model_files[filename] = {
-                    "status": "missing",
-                    "message": "File not found"
-                }
-            else:
-                file_path = model_path / filename
-                file_size = get_file_size(file_path)
-                sha256 = calculate_sha256(file_path)
-                valid, msg = validate_json_file(file_path) if filename.endswith(".json") else (True, "Valid binary file")
-
-                if not valid:
-                    all_files_exist = False
-                    all_models_valid = False
-
-                model_files[filename] = {
-                    "status": "valid" if valid else "corrupted",
-                    "size_bytes": file_size,
-                    "size_human": f"{file_size / (1024 * 1024):.2f} MB",
-                    "sha256": sha256,
-                    "json_validation": msg
-                }
-
-                # Store in manifest
-                if filename not in manifest["models"]:
-                    manifest["models"][filename] = {}
-                manifest["models"][filename][model_name] = {
-                    "size_bytes": file_size,
-                    "sha256": sha256
-                }
-
-        results[model_name] = {
-            "status": "valid" if all_files_exist else "error",
-            "message": "All files present and valid" if all_files_exist else "Missing or corrupted files",
-            "files": model_files
-        }
-
-    # Build simplified manifest structure for markdown generation
-    manifest["models"] = {
-        "status": "valid" if all_models_valid else "error",
-        "message": "All files present and valid" if all_models_valid else "Missing or corrupted files",
-        "files": {}
-    }
-    # Copy file info from results to manifest
-    for model_name, model_data in results.items():
-        if "files" in model_data:
-            for filename, file_info in model_data["files"].items():
-                if isinstance(file_info, dict) and "sha256" in file_info:
-                    manifest["models"]["files"][filename] = file_info
-
-    manifest["verification_timestamp"] = {
-        "iso": None,  # Will be filled
-        "unix": None  # Will be filled
-    }
-
-    return results, manifest
-
-
-def verify_vocabulary_files() -> Tuple[Dict, Dict]:
-    """Verify all expected vocabulary files exist and are valid."""
-    results = {}
-    manifest = {
-        "vocabulary": {}
-    }
-
-    if not VOCAB_DIR.exists():
-        results["vocabulary"] = {
-            "status": "error",
-            "message": f"Vocabulary directory not found: {VOCAB_DIR}"
-        }
-        return results, manifest
-
-    all_valid = True
-    for vocab_file in EXPECTED_VOCABULARY:
-        vocab_path = VOCAB_DIR / vocab_file
-
-        if not vocab_path.exists():
-            results[vocab_file] = {
-                "status": "missing",
-                "message": "File not found"
-            }
-            all_valid = False
+        ok, msg = check_against_golden(path, expected)
+        if ok:
+            verified += 1
+            print(f"  [OK] {path.name}: {msg}")
         else:
-            file_size = get_file_size(vocab_path)
-            sha256 = calculate_sha256(vocab_path)
-            valid, msg = validate_json_file(vocab_path)
+            problems.append(f"{path.name}: {msg}")
+            print(f"  [FAIL] {path.name}: {msg}")
 
-            if not valid:
-                all_valid = False
-
-            results[vocab_file] = {
-                "status": "valid" if valid else "corrupted",
-                "size_bytes": file_size,
-                "size_human": f"{file_size / 1024:.2f} KB",
-                "sha256": sha256,
-                "json_validation": msg
-            }
-
-            manifest["vocabulary"][vocab_file] = {
-                "size_bytes": file_size,
-                "sha256": sha256
-            }
-
-    # Build vocabulary results with proper structure
-    vocabulary_results = {
-        "status": "valid" if all_valid else "error",
-        "message": "All vocabulary files present and valid" if all_valid else "Missing or corrupted files",
-        "files": {}
-    }
-
-    # Add each file's validation results
-    for vocab_file in EXPECTED_VOCABULARY:
-        if vocab_file in results:
-            vocabulary_results["files"][vocab_file] = results[vocab_file]
-
-    # Return the vocabulary results dict (not wrapped in "vocabulary" key)
-    return vocabulary_results, manifest
+    print()
+    print("=" * 70)
+    print(f"Verified {verified} / {len(list(expected_file_paths()))} expected files; {len(problems)} problem(s)")
+    if problems:
+        print("[FAIL] VERIFICATION FAILED - files missing, tampered, or unrecorded")
+        for problem in problems:
+            print(f"  - {problem}")
+    else:
+        print("[OK] ALL FILES MATCH GOLDEN MANIFEST")
+    return len(problems)
 
 
-def generate_manifest_md(manifest: Dict) -> str:
-    """Generate markdown manifest documentation."""
+def generate_manifest_md(rows: List[Tuple[str, str, str]]) -> str:
+    """Generate markdown manifest documentation from ordered (name, size_human, hash) rows."""
     md_content = """# RadiologyApp Model Manifest
 
 This document describes the model files included in RadiologyApp and provides verification information for air-gapped deployment scenarios.
@@ -230,6 +191,14 @@ This document describes the model files included in RadiologyApp and provides ve
 - `openvino_model.xml` - OpenVINO IR model definition
 - `openvino_model.bin` - OpenVINO binary model weights
 - `tokenizer.json` - Vocabulary tokenizer configuration
+
+### MedASR-CTC Model (medasr-onnx, sherpa-onnx primary backend)
+
+**Purpose**: INT8 ONNX CTC model for the sherpa-onnx runtime (default backend)
+
+**Files Required**:
+- `model.int8.onnx` - INT8 quantized CTC model
+- `tokens.txt` - sherpa-onnx token table
 
 ## Vocabulary Files
 
@@ -247,40 +216,8 @@ This document describes the model files included in RadiologyApp and provides ve
 |------|------|-------------|
 """
 
-    # Add model file checksums
-    # Handle actual data structure: {model_name: {status, message, files: {filename: {size_bytes, sha256}}}}
-    models_data = manifest.get("models", {})
-    if isinstance(models_data, dict):
-        for model_name, model_info in models_data.items():
-            if isinstance(model_info, dict):
-                files = model_info.get("files", {})
-                if isinstance(files, dict):
-                    for filename, file_info in files.items():
-                        if isinstance(file_info, dict):
-                            # Get size_human if available, otherwise calculate from size_bytes
-                            if 'size_human' in file_info:
-                                size_human = file_info['size_human']
-                            elif 'size_bytes' in file_info:
-                                size_human = f"{file_info['size_bytes'] / (1024 * 1024):.2f} MB"
-                            else:
-                                size_human = 'N/A'
-                            md_content += f"| `{filename}` | {size_human} | {file_info.get('sha256', 'N/A')} |\n"
-
-    # Add vocabulary file checksums
-    # Handle actual data structure: {status, message, files: {filename: {size_bytes, sha256}}}
-    vocab_data = manifest.get("vocabulary", {})
-    if isinstance(vocab_data, dict):
-        files = vocab_data.get("files", {})
-        if isinstance(files, dict):
-            for filename, file_info in files.items():
-                if isinstance(file_info, dict):
-                    # Calculate size in KB if size_bytes is available
-                    size_bytes = file_info.get('size_bytes')
-                    if size_bytes is not None:
-                        size_human = f"{size_bytes / 1024:.2f} KB"
-                    else:
-                        size_human = file_info.get('size_human', 'N/A')
-                    md_content += f"| `{filename}` | {size_human} | {file_info.get('sha256', 'N/A')} |\n"
+    for name, size_human, sha256 in rows:
+        md_content += f"| `{name}` | {size_human} | {sha256} |\n"
 
     md_content += """
 ## Installation/Verification Procedure
@@ -292,10 +229,13 @@ This document describes the model files included in RadiologyApp and provides ve
    radiology-electron/
    ├── data/
    │   ├── models/
-   │   │   └── medasr-openvino/
-   │   │       ├── openvino_model.xml
-   │   │       ├── openvino_model.bin
-   │   │       └── tokenizer.json
+   │   │   ├── medasr-openvino/
+   │   │   │   ├── openvino_model.xml
+   │   │   │   ├── openvino_model.bin
+   │   │   │   └── tokenizer.json
+   │   │   └── medasr-onnx/
+   │   │       ├── model.int8.onnx
+   │   │       └── tokens.txt
    │   └── vocabulary/
    │       ├── abbreviations.json
    │       └── radlex-core.json
@@ -305,17 +245,26 @@ This document describes the model files included in RadiologyApp and provides ve
 
 ### Verification Steps
 
-1. **Run Verification Script**:
+1. **Run Verification Script** (check mode - the default):
    ```bash
    python scripts/verify_models.py
    ```
 
 2. **Expected Output**:
-   - Exit code 0 if all files are valid
-   - Exit code 1 if any files are missing or corrupted
-   - Verification report saved to `dist/models_manifest.json`
+   - Exit code 0 if every expected file matches its golden hash
+   - Exit code 1 if any file is missing, tampered, or has no golden row
+   - On a clean checkout the fetched-at-build binaries (openvino_model.bin,
+     model.int8.onnx) are absent and check mode exits 1 listing them; that red
+     is the fail-closed contract, not a script fault.
 
-3. **Manual Verification**:
+3. **Regenerating the golden manifest** (explicit, maintainers only):
+   ```bash
+   python scripts/verify_models.py --write-golden
+   ```
+   Rows for absent files that already have a recorded hash are preserved;
+   absent files with no prior row get no row (never fabricate a hash).
+
+4. **Manual Verification**:
    - Check file sizes match expected values
    - Verify SHA256 checksums match documented values
    - Ensure JSON files are parseable (`python -m json.tool <file>`)
@@ -360,117 +309,129 @@ If JSON files fail validation:
     return md_content
 
 
-def main():
-    """Main verification routine."""
+def run_write_golden() -> int:
+    """Regenerate the golden manifest. The only mode that writes
+    models/MODEL_MANIFEST.md. Preserves recorded rows for absent files."""
+    prior_rows = load_golden_rows()
+    rows: List[Tuple[str, str, str]] = []
+    missing: List[str] = []
+
+    for path in expected_file_paths():
+        if path.exists():
+            size = get_file_size(path)
+            if size < 1024:
+                size_human = f"{size / 1024:.2f} KB"
+            else:
+                size_human = f"{size / (1024 * 1024):.2f} MB"
+            rows.append((path.name, size_human, calculate_sha256(path)))
+        elif path.name in prior_rows:
+            # Preserve the recorded hash of a fetched-at-build artifact.
+            rows.append((path.name, "fetched at build", prior_rows[path.name]))
+        else:
+            # No row and no file: no fabricated rows. --check reports it.
+            missing.append(path.name)
+
+    seen = set()
+    ordered_rows: List[Tuple[str, str, str]] = []
+    for row in rows:
+        if row[0] not in seen:
+            seen.add(row[0])
+            ordered_rows.append(row)
+
+    MANIFEST_DIR.mkdir(parents=True, exist_ok=True)
+    MANIFEST_PATH.write_text(generate_manifest_md(ordered_rows), encoding="utf-8")
+    print(f"[OK] Manifest written to: {MANIFEST_PATH} ({len(ordered_rows)} rows)")
+
+    OUTPUT_REPORT.parent.mkdir(parents=True, exist_ok=True)
+    report = {
+        "mode": "write-golden",
+        "rows": [{"file": name, "size_human": size_human, "sha256": sha} for name, size_human, sha in ordered_rows],
+        "missing_without_record": missing,
+        "verification_timestamp": {"iso": datetime.now().isoformat()},
+    }
+    OUTPUT_REPORT.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+    print(f"[OK] Verification report saved to: {OUTPUT_REPORT}")
+
+    if missing:
+        print("[FAIL] Files absent with no recorded hash (no rows written): " + ", ".join(missing))
+        return 1
+    return 0
+
+
+def run_self_test() -> int:
+    """Internal probes for the vitest gate: compare semantics (match, mismatch,
+    missing, zero-byte-with-correct-hash) and default-mode write-freedom."""
+    failures = []
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        payload = b"verify-models self-test fixture"
+        good = tmp / "good.bin"
+        good.write_bytes(payload)
+        good_hash = calculate_sha256(good)
+
+        ok, _ = check_against_golden(good, good_hash)
+        if not ok:
+            failures.append("matching hash rejected")
+        ok, _ = check_against_golden(good, "0" * 64)
+        if ok:
+            failures.append("mismatched hash accepted")
+        ok, _ = check_against_golden(tmp / "absent.bin", good_hash)
+        if ok:
+            failures.append("missing file accepted")
+        empty = tmp / "empty.bin"
+        empty.write_bytes(b"")
+        ok, _ = check_against_golden(empty, calculate_sha256(empty))
+        if ok:
+            failures.append("zero-byte file accepted despite correct hash")
+
+        for model in ("medasr-onnx", "medasr-openvino"):
+            if model not in EXPECTED_MODELS:
+                failures.append(f"EXPECTED_MODELS does not cover {model}")
+
+    # Default (check) mode must not write: snapshot, run, compare, restore.
+    snapshot = MANIFEST_PATH.read_bytes() if MANIFEST_PATH.exists() else None
+    run_check()
+    current = MANIFEST_PATH.read_bytes() if MANIFEST_PATH.exists() else None
+    if current != snapshot:
+        if snapshot is not None:
+            MANIFEST_PATH.write_bytes(snapshot)
+        failures.append("check mode wrote to the tracked golden manifest")
+
+    if failures:
+        print("[FAIL] verify_models self-test: " + "; ".join(failures))
+        return 1
+    print("[OK] verify_models self-test passed (compare semantics + write-free default)")
+    return 0
+
+
+def main() -> None:
     # Set console encoding to UTF-8 for Windows
     if sys is not None and sys.platform == "win32":
         import codecs
         sys.stdout = codecs.getwriter("utf-8")(sys.stdout.buffer, "strict")
 
-    print("=" * 70)
-    print("RadiologyApp Model Verification")
-    print("=" * 70)
-    print()
-
-    # Create models directory if it doesn't exist
-    MANIFEST_DIR.mkdir(parents=True, exist_ok=True)
-
-    # Verify model files
-    print("Verifying model files...")
-    model_results, model_manifest = verify_all_model_files()
-
-    # Verify vocabulary files
-    print("Verifying vocabulary files...")
-    vocab_results, vocab_manifest = verify_vocabulary_files()
-
-    # Combine results
-    # Get model status from model_results (check if any model has status "error")
-    model_status = "valid"
-    has_errors = False
-    for model_name, model_info in model_results.items():
-        if isinstance(model_info, dict) and model_info.get("status") == "error":
-            model_status = "error"
-            has_errors = True
-            break
-
-    # Get vocabulary status from vocab_results["status"]
-    vocab_status = "valid"
-    if isinstance(vocab_results, dict):
-        vocab_status = vocab_results.get("status", "valid")
-        if vocab_status == "error":
-            has_errors = True
-
-    all_results = {
-        "models": model_results if isinstance(model_results, dict) else {},
-        "vocabulary": vocab_results if isinstance(vocab_results, dict) else {},
-        "vocabulary_status": vocab_status,
-        "verification_timestamp": {
-            "iso": None,  # Will be filled below
-            "unix": None  # Will be filled below
-        }
-    }
-
-    # Set timestamp
-    from datetime import datetime
-    now = datetime.now()
-    all_results["verification_timestamp"]["iso"] = now.isoformat()
-    all_results["verification_timestamp"]["unix"] = now.timestamp()
-
-    # Print summary
-    print()
-    print("=" * 70)
-    print("VERIFICATION SUMMARY")
-    print("=" * 70)
-    print()
-
-    if model_status == "valid":
-        print("[OK] Model files: VALID")
-        print("  - medasr-openvino: All files present and valid")
-    else:
-        print("[FAIL] Model files: INVALID")
-        if isinstance(model_results, dict) and "medasr-openvino" in model_results:
-            print(f"  - Error: {model_results['medasr-openvino'].get('message', 'Unknown error')}")
-        has_errors = True
-
-    print()
-
-    if vocab_status == "valid":
-        print("[OK] Vocabulary files: VALID")
-        print("  - All files present and valid")
-    else:
-        print("[FAIL] Vocabulary files: INVALID")
-        if isinstance(vocab_results, dict):
-            print(f"  - Error: {vocab_results.get('message', 'Unknown error')}")
-        has_errors = True
-
-    print()
-    print("=" * 70)
-
-    # Create output directories if they don't exist
-    OUTPUT_REPORT.parent.mkdir(parents=True, exist_ok=True)
-
-    # Save manifest
-    manifest_path = OUTPUT_REPORT
-    with open(manifest_path, "w", encoding="utf-8") as f:
-        json.dump(all_results, f, indent=2, ensure_ascii=False)
-
-    # Generate markdown manifest
-    markdown_manifest = generate_manifest_md(all_results)
-    with open(MANIFEST_PATH, "w", encoding="utf-8") as f:
-        f.write(markdown_manifest)
-
-    print(f"[OK] Manifest saved to: {MANIFEST_PATH}")
-    print(f"[OK] Verification report saved to: {manifest_path}")
-    print("=" * 70)
-    print()
-
-    # Exit with error if validation failed
-    if has_errors:
-        print("[FAIL] VERIFICATION FAILED - Files are missing or corrupted")
-        sys.exit(1)
-    else:
-        print("[OK] ALL VERIFICATIONS PASSED")
+    args = sys.argv[1:]
+    if "--help" in args or "-h" in args:
+        print(__doc__)
         sys.exit(0)
+
+    if "--self-test" in args:
+        sys.exit(run_self_test())
+
+    if "--write-golden" in args:
+        print("=" * 70)
+        print("RadiologyApp Model Verification (write-golden mode)")
+        print("=" * 70)
+        print()
+        sys.exit(run_write_golden())
+
+    # Default: check mode (never writes).
+    print("=" * 70)
+    print("RadiologyApp Model Verification (check mode)")
+    print("=" * 70)
+    print()
+    problems = run_check()
+    sys.exit(1 if problems else 0)
 
 
 if __name__ == "__main__":

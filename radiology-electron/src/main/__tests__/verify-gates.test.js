@@ -1,0 +1,377 @@
+/**
+ * verify-gates.test.js — acceptance gates for the fail-closed verification
+ * chain (issue #19 / F-102, F-107, F-108, F-109, F-110, F-116, F-117, F-119,
+ * F-128, F-092).
+ *
+ * These tests pin the honest behavior of the build/verification tooling:
+ * the integrity pin check mode, the platform-honest asset gate, the
+ * hash-enforced model verification, the DLL fail-closed gate, the runtime
+ * verifier's truthful failure reporting, the build chain order, and the
+ * security scripts' spawn-failure discrimination.
+ */
+import { describe, it, expect, afterEach } from 'vitest';
+import { createRequire } from 'node:module';
+import { execFileSync, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const require = createRequire(import.meta.url);
+
+// vitest's transform does not provide a reliable __dirname; the frozen C12
+// driver (and npm scripts) run vitest from radiology-electron/, so derive the
+// app root from the working directory and fail loudly if it is wrong.
+const APP_DIR = process.cwd();
+const REPO_ROOT = path.resolve(APP_DIR, '..');
+if (!fs.existsSync(path.join(APP_DIR, 'scripts', 'verify-backend-assets.js'))) {
+  throw new Error(`verify-gates.test.js must run from radiology-electron/ (cwd=${APP_DIR})`);
+}
+
+const vba = require(path.join(APP_DIR, 'scripts', 'verify-backend-assets.js'));
+const dllVerify = require(path.join(APP_DIR, 'scripts', 'dll-manifest-verify.js'));
+const adversarial = require(path.join(APP_DIR, 'scripts', 'adversarial-test.js'));
+
+const PYTHON = process.platform === 'win32' ? 'python' : 'python3';
+
+const tmpDirs = [];
+function makeTempDir() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'verify-gates-'));
+  tmpDirs.push(dir);
+  return dir;
+}
+
+let savedCwd = null;
+afterEach(() => {
+  if (savedCwd) {
+    process.chdir(savedCwd);
+    savedCwd = null;
+  }
+  while (tmpDirs.length) {
+    fs.rmSync(tmpDirs.pop(), { recursive: true, force: true });
+  }
+});
+
+describe('worker integrity pin (F-102)', () => {
+  // test_stale_pin_detected_by_check_mode: a one-byte-tampered worker file in
+  // a temp mirror must make `inject-worker-hash.js --check` exit 1 WITHOUT
+  // writing (byte-snapshot guard), and the intact mirror must pass.
+  it('test_stale_pin_detected_by_check_mode', () => {
+    const mirror = makeTempDir();
+    fs.mkdirSync(path.join(mirror, 'scripts'), { recursive: true });
+    fs.mkdirSync(path.join(mirror, 'python'), { recursive: true });
+    fs.mkdirSync(path.join(mirror, 'src', 'main'), { recursive: true });
+    fs.copyFileSync(
+      path.join(APP_DIR, 'scripts', 'inject-worker-hash.js'),
+      path.join(mirror, 'scripts', 'inject-worker-hash.js'),
+    );
+    fs.copyFileSync(
+      path.join(APP_DIR, 'python', 'inference_worker.py'),
+      path.join(mirror, 'python', 'inference_worker.py'),
+    );
+    const indexSrc = fs.readFileSync(path.join(APP_DIR, 'src', 'main', 'index.ts'), 'utf8');
+    fs.writeFileSync(path.join(mirror, 'src', 'main', 'index.ts'), indexSrc);
+
+    const run = (cwd) =>
+      spawnSync(process.execPath, [path.join(mirror, 'scripts', 'inject-worker-hash.js'), '--check'], {
+        cwd,
+        encoding: 'utf8',
+      });
+
+    // Intact mirror: the committed pin matches -> exit 0.
+    const good = run(mirror);
+    expect(good.status).toBe(0);
+
+    // Tamper one byte -> check must fail WITHOUT rewriting anything.
+    const indexBefore = fs.readFileSync(path.join(mirror, 'src', 'main', 'index.ts'), 'utf8');
+    const workerPath = path.join(mirror, 'python', 'inference_worker.py');
+    const workerBytes = fs.readFileSync(workerPath);
+    workerBytes[0] = workerBytes[0] === 0x23 ? 0x24 : 0x23; // flip first byte
+    fs.writeFileSync(workerPath, workerBytes);
+
+    const bad = run(mirror);
+    expect(bad.status).toBe(1);
+    const indexAfter = fs.readFileSync(path.join(mirror, 'src', 'main', 'index.ts'), 'utf8');
+    expect(indexAfter).toBe(indexBefore); // check mode never writes
+  });
+
+  it('the committed pin in index.ts equals the LF-normalized worker hash', () => {
+    const { createHash } = require('node:crypto');
+    const idx = fs.readFileSync(path.join(APP_DIR, 'src', 'main', 'index.ts'), 'utf8');
+    const pin = idx.match(/const EXPECTED_PYTHON_WORKER_HASH\s*=\s*"([0-9a-f]+)";/)[1];
+    const normalized = fs
+      .readFileSync(path.join(APP_DIR, 'python', 'inference_worker.py'))
+      .toString('utf8')
+      .replace(/\r\n/g, '\n');
+    const actual = createHash('sha256').update(normalized).digest('hex');
+    expect(pin).toBe(actual);
+  });
+});
+
+describe('asset gate (F-107, F-119)', () => {
+  it('test_platform_path_guard_selects_bin_on_posix', () => {
+    expect(vba.pythonRuntimePath('win32')).toBe('python-runtime/Scripts/python.exe');
+    expect(vba.pythonRuntimePath('linux')).toBe('python-runtime/bin/python3');
+    expect(vba.pythonRuntimePath('darwin')).toBe('python-runtime/bin/python3');
+  });
+
+  it('build:installer and build:win chain bundle-python before verify-assets', () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'package.json'), 'utf8'));
+    for (const script of ['build:installer', 'build:win']) {
+      const chain = pkg.scripts[script];
+      expect(chain, `${script} must exist`).toBeTruthy();
+      const iHash = chain.indexOf('inject-worker-hash');
+      const iBundle = chain.indexOf('bundle-python');
+      const iVerify = chain.indexOf('verify-assets');
+      const iBuild = chain.indexOf('npm run build');
+      expect(iHash).toBeGreaterThanOrEqual(0);
+      expect(iBundle).toBeGreaterThan(iHash);
+      expect(iVerify).toBeGreaterThan(iBundle);
+      expect(iBuild).toBeGreaterThan(iVerify);
+    }
+  });
+
+  it('verifyFileSha256 accepts correct hash, rejects flip and malformed hash', () => {
+    const dir = makeTempDir();
+    const fixture = path.join(dir, 'fixture.bin');
+    fs.writeFileSync(fixture, 'gate fixture bytes');
+    const { createHash } = require('node:crypto');
+    const good = createHash('sha256').update('gate fixture bytes').digest('hex');
+    expect(vba.verifyFileSha256(fixture, good)).toBe(true);
+    fs.writeFileSync(fixture, 'gate fixture bytes'.replace('g', 'G'));
+    expect(vba.verifyFileSha256(fixture, good)).toBe(false);
+    expect(vba.verifyFileSha256(fixture, 'PLACEHOLDER')).toBe(false);
+    expect(vba.verifyFileSha256(path.join(dir, 'missing.bin'), good)).toBe(false);
+  });
+
+  // Gate-path wiring: verifyFile must actually consult KNOWN_MODEL_HASHES so a
+  // tampered declared asset fails validation (positive control included).
+  it('verifyFile fails a hash-tampered declared asset and passes the intact one', () => {
+    const mirror = makeTempDir();
+    const declaredDir = path.join(mirror, 'data', 'vocabulary');
+    fs.mkdirSync(declaredDir, { recursive: true });
+    const relPath = 'data/vocabulary/radlex-core.json';
+    const source = path.join(APP_DIR, relPath);
+    const mirrored = path.join(mirror, relPath);
+
+    const category = { name: 'Vocabulary Files', critical: true };
+    const fileSpec = { path: relPath, type: 'json' };
+
+    savedCwd = process.cwd();
+    process.chdir(mirror);
+
+    fs.copyFileSync(source, mirrored);
+    const intact = vba.verifyFile(fileSpec, category);
+    expect(intact.success).toBe(true);
+
+    // Value-preserving tamper: stays valid JSON so the hash check (not the
+    // JSON structure check) is what fails.
+    const text = fs.readFileSync(mirrored, 'utf8');
+    fs.writeFileSync(mirrored, text.replace('"version": "1.0"', '"version": "9.9"'));
+    expect(fs.readFileSync(mirrored, 'utf8')).not.toBe(text);
+    const tampered = vba.verifyFile(fileSpec, category);
+    expect(tampered.success).toBe(false);
+    expect(tampered.error).toMatch(/SHA256/i);
+  });
+
+  it('KNOWN_MODEL_HASHES is a subset of the golden manifest with equal hashes', () => {
+    const golden = fs.readFileSync(path.join(REPO_ROOT, 'models', 'MODEL_MANIFEST.md'), 'utf8');
+    const rows = new Map(
+      [...golden.matchAll(/^\| `([^`]+)` \| [^|]+ \| ([0-9a-f]{64}) \|/gm)].map((m) => [m[1], m[2]]),
+    );
+    expect(rows.size).toBeGreaterThanOrEqual(5);
+    for (const [relPath, hash] of Object.entries(vba.KNOWN_MODEL_HASHES)) {
+      const name = path.basename(relPath);
+      expect(rows.get(name), `${name} must have a golden row`).toBeTruthy();
+      expect(rows.get(name)).toBe(hash);
+    }
+  });
+});
+
+describe('DLL gate (F-108)', () => {
+  const manifest = JSON.parse(
+    fs.readFileSync(path.join(APP_DIR, 'scripts', 'dll-manifest.json'), 'utf8'),
+  );
+
+  it('the committed manifest carries real 64-hex entries', () => {
+    const entries = Object.entries(manifest.dlls);
+    expect(entries.length).toBeGreaterThanOrEqual(4);
+    for (const [name, entry] of entries) {
+      expect(entry.hash).toMatch(/^[0-9a-f]{64}$/);
+      expect(name.toLowerCase().endsWith('.dll')).toBe(true);
+    }
+  });
+
+  it('verifyDll rejects placeholder and unknown entries, accepts correct hash', () => {
+    const dir = makeTempDir();
+    const fixture = path.join(dir, 'fixture.dll');
+    fs.writeFileSync(fixture, 'MZ fake dll fixture');
+    const { createHash } = require('node:crypto');
+    const good = createHash('sha256').update('MZ fake dll fixture').digest('hex');
+
+    expect(dllVerify.verifyDll(fixture, 'fixture.dll', { dlls: { 'fixture.dll': { hash: 'PLACEHOLDER_HASH' } } }).length).toBeGreaterThan(0);
+    expect(dllVerify.verifyDll(fixture, 'fixture.dll', { dlls: {} }).length).toBeGreaterThan(0);
+    expect(dllVerify.verifyDll(fixture, 'fixture.dll', { dlls: { 'fixture.dll': { hash: good } } })).toEqual([]);
+  });
+
+  it('verifyAllDlls fails closed on missing listed DLLs and extra unknown DLLs', () => {
+    const dir = makeTempDir();
+    fs.writeFileSync(path.join(dir, 'known.dll'), 'known');
+    const { createHash } = require('node:crypto');
+    const manifestFixture = {
+      dlls: {
+        'known.dll': { hash: createHash('sha256').update('known').digest('hex') },
+        'absent.dll': { hash: 'a'.repeat(64) },
+      },
+    };
+    const errors = dllVerify.verifyAllDlls(dir, manifestFixture);
+    expect(errors.some((e) => e.includes('absent.dll'))).toBe(true);
+    fs.writeFileSync(path.join(dir, 'stranger.dll'), 'unknown');
+    const errors2 = dllVerify.verifyAllDlls(dir, manifestFixture);
+    expect(errors2.some((e) => e.includes('stranger.dll'))).toBe(true);
+  });
+});
+
+describe('runtime verifier honesty (F-109, F-110, F-128)', () => {
+  // Each test drives scripts/verify_runtime.py in-process via an inline python
+  // probe (module import + monkeypatch), mirroring the frozen C7 contract.
+  function runProbe(probeBody) {
+    return spawnSync(PYTHON, ['-c', probeBody], {
+      cwd: REPO_ROOT,
+      encoding: 'utf8',
+      timeout: 60000,
+    });
+  }
+
+  it('test_runtime_import_failure_fails', () => {
+    const probe = `
+import sys
+from pathlib import Path
+sys.path.insert(0, "scripts")
+import verify_runtime as vr
+
+class FakeFailed:
+    returncode = 1
+    stdout = ""
+    stderr = "ModuleNotFoundError: No module named 'sherpa_onnx'"
+
+vr.subprocess.run = lambda *a, **k: FakeFailed()
+vr.get_python_exe = lambda runtime_dir: Path(sys.executable)
+result = vr.verify_imports(Path("."))
+assert result is False, f"verify_imports returned {result!r} under failing imports"
+print("RUNTIME_IMPORT_FAIL_OK")
+`;
+    const r = runProbe(probe);
+    expect(r.stdout).toContain('RUNTIME_IMPORT_FAIL_OK');
+    expect(r.status).toBe(0);
+  });
+
+  it('test_runtime_artifact_reflects_failure', () => {
+    const probe = `
+import sys, tempfile
+from pathlib import Path
+sys.path.insert(0, "scripts")
+import verify_runtime as vr
+
+with tempfile.TemporaryDirectory() as td:
+    tmp = Path(td)
+    (tmp / "placeholder.txt").write_bytes(b"placeholder")
+    failing = {
+        "directory_exists": True, "executable_ok": False, "dlls_ok": False,
+        "site_packages_ok": False, "imports_ok": False, "structure_ok": False,
+        "manifest_path": None,
+    }
+    manifest = vr.generate_manifest(tmp, failing)
+    summary = manifest.get("summary", {})
+    assert not summary.get("required_dlls_found"), "artifact certified DLLs found"
+    assert not summary.get("required_packages_found"), "artifact certified packages found"
+    assert not summary.get("imports_ok"), "artifact certified imports ok"
+print("RUNTIME_ARTIFACT_OK")
+`;
+    const r = runProbe(probe);
+    expect(r.stdout).toContain('RUNTIME_ARTIFACT_OK');
+    expect(r.status).toBe(0);
+  });
+
+  it('verify_runtime.py and verify_models.py self-tests pass', () => {
+    for (const script of ['verify_runtime.py', 'verify_models.py']) {
+      const r = spawnSync(PYTHON, [path.join(REPO_ROOT, 'scripts', script), '--self-test'], {
+        cwd: REPO_ROOT,
+        encoding: 'utf8',
+        timeout: 120000,
+      });
+      expect(r.status, `${script} --self-test failed:\n${r.stdout}\n${r.stderr}`).toBe(0);
+    }
+  });
+
+  it('verify_runtime.py checks sherpa_onnx (the primary backend)', () => {
+    const src = fs.readFileSync(path.join(REPO_ROOT, 'scripts', 'verify_runtime.py'), 'utf8');
+    const occurrences = src.match(/sherpa_onnx/g) || [];
+    expect(occurrences.length).toBeGreaterThanOrEqual(3);
+  });
+});
+
+describe('model verifier compare semantics (F-116)', () => {
+  it('check_against_golden rejects mismatch, missing, and zero-byte files', () => {
+    const probe = `
+import hashlib, sys, tempfile
+from pathlib import Path
+sys.path.insert(0, "scripts")
+import verify_models as vm
+
+with tempfile.TemporaryDirectory() as td:
+    tmp = Path(td)
+    payload = b"model weights fixture"
+    good = tmp / "good.bin"
+    good.write_bytes(payload)
+    good_hash = hashlib.sha256(payload).hexdigest()
+    ok, _ = vm.check_against_golden(good, good_hash)
+    assert ok, "matching hash rejected"
+    bad = tmp / "bad.bin"
+    bad.write_bytes(b"x" + payload[1:])
+    ok, _ = vm.check_against_golden(bad, good_hash)
+    assert not ok, "mismatched hash accepted"
+    ok, _ = vm.check_against_golden(tmp / "absent.bin", good_hash)
+    assert not ok, "missing file accepted"
+    empty = tmp / "empty.bin"
+    empty.write_bytes(b"")
+    ok, _ = vm.check_against_golden(empty, hashlib.sha256(b"").hexdigest())
+    assert not ok, "zero-byte file accepted despite correct hash"
+for model in ("medasr-onnx", "medasr-openvino"):
+    assert model in vm.EXPECTED_MODELS, f"EXPECTED_MODELS missing {model}"
+print("MODELS_CHECK_OK")
+`;
+    const r = spawnSync(PYTHON, ['-c', probe], { cwd: REPO_ROOT, encoding: 'utf8', timeout: 60000 });
+    expect(r.stdout).toContain('MODELS_CHECK_OK');
+    expect(r.status).toBe(0);
+  });
+});
+
+describe('security scripts honesty (F-117)', () => {
+  it('security-test-startup.js has no literal results.push(true) and fresh anchors', () => {
+    const src = fs.readFileSync(path.join(APP_DIR, 'scripts', 'security-test-startup.js'), 'utf8');
+    expect(src).not.toMatch(/results\.push\(true\)/);
+    expect(src).not.toContain('lines 198-207');
+  });
+
+  it('runVerifyScript distinguishes spawn failure from a real failed run', () => {
+    const r = adversarial.runVerifyScript(path.join(os.tmpdir(), 'definitely-missing-dir-1932'));
+    expect(r.spawnFailure).toBe(true);
+    expect(r.exitCode).toBeNull();
+  });
+
+  it('ATTACK 11 sees a diagnostic-carrying failure from the wrong directory', () => {
+    const dir = makeTempDir();
+    const r = adversarial.runVerifyScript(dir);
+    expect(r.spawnFailure).toBe(false);
+    expect(r.exitCode).not.toBe(0);
+    expect(r.output).toContain('VERIFICATION FAILED');
+  });
+
+  it('test-traversal.js exits 0 with real assertions', () => {
+    const r = spawnSync(process.execPath, [path.join(APP_DIR, 'scripts', 'test-traversal.js')], {
+      encoding: 'utf8',
+      timeout: 30000,
+    });
+    expect(r.status).toBe(0);
+  });
+});

@@ -186,7 +186,7 @@ function withErrorBoundary<T>(
 // Hash is computed over LF-normalized content so it is platform-independent
 // (Windows git autocrlf produces CRLF on checkout; we normalize before hashing)
 const _PYTHON_WORKER_HASH = "SHA256_HASH_PLACEHOLDER";
-const EXPECTED_PYTHON_WORKER_HASH = "7342acdedbc37e3c0292a4e73b2095003b12ec2421d8c05dbbf4653915e53e7a";
+const EXPECTED_PYTHON_WORKER_HASH = "eb2c9388f90ced75bd149e43815adf0691ac846ce3fab949b9197379eb8c0f1a";
 
 // Helper function to verify Python worker script integrity
 async function verifyWorkerScriptIntegrity(

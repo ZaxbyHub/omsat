@@ -17,13 +17,21 @@
  *   or via npm: npm run verify-assets
  *
  * Exit codes:
- *   0 - All assets verified successfully
+ *   0 - All critical assets verified successfully (optional-asset failures are
+ *       non-fatal warnings; the build chain continues)
  *   1 - Critical assets missing or invalid (build should fail)
- *   2 - Optional assets missing (warning only)
+ *
+ * Model/vocabulary assets whose SHA-256 is recorded in models/MODEL_MANIFEST.md
+ * are hash-enforced via KNOWN_MODEL_HASHES below: when the file exists, its
+ * content must match the recorded hash (crypto sha256) or the gate fails.
+ * Declared artifacts without a recorded hash (whisper/silero/medasr-onnx
+ * binaries - fetched-at-build, owned by Workstream E-2) keep presence + size
+ * checks only.
  */
 
 const fs = require('fs');
 const path = require('path');
+const { createHash } = require('node:crypto');
 
 // ANSI color codes for terminal output
 const colors = {
@@ -48,6 +56,55 @@ const MIN_FILE_SIZES = {
   requirements: 50             // 50 bytes minimum for requirements.txt
 };
 
+/**
+ * Platform-honest bundled-runtime entry point: bundle-python.js produces
+ * Scripts/python.exe on Windows and bin/python3 on macOS/Linux, so the asset
+ * gate must select the path per platform instead of hardcoding one layout.
+ * Returns forward-slash repo-relative paths (separator-agnostic for checks).
+ */
+function pythonRuntimePath(platform) {
+  return platform === 'win32'
+    ? 'python-runtime/Scripts/python.exe'
+    : 'python-runtime/bin/python3';
+}
+
+/**
+ * Golden SHA-256 records (sourced from models/MODEL_MANIFEST.md rows) for
+ * declared assets that have one. A declared file listed here is hash-enforced:
+ * present-but-tampered content fails the gate. Inventing an entry for a file
+ * with no recorded hash is forbidden - absence of a record keeps the file on
+ * presence/size validation only.
+ */
+const KNOWN_MODEL_HASHES = {
+  'data/models/medasr-openvino/openvino_model.xml':
+    '21099268c5e70e0128fe92346812aebc89bbdb0371bbf952eb43dc25d7961aab',
+  'data/models/medasr-openvino/openvino_model.bin':
+    '86048b272b07a2580b172af2e5c4c47d7a70ebb08f4e98379f5d543c31651e1e',
+  'data/models/medasr-onnx/tokens.txt':
+    'a405ccee5098d89edb040f95ceaf92331b53bf0910e9d2d4dd001affcf0074b9',
+  'data/vocabulary/abbreviations.json':
+    'bc0d81ce55ae5146a41d4649b0ca9c33e173d537720b07925c762c2feff3a52f',
+  'data/vocabulary/radlex-core.json':
+    'efbb33837a8dee99ce5172b3b1388a621ed2ae3b1d186e47f4502a3c16b1053d'
+};
+
+/**
+ * SHA-256 verification against an expected hex digest. Strict boolean:
+ * true only when the file is readable and its sha256 equals expectedHex
+ * (a malformed or non-64-hex expected value is false, never an exception).
+ */
+function verifyFileSha256(filePath, expectedHex) {
+  if (typeof expectedHex !== 'string' || !/^[0-9a-f]{64}$/.test(expectedHex)) {
+    return false;
+  }
+  try {
+    const actual = createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
+    return actual === expectedHex;
+  } catch (err) {
+    return false;
+  }
+}
+
 // Asset categories to verify
 const ASSET_CATEGORIES = {
   python_critical: {
@@ -61,7 +118,7 @@ const ASSET_CATEGORIES = {
   python_runtime: {
     name: 'Bundled Python Runtime',
     files: [
-      { path: 'python-runtime/Scripts/python.exe', type: 'python_exe' }
+      { path: pythonRuntimePath(process.platform), type: 'python_exe' }
     ],
     critical: true
   },
@@ -388,6 +445,18 @@ function verifyFile(fileSpec, category) {
     };
   }
 
+  // Step 4: SHA-256 enforcement for assets with a recorded golden hash
+  const expectedHash = KNOWN_MODEL_HASHES[filePath];
+  if (expectedHash && !verifyFileSha256(filePath, expectedHash)) {
+    return {
+      success: false,
+      path: filePath,
+      category: category.name,
+      critical: category.critical,
+      error: `SHA256 hash mismatch (expected ${expectedHash.substring(0, 16)}...) - content does not match models/MODEL_MANIFEST.md`
+    };
+  }
+
   // All checks passed
   const sizeHuman = size < 1024 ? `${size} B` :
                     size < 1024 * 1024 ? `${(size / 1024).toFixed(2)} KB` :
@@ -500,4 +569,10 @@ if (require.main === module) {
   verifyAssets();
 }
 
-module.exports = { verifyAssets };
+module.exports = {
+  verifyAssets,
+  verifyFile,
+  verifyFileSha256,
+  pythonRuntimePath,
+  KNOWN_MODEL_HASHES
+};

@@ -58,18 +58,36 @@ function runTest(name, testFn) {
   }
 }
 
-// Helper to run verify script and capture output/exit code
-function runVerifyScript(cwd = process.cwd()) {
+// Absolute path to the verifier: a relative command could silently resolve
+// against a different cwd and mask as a security pass (see ATTACK 11).
+const VERIFY_SCRIPT = path.join(__dirname, 'verify-backend-assets.js');
+
+// Helper to run verify script and capture output/exit code.
+// A spawn failure (script missing, node not found) is reported as
+// spawnFailure - it must NEVER be interpretable as a security pass.
+// `options` is forwarded to execSync (tests clear PATH/env to force real
+// ENOENT spawn failures).
+function runVerifyScript(cwd = process.cwd(), options = {}) {
   try {
-    const output = execSync('node scripts/verify-backend-assets.js', {
+    const output = execSync(`node "${VERIFY_SCRIPT}"`, {
       cwd,
       encoding: 'utf8',
       timeout: 30000,
-      stdio: ['pipe', 'pipe', 'pipe']
+      stdio: ['pipe', 'pipe', 'pipe'],
+      ...options
     });
-    return { success: true, output, exitCode: 0 };
+    return { success: true, output, exitCode: 0, spawnFailure: false };
   } catch (err) {
-    return { success: false, output: err.stdout || err.message, exitCode: err.status || 1 };
+    if (err.code === 'ENOENT' || err.code === 'EACCES') {
+      return {
+        success: false,
+        output: err.message,
+        exitCode: null,
+        spawnFailure: true,
+        spawnError: err.code
+      };
+    }
+    return { success: false, output: err.stdout || err.message, exitCode: err.status || 1, spawnFailure: false };
   }
 }
 
@@ -96,6 +114,8 @@ function cleanupBackup() {
 }
 
 // ============ ATTACK VECTOR TESTS ============
+
+function runAllAttacks() {
 
 // Test 1: Empty file attack - checks output for "(0 B)"
 runTest('ATTACK 1: Empty file passes verification', () => {
@@ -379,17 +399,31 @@ runTest('ATTACK 10: Corrupted XML in model file', () => {
 // Test 11: Run from wrong directory
 runTest('ATTACK 11: Run from parent directory', () => {
   const parentDir = path.join(process.cwd(), '..');
-  
+
   const result = runVerifyScript(parentDir);
-  
+
+  // A spawn failure (verifier missing, node missing) is a TEST ERROR, not a
+  // security pass - the old exit-code-only check counted ENOENT as "secure".
+  if (result.spawnFailure) {
+    return {
+      passed: false,
+      message: `Verifier could not be spawned (${result.spawnError}) - inconclusive, treated as failure`,
+      vulnerability: 'Verifier unavailable - test cannot certify anything'
+    };
+  }
+
+  // Must fail AND emit its diagnostic, proving the run actually happened.
   const failed = result.exitCode !== 0;
-  
+  const diagnosed = result.output.includes('VERIFICATION FAILED');
+
   return {
-    passed: failed,
-    message: failed
-      ? 'Script fails from wrong directory'
-      : 'Script accepts wrong directory',
-    vulnerability: !failed ? 'No path validation' : null
+    passed: failed && diagnosed,
+    message: failed && diagnosed
+      ? 'Script fails from wrong directory with a diagnostic'
+      : !failed
+        ? 'Script accepts wrong directory'
+        : 'Script failed without its diagnostic output (untrustworthy signal)',
+    vulnerability: !failed ? 'No path validation' : !diagnosed ? 'Failure without diagnostic output' : null
   };
 });
 
@@ -448,25 +482,33 @@ runTest('ATTACK 13: File with only whitespace passes', () => {
 });
 
 // ============ SUMMARY ============
-
-log('\n' + '='.repeat(60));
-log('ADVERSARIAL TEST SUMMARY', colors.bold + colors.blue);
-log('='.repeat(60));
-log(`Total tests run: ${testsRun}`);
-log(`Tests passed (attack blocked): ${testsPassed}`, colors.green);
-log(`Tests failed (vulnerability found): ${testsFailed}`, colors.red);
-
-if (testsFailed > 0) {
-  log('\n⚠️  VULNERABILITIES DETECTED:', colors.red + colors.bold);
-  log('  The following attack vectors SUCCEEDED:', colors.yellow);
-  vulnerabilitiesFound.forEach((v, i) => {
-    log(`  ${i + 1}. ${v.test}`, colors.red);
-    log(`     Issue: ${v.issue}`, colors.yellow);
-  });
-} else {
-  log('\n✓ No vulnerabilities found - verification appears robust', colors.green);
 }
 
-log('\n' + '='.repeat(60));
+// Require-safety: attacks execute only when run directly, never on require.
+if (require.main === module) {
+  runAllAttacks();
 
-process.exit(testsFailed > 0 ? 1 : 0);
+  log('\n' + '='.repeat(60));
+  log('ADVERSARIAL TEST SUMMARY', colors.bold + colors.blue);
+  log('='.repeat(60));
+  log(`Total tests run: ${testsRun}`);
+  log(`Tests passed (attack blocked): ${testsPassed}`, colors.green);
+  log(`Tests failed (vulnerability found): ${testsFailed}`, colors.red);
+
+  if (testsFailed > 0) {
+    log('\n⚠️  VULNERABILITIES DETECTED:', colors.red + colors.bold);
+    log('  The following attack vectors SUCCEEDED:', colors.yellow);
+    vulnerabilitiesFound.forEach((v, i) => {
+      log(`  ${i + 1}. ${v.test}`, colors.red);
+      log(`     Issue: ${v.issue}`, colors.yellow);
+    });
+  } else {
+    log('\n✓ No vulnerabilities found - verification appears robust', colors.green);
+  }
+
+  log('\n' + '='.repeat(60));
+
+  process.exit(testsFailed > 0 ? 1 : 0);
+}
+
+module.exports = { runVerifyScript, runAllAttacks, VERIFY_SCRIPT };

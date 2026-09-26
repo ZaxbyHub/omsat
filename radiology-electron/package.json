@@ -12,11 +12,13 @@
     "verify-assets": "node scripts/verify-backend-assets.js",
     "inject-worker-hash": "node scripts/inject-worker-hash.js",
     "prebuild": "npm run inject-worker-hash && npm run verify-assets",
-    "build:win": "npm run inject-worker-hash && npm run verify-assets && npm run build && electron-builder --win",
-    "build:installer": "npm run inject-worker-hash && npm run verify-assets && npm run build && electron-builder --win",
+    "build:win": "npm run inject-worker-hash && npm run bundle-python && npm run verify-assets && npm run build && electron-builder --win",
+    "build:installer": "npm run inject-worker-hash && npm run bundle-python && npm run verify-assets && npm run build && electron-builder --win",
     "build:mac": "npm run verify-assets && npm run build && electron-builder --mac",
     "build:linux": "npm run inject-worker-hash && npm run verify-assets && npm run build && electron-builder --linux",
-    "bundle-python": "node scripts/bundle-python.js"
+    "bundle-python": "node scripts/bundle-python.js",
+    "generate-hotwords": "node scripts/generate-hotwords.js",
+    "generate-dll-manifest": "node scripts/generate-dll-manifest.js"
   },
   "dependencies": {
     "@electron-toolkit/preload": "^3.0.1",
