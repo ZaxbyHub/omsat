@@ -20,6 +20,7 @@ import json
 import hashlib
 import platform
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Dict, List, Tuple, Optional
 
@@ -204,7 +205,14 @@ def verify_site_packages(runtime_dir: Path) -> bool:
     """Verify key packages are installed in site-packages."""
     print(f"\n{COLORS['BOLD']}Checking Python packages...{COLORS['RESET']}")
 
-    required_packages = ["openvino", "numpy", "scipy", "soundfile", "transformers"]
+    required_packages = [
+        "openvino",
+        "numpy",
+        "scipy",
+        "soundfile",
+        "transformers",
+        "sherpa_onnx",
+    ]
 
     lib_dir = runtime_dir / "Lib" / "site-packages"
     if not lib_dir.exists():
@@ -268,6 +276,7 @@ def verify_imports(runtime_dir: Path, verbose: bool = False) -> bool:
         ("scipy", "SciPy"),
         ("soundfile", "SoundFile"),
         ("transformers", "Transformers"),
+        ("sherpa_onnx", "sherpa-onnx (primary backend)"),
     ]
 
     all_success = True
@@ -289,7 +298,16 @@ def verify_imports(runtime_dir: Path, verbose: bool = False) -> bool:
                 text=True,
                 check=False,
             )
-            print_color("OK", "GREEN")
+            # The subprocess result MUST be read: a non-zero return code means
+            # the import failed even though the process ran (the original bug
+            # printed an unconditional green OK and never inspected result).
+            if result.returncode != 0:
+                error_tail = (result.stderr or result.stdout or "").strip().splitlines()
+                detail = error_tail[-1] if error_tail else f"exit code {result.returncode}"
+                print_color(f"FAILED ({detail})", "RED")
+                all_success = False
+            else:
+                print_color("OK", "GREEN")
         except Exception as e:
             print_color(f"FAILED ({e})", "RED")
             all_success = False
@@ -310,6 +328,7 @@ def check_directory_structure(runtime_dir: Path) -> bool:
         "Lib/site-packages/scipy",
         "Lib/site-packages/soundfile",
         "Lib/site-packages/transformers",
+        "Lib/site-packages/sherpa_onnx",
         "Lib/_pydecimal.py",  # Python stdlib file
         "Lib/__init__.py",
     ]
@@ -335,8 +354,13 @@ def check_directory_structure(runtime_dir: Path) -> bool:
     return all_ok
 
 
-def generate_manifest(runtime_dir: Path) -> Dict:
-    """Generate runtime manifest with file list and information."""
+def generate_manifest(runtime_dir: Path, results: Dict = None) -> Dict:
+    """Generate runtime manifest with file list and information.
+
+    When `results` (the dict main() collects from the verification checks) is
+    provided, the summary reflects the REAL outcomes - including failures -
+    instead of hardcoded success fields, and `packages` is populated from the
+    per-check results."""
     manifest = {
         "runtime_path": str(runtime_dir),
         "os": platform.system(),
@@ -349,10 +373,22 @@ def generate_manifest(runtime_dir: Path) -> Dict:
         "summary": {
             "total_files": 0,
             "total_size": 0,
-            "required_dlls_found": True,
-            "required_packages_found": True,
+            "required_dlls_found": False,
+            "required_packages_found": False,
+            "imports_ok": False,
+            "executable_ok": False,
+            "structure_ok": False,
         },
     }
+
+    if results:
+        manifest["summary"]["required_dlls_found"] = bool(results.get("dlls_ok", False))
+        manifest["summary"]["required_packages_found"] = bool(
+            results.get("site_packages_ok", False)
+        )
+        manifest["summary"]["imports_ok"] = bool(results.get("imports_ok", False))
+        manifest["summary"]["executable_ok"] = bool(results.get("executable_ok", False))
+        manifest["summary"]["structure_ok"] = bool(results.get("structure_ok", False))
 
     if not runtime_dir.exists():
         return manifest
@@ -410,14 +446,72 @@ def save_manifest(manifest: Dict, output_dir: Path) -> Path:
     return output_path
 
 
+def run_self_test() -> bool:
+    """Internal probes used by the vitest gate: the import check must fail when
+    the subprocess result fails, and the manifest builder must reflect a
+    failing results dict. Non-mutating; fixtures in a native temp dir."""
+    failures = []
+
+    original_run = subprocess.run
+    original_get_python_exe = get_python_exe
+
+    class FakeFailed:
+        returncode = 1
+        stdout = ""
+        stderr = "ModuleNotFoundError: No module named 'sherpa_onnx'"
+
+    try:
+        subprocess.run = lambda *a, **k: FakeFailed()
+        globals()["get_python_exe"] = lambda runtime_dir: Path(sys.executable)
+        if verify_imports(Path(".")) is not False:
+            failures.append("verify_imports returned True under failing imports")
+    finally:
+        subprocess.run = original_run
+        globals()["get_python_exe"] = original_get_python_exe
+
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        (tmp / "placeholder-runtime-file.txt").write_bytes(b"placeholder")
+        failing_results = {
+            "directory_exists": True,
+            "executable_ok": False,
+            "dlls_ok": False,
+            "site_packages_ok": False,
+            "imports_ok": False,
+            "structure_ok": False,
+            "manifest_path": None,
+        }
+        manifest = generate_manifest(tmp, failing_results)
+        summary = manifest.get("summary", {})
+        if summary.get("required_dlls_found") or summary.get("required_packages_found"):
+            failures.append("manifest summary certifies success for failing results")
+
+    if failures:
+        print(f"[X] verify_runtime self-test FAILED: {'; '.join(failures)}")
+        return False
+    print("[OK] verify_runtime self-test passed (import failure is fatal; artifact reflects failure)")
+    return True
+
+
 def main():
     # Parse arguments
     verbose = "--verbose" in sys.argv or "-v" in sys.argv
 
-    # Get runtime directory (parent of parent for relative path)
+    if "--self-test" in sys.argv:
+        sys.exit(0 if run_self_test() else 1)
+
+    # Runtime directory: --runtime-dir <path> overrides the default, which is
+    # the directory bundle-python.js actually produces
+    # (radiology-electron/python-runtime).
     script_dir = Path(__file__).parent
     project_root = script_dir.parent
-    runtime_dir = project_root / "python-runtime"
+    runtime_dir = project_root / "radiology-electron" / "python-runtime"
+    if "--runtime-dir" in sys.argv:
+        idx = sys.argv.index("--runtime-dir")
+        if idx + 1 >= len(sys.argv) or sys.argv[idx + 1].startswith("-"):
+            print_color("--runtime-dir requires a path argument", "RED", bold=True)
+            sys.exit(2)
+        runtime_dir = Path(sys.argv[idx + 1])
 
     print(f"{COLORS['BOLD']}Portable Python Runtime Verification{COLORS['RESET']}")
     print(f"Runtime directory: {runtime_dir}")
@@ -474,8 +568,10 @@ def main():
     else:
         results["imports_ok"] = False
 
-    # Generate and save manifest
-    manifest = generate_manifest(runtime_dir)
+    # Generate and save the manifest from the REAL verification results
+    # (including failures) - the artifact must never certify success it did
+    # not observe.
+    manifest = generate_manifest(runtime_dir, results)
     manifest_path = save_manifest(manifest, project_root / "dist")
     results["manifest_path"] = str(manifest_path)
 
@@ -496,8 +592,10 @@ def main():
         f"{COLORS['BOLD']}Total size:{COLORS['RESET']} {manifest['summary']['total_size']:,} bytes"
     )
 
-    # Exit with error code if any check failed
-    if not all(results.values()):
+    # Exit with error code if any check failed (manifest_path is a location,
+    # not a check, and is excluded from the pass computation)
+    check_results = [v for k, v in results.items() if k != "manifest_path"]
+    if not all(check_results):
         print_color("\n[X] VERIFICATION FAILED", "RED", bold=True)
         sys.exit(1)
     else:

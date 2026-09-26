@@ -13,6 +13,14 @@ This document describes the model files included in RadiologyApp and provides ve
 - `openvino_model.bin` - OpenVINO binary model weights
 - `tokenizer.json` - Vocabulary tokenizer configuration
 
+### MedASR-CTC Model (medasr-onnx, sherpa-onnx primary backend)
+
+**Purpose**: INT8 ONNX CTC model for the sherpa-onnx runtime (default backend)
+
+**Files Required**:
+- `model.int8.onnx` - INT8 quantized CTC model
+- `tokens.txt` - sherpa-onnx token table
+
 ## Vocabulary Files
 
 **Purpose**: Medical terminology normalization
@@ -20,6 +28,8 @@ This document describes the model files included in RadiologyApp and provides ve
 **Files Required**:
 - `abbreviations.json` - Medical abbreviation mapping
 - `radlex-core.json` - RADLEX medical terminology database
+- `hotwords.txt` - Generated single-word hotword list (SymSpell biasing;
+  regenerate with `node scripts/generate-hotwords.js`, do not hand-edit)
 
 ## File Verification
 
@@ -28,10 +38,12 @@ This document describes the model files included in RadiologyApp and provides ve
 | File | Size | SHA256 Hash |
 |------|------|-------------|
 | `openvino_model.xml` | 1.69 MB | 21099268c5e70e0128fe92346812aebc89bbdb0371bbf952eb43dc25d7961aab |
-| `openvino_model.bin` | 100.99 MB | 86048b272b07a2580b172af2e5c4c47d7a70ebb08f4e98379f5d543c31651e1e |
-| `tokenizer.json` | 0.05 MB | 5ef9a7c9e005e94d1178d81e3b1d5e6e15bcaa7c59a8007e34944fde9422b697 |
-| `abbreviations.json` | 0.94 KB | 0edb22abeea1f254a34802e3da0ed98215db7e9a7a5e870cf868a3a2f91817da |
-| `radlex-core.json` | 1.13 KB | abcc105c0e7995b9e4ba792488b0895198fb9e54faa05e2c787490633a7c9825 |
+| `openvino_model.bin` | fetched at build | 86048b272b07a2580b172af2e5c4c47d7a70ebb08f4e98379f5d543c31651e1e |
+| `tokenizer.json` | 0.05 MB | 926d28df21a2bca10cd90d33f7a74c091be9cb23c0d9586dad744001e43cbe16 |
+| `tokens.txt` | 0.00 MB | a405ccee5098d89edb040f95ceaf92331b53bf0910e9d2d4dd001affcf0074b9 |
+| `abbreviations.json` | 0.01 MB | bc0d81ce55ae5146a41d4649b0ca9c33e173d537720b07925c762c2feff3a52f |
+| `radlex-core.json` | 0.00 MB | efbb33837a8dee99ce5172b3b1388a621ed2ae3b1d186e47f4502a3c16b1053d |
+| `hotwords.txt` | 0.81 KB | 23828792ae791b5e98efb793ba560ffc44bc411eb1cfebebc9af0329fc61dae8 |
 
 ## Installation/Verification Procedure
 
@@ -42,10 +54,13 @@ This document describes the model files included in RadiologyApp and provides ve
    radiology-electron/
    ├── data/
    │   ├── models/
-   │   │   └── medasr-openvino/
-   │   │       ├── openvino_model.xml
-   │   │       ├── openvino_model.bin
-   │   │       └── tokenizer.json
+   │   │   ├── medasr-openvino/
+   │   │   │   ├── openvino_model.xml
+   │   │   │   ├── openvino_model.bin
+   │   │   │   └── tokenizer.json
+   │   │   └── medasr-onnx/
+   │   │       ├── model.int8.onnx
+   │   │       └── tokens.txt
    │   └── vocabulary/
    │       ├── abbreviations.json
    │       └── radlex-core.json
@@ -55,17 +70,26 @@ This document describes the model files included in RadiologyApp and provides ve
 
 ### Verification Steps
 
-1. **Run Verification Script**:
+1. **Run Verification Script** (check mode - the default):
    ```bash
    python scripts/verify_models.py
    ```
 
 2. **Expected Output**:
-   - Exit code 0 if all files are valid
-   - Exit code 1 if any files are missing or corrupted
-   - Verification report saved to `dist/models_manifest.json`
+   - Exit code 0 if every expected file matches its golden hash
+   - Exit code 1 if any file is missing, tampered, or has no golden row
+   - On a clean checkout the fetched-at-build binaries (openvino_model.bin,
+     model.int8.onnx) are absent and check mode exits 1 listing them; that red
+     is the fail-closed contract, not a script fault.
 
-3. **Manual Verification**:
+3. **Regenerating the golden manifest** (explicit, maintainers only):
+   ```bash
+   python scripts/verify_models.py --write-golden
+   ```
+   Rows for absent files that already have a recorded hash are preserved;
+   absent files with no prior row get no row (never fabricate a hash).
+
+4. **Manual Verification**:
    - Check file sizes match expected values
    - Verify SHA256 checksums match documented values
    - Ensure JSON files are parseable (`python -m json.tool <file>`)

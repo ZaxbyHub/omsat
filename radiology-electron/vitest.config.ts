@@ -3,7 +3,7 @@ import { defineConfig } from 'vitest/config'
 export default defineConfig({
   test: {
     include: [
-      'src/main/__tests__/**/*.test.ts',
+      'src/main/__tests__/**/*.test.{ts,js}',
       'src/renderer/__tests__/**/*.test.{ts,tsx}',
     ],
     // Per-glob projects so the renderer tests run under jsdom and the
@@ -12,7 +12,7 @@ export default defineConfig({
       {
         test: {
           name: 'main',
-          include: ['src/main/__tests__/**/*.test.ts'],
+          include: ['src/main/__tests__/**/*.test.{ts,js}'],
           environment: 'node',
           globals: false,
         },

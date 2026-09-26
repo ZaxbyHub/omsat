@@ -3,7 +3,6 @@
 // Node.js script to create a self-contained Python virtual environment with all ML dependencies
 // This script is run before electron-builder to bundle a Python venv with the app
 
-const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { execSync } = require('child_process');
@@ -37,72 +36,10 @@ function logError(message) {
   console.log(`${colors.red}[ERROR] ${message}${colors.reset}`);
 }
 
-// Compute SHA256 hash of a file
-function computeFileHash(filePath) {
-  const fileBuffer = fs.readFileSync(filePath);
-  const hashSum = crypto.createHash('sha256');
-  hashSum.update(fileBuffer);
-  return hashSum.digest('hex');
-}
-
-// Load the DLL manifest JSON
-function loadDllManifest() {
-  const manifestPath = path.join(__dirname, 'dll-manifest.json');
-  if (!fs.existsSync(manifestPath)) {
-    throw new Error(`DLL manifest not found at: ${manifestPath}`);
-  }
-  const manifestContent = fs.readFileSync(manifestPath, 'utf8');
-  return JSON.parse(manifestContent);
-}
-
-// Verify a single DLL against manifest
-function verifyDll(dllPath, dllName, manifest) {
-  const errors = [];
-  
-  // Check if DLL is in manifest
-  if (!manifest.dlls || !manifest.dlls[dllName]) {
-    logWarning(`DLL not in manifest (allowing): ${dllName}`);
-    return errors;
-  }
-  
-  const expectedHash = manifest.dlls[dllName].hash;
-  
-  // Skip placeholder hashes
-  if (expectedHash === 'PLACEHOLDER_HASH') {
-    logWarning(`Placeholder hash for ${dllName} - skipping verification`);
-    return errors;
-  }
-  
-  const actualHash = computeFileHash(dllPath);
-  
-  if (actualHash !== expectedHash) {
-    errors.push(`${dllName}: hash mismatch (expected ${expectedHash.substring(0, 16)}..., got ${actualHash.substring(0, 16)}...)`);
-  }
-  
-  return errors;
-}
-
-// Verify all DLLs in the Scripts directory
-function verifyAllDlls(scriptsDir, manifest) {
-  const allErrors = [];
-  
-  if (!fs.existsSync(scriptsDir)) {
-    allErrors.push(`Scripts directory not found: ${scriptsDir}`);
-    return allErrors;
-  }
-  
-  // Get all DLL files in Scripts directory
-  const files = fs.readdirSync(scriptsDir);
-  const dllFiles = files.filter(file => file.toLowerCase().endsWith('.dll'));
-  
-  for (const dllName of dllFiles) {
-    const dllPath = path.join(scriptsDir, dllName);
-    const dllErrors = verifyDll(dllPath, dllName, manifest);
-    allErrors.push(...dllErrors);
-  }
-  
-  return allErrors;
-}
+// DLL integrity verification lives in the shared, require-safe module so the
+// gate semantics (fail closed on unknown/placeholder/missing entries) are
+// testable without executing this destructive build script.
+const dllVerify = require('./dll-manifest-verify');
 
 function getDirectorySize(dir) {
   let size = 0;
@@ -181,11 +118,18 @@ function getPythonExecutable() {
 // Main script execution
 try {
   logHeader('Starting Python Virtual Environment Bundle Creation');
-  
+
   const projectRoot = path.resolve(__dirname, '..');
   const venvDir = path.join(projectRoot, 'python-runtime');
   const pythonExecutable = getPythonExecutable();
-  
+
+  // Pre-flight: load and validate the DLL manifest BEFORE destroying anything.
+  // The old order destroyed the prior venv first and threw on the manifest
+  // afterwards (deterministic fail-after-destruction). A bad/missing manifest
+  // must abort before rmSync touches the existing runtime.
+  const dllManifest = dllVerify.loadDllManifest(__dirname);
+  logSuccess(`DLL manifest loaded (${Object.keys(dllManifest.dlls).length} entries)`);
+
   // Clean up existing venv if present
   if (fs.existsSync(venvDir)) {
     logWarning(`Removing existing Python venv at ${venvDir}`);
@@ -232,8 +176,7 @@ try {
 
   // Verify all copied DLLs against manifest
   logHeader('Verifying DLL integrity');
-  const manifest = loadDllManifest();
-  const verificationErrors = verifyAllDlls(scriptsDir, manifest);
+  const verificationErrors = dllVerify.verifyAllDlls(scriptsDir, dllManifest);
   if (verificationErrors.length > 0) {
     logError('DLL verification failed:');
     for (const error of verificationErrors) {
