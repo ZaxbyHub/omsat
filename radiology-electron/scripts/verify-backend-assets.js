@@ -25,8 +25,9 @@
  * are hash-enforced via KNOWN_MODEL_HASHES below: when the file exists, its
  * content must match the recorded hash (crypto sha256) or the gate fails.
  * Declared artifacts without a recorded hash (silero VAD, medasr-onnx
- * model.int8.onnx - fetched-at-build, owned by Workstream E-2) keep presence
- * + size checks only; they must be provisioned manually until recorded.
+ * model.int8.onnx, medical_dictionary.txt) keep presence + size checks
+ * only; they are provisioned manually until their hashes are recorded in
+ * the golden manifest (fetch-assets refuses unrecorded assets).
  */
 
 const fs = require('fs');
