@@ -8,14 +8,35 @@ const path = require('path');
 const { execSync } = require('child_process');
 const os = require('os');
 
-// Color constants for console output
-const colors = {
+// ANSI escape table. Raw escapes print as garbage on Windows consoles
+// without VT processing, so colors go through resolveColors(): NO_COLOR
+// wins over FORCE_COLOR, and Windows stays colorless unless FORCE_COLOR is
+// explicitly set (the conservative stance, matching verify_runtime.py's
+// color-off fallback while honoring an explicit opt-in).
+const ANSI_COLORS = {
   reset: '\x1b[0m',
   red: '\x1b[31m',
   green: '\x1b[32m',
   yellow: '\x1b[33m',
   blue: '\x1b[34m'
 };
+
+const NO_COLORS = {
+  reset: '',
+  red: '',
+  green: '',
+  yellow: '',
+  blue: ''
+};
+
+function resolveColors(env = process.env, platform = process.platform) {
+  if (env.NO_COLOR) return NO_COLORS;
+  if (env.FORCE_COLOR) return ANSI_COLORS;
+  if (platform === 'win32') return NO_COLORS;
+  return ANSI_COLORS;
+}
+
+const colors = resolveColors();
 
 // Module-level platform detection
 const isWindows = os.platform() === 'win32';
@@ -94,7 +115,7 @@ function getPythonExecutable() {
   const pythonCommand = isWindows ? 'python' : 'python3';
   
   try {
-    const versionOutput = execSync(`${pythonCommand} --version`, { encoding: 'utf8' });
+    const versionOutput = execSync(`${pythonCommand} --version`, { encoding: 'utf8', windowsHide: true });
     const versionMatch = versionOutput.match(/Python (\d+)\.(\d+)\.(\d+)/);
     
     if (!versionMatch) {
@@ -115,7 +136,10 @@ function getPythonExecutable() {
   }
 }
 
-// Main script execution
+// Main script execution. Wrapped in main() behind a require.main guard so
+// require()-ing this module (tests, tooling) never starts the destructive
+// build; the pipeline runs only on direct invocation.
+function main() {
 try {
   logHeader('Starting Python Virtual Environment Bundle Creation');
 
@@ -138,7 +162,7 @@ try {
   
   // Create new virtual environment
   logHeader('Creating Python virtual environment');
-  execSync(`${pythonExecutable} -m venv "${venvDir}"`, { stdio: 'inherit' });
+  execSync(`${pythonExecutable} -m venv "${venvDir}"`, { stdio: 'inherit', windowsHide: true });
   
   // Determine venv Python path
   const venvPython = isWindows
@@ -154,11 +178,11 @@ try {
 
   // Make venv portable: copy Python runtime files from system Python
   logHeader('Making venv portable (copying Python runtime)');
-  const systemPythonHome = execSync(`${pythonExecutable} -c "import sys; import os; print(os.path.dirname(sys.executable))"`, { encoding: 'utf8' }).trim();
+  const systemPythonHome = execSync(`${pythonExecutable} -c "import sys; import os; print(os.path.dirname(sys.executable))"`, { encoding: 'utf8', windowsHide: true }).trim();
   logSuccess(`System Python home: ${systemPythonHome}`);
 
   // Detect Python version for DLL name
-  const pythonVersion = execSync(`${pythonExecutable} -c "import sys; print(f'{sys.version_info.major}{sys.version_info.minor}')"`, { encoding: 'utf8' }).trim();
+  const pythonVersion = execSync(`${pythonExecutable} -c "import sys; print(f'{sys.version_info.major}{sys.version_info.minor}')"`, { encoding: 'utf8', windowsHide: true }).trim();
   const coreDlls = [`python${pythonVersion}.dll`, 'python3.dll', 'vcruntime140.dll', 'vcruntime140_1.dll'];
   const scriptsDir = isWindows ? path.join(venvDir, 'Scripts') : path.join(venvDir, 'bin');
 
@@ -250,8 +274,9 @@ try {
   const installCommand = `"${venvPython}" -m pip install -r "${requirementsPath}" --no-cache-dir --no-warn-script-location --extra-index-url https://download.pytorch.org/whl/cpu`;
   
   try {
-    execSync(installCommand, { 
-      stdio: 'inherit', 
+    execSync(installCommand, {
+      stdio: 'inherit',
+      windowsHide: true,
       timeout: 600000 // 10 minutes timeout for pip install
     });
   } catch (err) {
@@ -350,6 +375,7 @@ try {
   try {
     const validationOutput = execSync(validationCommand, {
       encoding: 'utf8',
+      windowsHide: true,
       timeout: 30000 // 30 second timeout for validation
     });
 
@@ -375,3 +401,10 @@ try {
   logError(`Build script failed: ${error.message}`);
   process.exit(1);
 }
+}
+
+if (require.main === module) {
+  main();
+}
+
+module.exports = { resolveColors };

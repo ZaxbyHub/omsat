@@ -13,15 +13,17 @@ Usage:
 
 Exit codes:
     0: Build and verification successful
-    1: Build failed or installer not found
-    2: Verification failed
+    1: Build failed
+    2: Installer not found, verification failed, or manifest save failed
 """
 
 import os
 import sys
 import json
 import hashlib
+import shutil
 import subprocess
+import argparse
 from pathlib import Path
 from datetime import datetime
 
@@ -30,11 +32,23 @@ from datetime import datetime
 PROJECT_ROOT = Path(__file__).parent.parent
 ELECTRON_DIR = PROJECT_ROOT / "radiology-electron"
 
-# Read version from package.json
-package_json_path = ELECTRON_DIR / "package.json"
-with open(package_json_path, "r") as f:
-    package_data = json.load(f)
-VERSION = package_data["version"]
+
+def read_version() -> str:
+    """Read the app version from package.json, failing explicitly."""
+    package_json_path = ELECTRON_DIR / "package.json"
+    try:
+        with open(package_json_path, "r") as f:
+            package_data = json.load(f)
+        return package_data["version"]
+    except (OSError, json.JSONDecodeError, KeyError) as e:
+        print(
+            f"ERROR: cannot determine version from {package_json_path}: {e!r}",
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
+
+
+VERSION = read_version()
 
 INSTALLER_DIR = ELECTRON_DIR / "release" / VERSION
 INSTALLER_NAME = f"OMSAT-C-{VERSION}-setup.exe"
@@ -42,13 +56,29 @@ OUTPUT_MANIFEST = PROJECT_ROOT / "INSTALLER_MANIFEST.md"
 OUTPUT_JSON = PROJECT_ROOT / "dist" / "installer_manifest.json"
 
 
+def resolve_npm() -> str:
+    """Resolve the npm launcher to an executable path.
+
+    On Windows, CreateProcess (subprocess without a shell) cannot run the
+    bare ``npm`` token because npm is a ``.cmd`` shim; ``shutil.which``
+    resolves the shim's full path so the spawn works on every platform.
+    """
+    return shutil.which("npm") or shutil.which("npm.cmd") or "npm.cmd"
+
+
 def run_command(cmd: list, cwd: Path = None) -> tuple:
     """Run a shell command and return (success, stdout, stderr)."""
+    if cmd and Path(cmd[0]).name in ("npm", "npm.cmd"):
+        cmd = [resolve_npm()] + list(cmd[1:])
     print(f"Running: {' '.join(cmd)}")
     if cwd is None:
         cwd = PROJECT_ROOT
 
-    result = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+    try:
+        result = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+    except OSError as e:
+        print(f"ERROR: failed to launch {cmd[0]}: {e!r}", file=sys.stderr)
+        return False, "", repr(e)
 
     if result.returncode != 0:
         print(
@@ -236,6 +266,16 @@ def save_manifests(
 
 def main() -> int:
     """Main build and verify routine."""
+    parser = argparse.ArgumentParser(
+        prog="build_and_verify_installer",
+        description=(
+            "Build the OMSAT-C NSIS installer (npm run build:installer), verify "
+            "the artifact, and write INSTALLER_MANIFEST.md plus "
+            "dist/installer_manifest.json."
+        ),
+    )
+    parser.parse_args()
+
     print("OMSAT-C Build and Verify Installer")
     print("Phase 6.4: Installer Integrity Verification")
     print()

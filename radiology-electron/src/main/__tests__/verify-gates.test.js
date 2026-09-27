@@ -381,3 +381,36 @@ describe('security scripts honesty (F-117)', () => {
     expect(r.status).toBe(0);
   });
 });
+
+describe('reproducible offline build gates (issue #20)', () => {
+  // test_empty_hash_rejected: an empty or truncated worker-hash pin is
+  // corrupt state - the gate must reject it and never treat it as a silent
+  // restamp trigger.
+  it('test_empty_hash_rejected', () => {
+    const inject = require(path.join(APP_DIR, 'scripts', 'inject-worker-hash.js'));
+    expect(inject.validateCapturedPin('')).toBe(false);
+    expect(inject.validateCapturedPin('abc123')).toBe(false);
+    expect(inject.validateCapturedPin('A'.repeat(64))).toBe(false);
+    expect(inject.validateCapturedPin('a'.repeat(64))).toBe(true);
+    expect(inject.PIN_PATTERN.test('const EXPECTED_PYTHON_WORKER_HASH = "";')).toBe(false);
+    expect(inject.PIN_PATTERN.test(`const EXPECTED_PYTHON_WORKER_HASH = "${'a'.repeat(64)}";`)).toBe(true);
+  });
+
+  // test_requirements_txt_survives_adversarial_run: ATTACK 5 is the deletion
+  // vector against a tracked file - after the full suite, the file must
+  // exist with its original content and the scoped tree must be clean.
+  it('test_requirements_txt_survives_adversarial_run', { timeout: 300_000 }, () => {
+    const target = path.join(APP_DIR, 'python', 'requirements.txt');
+    const before = fs.readFileSync(target);
+    try {
+      adversarial.runAllAttacks();
+      expect(fs.existsSync(target)).toBe(true);
+      expect(fs.readFileSync(target)).toEqual(before);
+      const status = spawnSync('git', ['status', '--porcelain', '--', '.'], { cwd: APP_DIR, encoding: 'utf8' });
+      expect(status.stdout.trim()).toBe('');
+    } finally {
+      // Hard safety net: never leave the tracked file deleted on failure.
+      if (!fs.existsSync(target)) fs.writeFileSync(target, before);
+    }
+  });
+});

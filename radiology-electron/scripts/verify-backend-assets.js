@@ -143,11 +143,7 @@ const ASSET_CATEGORIES = {
     name: 'OpenVINO Model Artifacts (fallback backend)',
     patterns: [
       { path: 'data/models/medasr-openvino/openvino_model.bin', type: 'model_bin' },
-      { path: 'data/models/medasr-openvino/openvino_model.xml', type: 'model_xml' },
-      { path: 'data/models/whisper-small-medical3-ov/openvino_decoder_model.bin', type: 'model_bin' },
-      { path: 'data/models/whisper-small-medical3-ov/openvino_decoder_model.xml', type: 'model_xml' },
-      { path: 'data/models/whisper-small-medical3-ov/openvino_encoder_model.bin', type: 'model_bin' },
-      { path: 'data/models/whisper-small-medical3-ov/openvino_encoder_model.xml', type: 'model_xml' }
+      { path: 'data/models/medasr-openvino/openvino_model.xml', type: 'model_xml' }
     ],
     critical: true
   },

@@ -1,7 +1,8 @@
 # Dependencies
 node_modules/
 radiology-electron/node_modules/
-package-lock.json
+# package-lock.json is TRACKED (npm ci reproducibility, issue #20);
+# other package managers' lockfiles stay ignored - this repo uses npm.
 yarn.lock
 pnpm-lock.yaml
 

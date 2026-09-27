@@ -1,4 +1,7 @@
 {
+  "engines": {
+    "node": ">=20"
+  },
   "devDependencies": {
     "@tauri-apps/cli": "^2.9.6",
     "vitest": "^4.0.18"

@@ -15,10 +15,6 @@ The verification system ensures that all critical backend assets required for th
 ### OpenVINO Model Artifacts
 - `data/models/medasr-openvino/openvino_model.bin` - MedASR model weights (100.99 MB)
 - `data/models/medasr-openvino/openvino_model.xml` - MedASR model structure (1.69 MB)
-- `data/models/whisper-small-medical3-ov/openvino_decoder_model.bin` - Whisper decoder (585.86 MB)
-- `data/models/whisper-small-medical3-ov/openvino_decoder_model.xml` - Whisper decoder structure (696.61 KB)
-- `data/models/whisper-small-medical3-ov/openvino_encoder_model.bin` - Whisper encoder (336.28 MB)
-- `data/models/whisper-small-medical3-ov/openvino_encoder_model.xml` - Whisper encoder structure (333.36 KB)
 
 ### Vocabulary Files
 - `data/vocabulary/abbreviations.json` - Medical abbreviation mappings (960 B)

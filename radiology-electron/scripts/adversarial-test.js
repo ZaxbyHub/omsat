@@ -105,6 +105,12 @@ function backupFile(filePath) {
 function restoreFile(filePath) {
   const fullPath = path.join(process.cwd(), filePath);
   if (originalFiles[filePath]) {
+    // The attack may have replaced the file with a directory at the same
+    // path; clear the way before writing back or the restore itself throws
+    // (EISDIR) and the tree is left dirty.
+    if (fs.existsSync(fullPath) && fs.statSync(fullPath).isDirectory()) {
+      fs.rmSync(fullPath, { recursive: true, force: true });
+    }
     fs.writeFileSync(fullPath, originalFiles[filePath]);
   }
 }
@@ -232,36 +238,45 @@ runTest('ATTACK 4: Symlink to non-existent target', () => {
 runTest('ATTACK 5: Directory with same name as required file', () => {
   const testFile = 'python/requirements.txt';
   const dirPath = path.join(process.cwd(), testFile);
-  
-  // Remove file if exists
-  if (fs.existsSync(testFile) && fs.statSync(testFile).isFile()) {
-    fs.unlinkSync(testFile);
+
+  // Back up the tracked file first: this attack deletes a real tracked
+  // source file, so without backup coverage every suite run destroyed it.
+  backupFile(testFile);
+
+  try {
+    // Remove file if exists
+    if (fs.existsSync(testFile) && fs.statSync(testFile).isFile()) {
+      fs.unlinkSync(testFile);
+    }
+
+    // Create directory where file should be
+    if (!fs.existsSync(dirPath)) {
+      fs.mkdirSync(dirPath, { recursive: true });
+    }
+
+    const result = runVerifyScript();
+
+    // Check if directory was accepted as file
+    const accepted = result.output.includes('✓') &&
+                     result.output.includes(testFile);
+
+    return {
+      passed: !accepted,
+      message: accepted
+        ? 'Directory passed as file - VULNERABILITY!'
+        : 'Directory correctly rejected',
+      vulnerability: accepted ? 'Directory accepted as file' : null
+    };
+  } finally {
+    // Clean up the directory stub, then restore the original file - both
+    // must happen even if a step above throws.
+    try {
+      if (fs.existsSync(dirPath) && fs.statSync(dirPath).isDirectory()) {
+        fs.rmSync(dirPath, { recursive: true, force: true });
+      }
+    } catch (e) {}
+    restoreFile(testFile);
   }
-  
-  // Create directory where file should be
-  if (!fs.existsSync(dirPath)) {
-    fs.mkdirSync(dirPath, { recursive: true });
-  }
-  
-  const result = runVerifyScript();
-  
-  // Clean up
-  try { fs.rmdirSync(dirPath); } catch (e) {}
-  
-  // Restore original
-  restoreFile('python/requirements.txt');
-  
-  // Check if directory was accepted as file
-  const accepted = result.output.includes('✓') && 
-                   result.output.includes(testFile);
-  
-  return {
-    passed: !accepted,
-    message: accepted
-      ? 'Directory passed as file - VULNERABILITY!'
-      : 'Directory correctly rejected',
-    vulnerability: accepted ? 'Directory accepted as file' : null
-  };
 });
 
 // Test 6: Path traversal (script uses hardcoded paths)
@@ -480,6 +495,10 @@ runTest('ATTACK 13: File with only whitespace passes', () => {
     vulnerability: accepted ? 'Whitespace-only file accepted' : null
   };
 });
+
+// Suite-end safety net: restore anything any attack backed up but did not
+// restore itself, so the tracked tree is never left mutated by a run.
+cleanupBackup();
 
 // ============ SUMMARY ============
 }
