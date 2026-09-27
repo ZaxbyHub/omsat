@@ -65,8 +65,11 @@ function sha256File(filePath) {
 }
 
 function fail(message) {
-  console.error(`[fetch-assets] ERROR: ${message}`);
-  process.exit(1);
+  // Thrown (not exit-in-place) so the caller's finally can clean the temp
+  // dir before the process exits.
+  const err = new Error(`[fetch-assets] ERROR: ${message}`);
+  err.fetchAssetsExit = true;
+  throw err;
 }
 
 function installVerified(sourcePath, asset) {
@@ -147,7 +150,12 @@ function run() {
 }
 
 if (require.main === module) {
-  run();
+  try {
+    run();
+  } catch (err) {
+    console.error(err.message);
+    process.exit(1);
+  }
 }
 
 module.exports = { FETCHABLE_ASSETS, sha256File, usage };

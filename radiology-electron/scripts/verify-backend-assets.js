@@ -24,9 +24,9 @@
  * Model/vocabulary assets whose SHA-256 is recorded in models/MODEL_MANIFEST.md
  * are hash-enforced via KNOWN_MODEL_HASHES below: when the file exists, its
  * content must match the recorded hash (crypto sha256) or the gate fails.
- * Declared artifacts without a recorded hash (whisper/silero/medasr-onnx
- * binaries - fetched-at-build, owned by Workstream E-2) keep presence + size
- * checks only.
+ * Declared artifacts without a recorded hash (silero VAD, medasr-onnx
+ * model.int8.onnx - fetched-at-build, owned by Workstream E-2) keep presence
+ * + size checks only; they must be provisioned manually until recorded.
  */
 
 const fs = require('fs');
