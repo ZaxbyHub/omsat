@@ -13,14 +13,17 @@ from datetime import datetime
 PROJECT_ROOT = Path(__file__).parent.parent
 ELECTRON_DIR = PROJECT_ROOT / "radiology-electron"
 
-# Read version from package.json with fallback
+# Read version from package.json; a missing or unreadable manifest is a hard
+# error - guessing a version would verify the wrong installer file silently.
 package_json_path = ELECTRON_DIR / "package.json"
 try:
     with open(package_json_path, "r") as f:
         _package_data = json.load(f)
     VERSION = _package_data["version"]
-except (FileNotFoundError, json.JSONDecodeError, KeyError):
-    VERSION = "1.0.15"
+except (OSError, json.JSONDecodeError, KeyError) as e:
+    raise SystemExit(
+        f"ERROR: cannot determine version from {package_json_path}: {e!r}"
+    )
 
 INSTALLER_DIR = ELECTRON_DIR / "release" / VERSION
 INSTALLER_NAME = f"OMSAT-C-{VERSION}-setup.exe"

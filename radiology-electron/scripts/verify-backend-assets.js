@@ -24,9 +24,10 @@
  * Model/vocabulary assets whose SHA-256 is recorded in models/MODEL_MANIFEST.md
  * are hash-enforced via KNOWN_MODEL_HASHES below: when the file exists, its
  * content must match the recorded hash (crypto sha256) or the gate fails.
- * Declared artifacts without a recorded hash (whisper/silero/medasr-onnx
- * binaries - fetched-at-build, owned by Workstream E-2) keep presence + size
- * checks only.
+ * Declared artifacts without a recorded hash (silero VAD, medasr-onnx
+ * model.int8.onnx, medical_dictionary.txt) keep presence + size checks
+ * only; they are provisioned manually until their hashes are recorded in
+ * the golden manifest (fetch-assets refuses unrecorded assets).
  */
 
 const fs = require('fs');
@@ -143,11 +144,7 @@ const ASSET_CATEGORIES = {
     name: 'OpenVINO Model Artifacts (fallback backend)',
     patterns: [
       { path: 'data/models/medasr-openvino/openvino_model.bin', type: 'model_bin' },
-      { path: 'data/models/medasr-openvino/openvino_model.xml', type: 'model_xml' },
-      { path: 'data/models/whisper-small-medical3-ov/openvino_decoder_model.bin', type: 'model_bin' },
-      { path: 'data/models/whisper-small-medical3-ov/openvino_decoder_model.xml', type: 'model_xml' },
-      { path: 'data/models/whisper-small-medical3-ov/openvino_encoder_model.bin', type: 'model_bin' },
-      { path: 'data/models/whisper-small-medical3-ov/openvino_encoder_model.xml', type: 'model_xml' }
+      { path: 'data/models/medasr-openvino/openvino_model.xml', type: 'model_xml' }
     ],
     critical: true
   },

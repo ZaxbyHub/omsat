@@ -142,9 +142,26 @@ pip install -r requirements.txt
 - `soundfile==0.12.0` - Audio file I/O
 - `pyctcdecode==0.5.0` - CTC decoding for speech recognition
 
-### 4. Download Whisper Model
+### 4. Provision the MedASR Model Assets
 
-Place the OpenVINO-optimized Whisper model in the `data/models/` directory. The worker expects the model in OpenVINO IR format (`.xml` and `.bin` files).
+The repo does not carry large model binaries. The tracked assets are the
+model configs/tokenizers under `data/models/medasr-onnx/` (primary
+sherpa-onnx backend) and `data/models/medasr-openvino/` (fallback backend);
+the large binaries are provisioned at build time:
+
+```bash
+# Air-gapped: install from a provisioned directory (SHA256-verified)
+npm run fetch-assets -- --from <provisioned-dir>
+
+# Dev-time only: explicit network fetch (SHA256-verified)
+npm run fetch-assets -- --url <asset-base-url>
+```
+
+`fetch-assets` installs only assets whose golden SHA-256 is recorded in
+`models/MODEL_MANIFEST.md`; `data/models/medasr-onnx/model.int8.onnx` has no
+recorded hash yet and must be provisioned manually (verify with
+`python ../scripts/verify_models.py` after copying; commands in this section
+assume the `radiology-electron/` working directory).
 
 ## Development
 
@@ -647,14 +664,13 @@ Verify microphone permissions in your OS settings. The app requires microphone a
 
 ### Model Loading Errors
 
-Ensure the Whisper model files are in the correct location:
-- Expected path: `data/models/whisper-openvino/`
-- Required files: `model.xml`, `model.bin`
+Ensure the MedASR model files are in the correct location:
+- Primary backend (sherpa-onnx): `data/models/medasr-onnx/` (`model.int8.onnx`, `tokens.txt`)
+- Fallback backend (OpenVINO): `data/models/medasr-openvino/` (`openvino_model.xml`, `openvino_model.bin`)
 
-**Rebuild the Model Bundle:**
+**Provision missing model binaries:**
 ```bash
-cd python/scripts
-python export_medical_whisper.py
+npm run fetch-assets -- --from <provisioned-dir>
 ```
 
 ### High CPU Usage During Startup

@@ -2,366 +2,165 @@
 
 ## Overview
 
-This document describes the portable Python 3.13 runtime bundle required for air-gapped deployment of the Radiology Whisper application. The runtime is a self-contained Python installation that requires no internet connection or external dependencies.
+This document describes the portable Python runtime bundle that
+`radiology-electron/scripts/bundle-python.js` produces for air-gapped
+deployment of OMSAT-C. The runtime is a self-contained Python installation
+that requires no internet connection or external dependencies at runtime.
 
 **Version:** 1.0.0
-**Python Version:** 3.13.x
+**Python Version:** 3.11.x (bundle-python enforces the supported
+system-Python range; the committed `scripts/dll-manifest.json` golden DLL hashes were generated
+from CPython 3.11)
 **Platform:** Windows (x86_64)
+**Produced by:** `npm run bundle-python` (radiology-electron/scripts/bundle-python.js)
 **Status:** Production Ready
+
+**Last Updated:** 2026-09-27 (issue #20 refresh - aligned to the actual
+bundle: Python 3.11, the requirements.txt package set, bundle-python.js layout)
 
 ## Quick Start
 
 ### Verification
 
-Before deploying, verify the runtime bundle using the provided verification script:
-
 ```bash
-python scripts/verify_runtime.py [--verbose]
-```
+# Verify the DLL set against the committed golden manifest
+node radiology-electron/scripts/dll-manifest-verify.js radiology-electron/scripts
 
-This will:
-- Check all required files exist
-- Verify DLL dependencies
-- Test Python imports
-- Generate a verification report at `dist/runtime_verification.json`
+# Verify the interpreter
+./python-runtime/Scripts/python.exe --version   # Python 3.11.x
+```
 
 ### Running the Application
 
-The runtime bundle is designed to be copied to the target system and run directly:
-
-```bash
-# Navigate to runtime directory
+```powershell
+# The application launches the bundled worker automatically.
+# Manual smoke test of the bundled runtime:
 cd python-runtime
-
-# Verify Python works
-python313.exe --version
-
-# Run application
-python313.exe your_script.py
+Scripts\python.exe -c "import sherpa_onnx; print('ok')"
 ```
 
 ## Required Files
 
+The bundle is a Python virtual environment created by `bundle-python.js`
+from the system Python, made portable by copying the core interpreter files.
+
 ### Core Python Executables
 
-| File | Purpose | Expected Size | Location |
-|------|---------|---------------|----------|
-| `python313.exe` | Python 3.13 main executable | ~20 MB | Root of runtime directory |
-| `python313.dll` | Python 3.13 shared library | ~4 MB | Root of runtime directory |
-| `python3.dll` | Python 3 shared library (fallback) | ~3 MB | Root of runtime directory |
+- `Scripts/python.exe` - bundled interpreter entry point
 
 ### Runtime DLL Dependencies
 
-| File | Purpose | Expected Size | Windows Dependencies |
-|------|---------|---------------|---------------------|
-| `vcruntime140.dll` | C++ Runtime v1.0 | ~80 KB | Windows 7+ |
-| `vcruntime140_1.dll` | C++ Runtime v1.1 | ~80 KB | Windows 7+ |
+Copied from the system Python home into `Scripts/` and hash-verified against
+`radiology-electron/scripts/dll-manifest.json` (fail-closed verifier:
+`dll-manifest-verify.js`; regenerate the manifest with
+`generate-dll-manifest.js`):
 
-**Installation Notes:**
-- These DLLs must be included in the runtime bundle
-- They can be copied from a standard Python 3.13 installation
-- They are required by OpenVINO and other compiled Python packages
+- `python311.dll` - core interpreter DLL
+- `python3.dll` - stable ABI shim
+- `vcruntime140.dll` - MSVC runtime
+- `vcruntime140_1.dll` - MSVC runtime
 
 ### Standard Library
 
-The runtime includes the full Python 3.13 standard library under `Lib/`:
-
-- `Lib/__init__.py`
-- `Lib/_pydecimal.py`
-- `Lib/encodings/` (all encoding files)
-- `Lib/ctypes/`, `Lib/json/`, `Lib/ssl/`, and other standard modules
+- `Lib/` - the Python standard library of the bundled venv
+- `Lib/site-packages/` - installed dependencies (stripped of caches, tests,
+  and dist-info leftovers by bundle-python to reduce size)
 
 ### Package Dependencies
 
-Required packages are installed in `Lib/site-packages/`:
+Installed by bundle-python from `radiology-electron/python/requirements.txt`
+(pinned versions live there; this list is the package set):
 
-| Package | Purpose | Version Requirement | Size |
-|---------|---------|---------------------|------|
-| `openvino` | AI inference engine (model execution) | >=2024.0.0 | ~50 MB |
-| `numpy` | Numerical computing | >=1.24.0 | ~10 MB |
-| `scipy` | Scientific computing | >=1.10.0 | ~15 MB |
-| `soundfile` | Audio file I/O | >=0.12.0 | ~100 KB |
-| `transformers` | HuggingFace model support | >=4.30.0 | ~500 MB |
+- `numpy` - numerical computing
+- `scipy` - signal resampling
+- `soundfile` - audio file I/O
+- `torch` - CPU-only build (extra index: download.pytorch.org/whl/cpu)
+- `transformers` - tokenizer/model configuration loading
+- `optimum` - ONNX/OpenVINO export tooling
+- `optimum-intel` - OpenVINO optimization for Transformers
+- `openvino` - Intel OpenVINO inference runtime (fallback backend)
+- `openvino-tokenizers` - OpenVINO tokenizer runtime
+- `sherpa-onnx` - primary inference backend (INT8 MedASR CTC)
+- `symspellpy` - clinical spell correction (SymSpell)
+- `psutil` - profiling/benchmark scripts (profile_inference.py, test_replay.py)
 
 ## Directory Structure
 
 ```
-python-runtime/
-├── python313.exe              # Main Python executable
-├── python313.dll              # Python shared library
-├── python3.dll                # Python 3 shared library
-├── vcruntime140.dll           # C++ Runtime v1.0
-├── vcruntime140_1.dll         # C++ Runtime v1.1
-├── Lib/                       # Python standard library
-│   ├── __init__.py
-│   ├── _pydecimal.py
-│   ├── encodings/             # Character encodings
-│   ├── ctypes/                # Foreign function interface
-│   ├── json/                  # JSON processing
-│   ├── ssl/                   # SSL/TLS support
-│   ├── site-packages/         # Third-party packages
-│   │   ├── openvino/         # OpenVINO runtime
-│   │   ├── numpy/             # NumPy library
-│   │   ├── scipy/             # SciPy library
-│   │   ├── soundfile/         # Audio file I/O
-│   │   ├── transformers/      # HuggingFace transformers
-│   │   └── ...
-│   └── ...
-└── ...
+python-runtime/                <- produced by bundle-python.js
+├── Scripts/
+│   ├── python.exe             <- bundled interpreter
+│   ├── python311.dll          <- core interpreter DLL (hash-verified)
+│   ├── python3.dll            <- stable ABI shim (hash-verified)
+│   ├── vcruntime140.dll       <- MSVC runtime (hash-verified)
+│   ├── vcruntime140_1.dll     <- MSVC runtime (hash-verified)
+│   └── ...                    <- venv launcher scripts
+└── Lib/
+    ├── ...                    <- standard library
+    └── site-packages/         <- dependencies from requirements.txt
 ```
 
 ## Installation Procedure
 
-### Step 1: Create Portable Python Directory
+The bundle is built, not hand-assembled. From `radiology-electron/`:
 
 ```bash
-mkdir python-runtime
-cd python-runtime
+npm run bundle-python
 ```
 
-### Step 2: Copy Python 3.13 Executables
+bundle-python.js performs:
 
-Copy these files from a Python 3.13 installation:
-- `python313.exe` (or `python.exe` if using Python 3.13 as default)
-- `python313.dll`
-- `python3.dll`
+1. Pre-flight: validates `scripts/dll-manifest.json` BEFORE removing any
+   prior runtime (fail-before-destruction).
+2. Removes any existing `python-runtime/` directory.
+3. Creates a venv from the detected system Python (supported range enforced).
+4. Copies the core interpreter DLLs into `Scripts/`.
+5. Installs `python/requirements.txt` into the venv (build-time network use;
+   the installed app itself makes no network connections).
+6. Strips caches/tests/dist-info from `site-packages`.
+7. Validates the bundle by importing `sherpa_onnx`, `openvino`, `numpy`,
+   `scipy`, `soundfile`, `torch`, and `transformers` (must print
+   `ALL_IMPORTS_OK`).
 
-### Step 3: Copy DLL Dependencies
-
-Copy from Windows System32:
-- `vcruntime140.dll`
-- `vcruntime140_1.dll`
-
-### Step 4: Create Directory Structure
-
-```bash
-mkdir Lib
-mkdir Lib/site-packages
-mkdir Lib/encodings
-```
-
-### Step 5: Copy Standard Library
-
-Copy the entire `Lib` directory from a Python 3.13 installation to `Lib/` in the runtime directory.
-
-### Step 6: Install Required Packages
-
-Using the portable Python:
-
-```bash
-python313.exe -m pip install --upgrade pip
-python313.exe -m pip install openvino numpy scipy soundfile transformers
-```
-
-Or use a requirements file:
-```bash
-python313.exe -m pip install -r requirements.txt
-```
-
-### Step 7: Verify Installation
-
-Run the verification script:
-```bash
-python scripts/verify_runtime.py
-```
+Model weights are provisioned separately by
+`radiology-electron/scripts/fetch-assets.js` (SHA256-verified against
+`models/MODEL_MANIFEST.md`; see that manifest).
 
 ## Verification Procedure
 
-### Manual Verification
-
-1. **Check Executables:**
-   ```bash
-   python313.exe --version
-   ```
-
-2. **Check DLLs:**
-   ```bash
-   dir vcruntime*.dll
-   dir python3*.dll
-   ```
-
-3. **Check Packages:**
-   ```bash
-   python313.exe -c "import openvino, numpy, scipy, soundfile, transformers; print('OK')"
-   ```
-
 ### Automated Verification
 
-Run the verification script with verbose output:
 ```bash
-python scripts/verify_runtime.py --verbose
+# DLL set integrity (fail-closed: unknown/missing/placeholder entries abort)
+node radiology-electron/scripts/dll-manifest-verify.js radiology-electron/scripts
+
+# Runtime import + version honesty checks
+python scripts/verify_runtime.py --runtime-dir radiology-electron/python-runtime
+
+# Model asset integrity (golden manifest)
+python scripts/verify_models.py
+
+# Declared asset gate (build chain)
+node radiology-electron/scripts/verify-backend-assets.js
 ```
 
-This generates `dist/runtime_verification.json` with detailed information about:
-- File existence and structure
-- File sizes and SHA256 checksums
-- Package versions
-- Import tests
+### Manual Verification
 
-## Troubleshooting
-
-### Missing DLLs
-
-**Problem:** Application fails to start with "vcruntime140.dll not found"
-
-**Solution:**
-1. Copy `vcruntime140.dll` and `vcruntime140_1.dll` to the runtime directory
-2. Or copy from `C:\Windows\System32\`
-3. Verify using: `dir vcruntime*.dll`
-
-**Problem:** Python executable fails to run
-
-**Solution:**
-1. Ensure `python313.exe` exists in the runtime directory
-2. Verify it's not a stub file (should be > 10 MB)
-3. Try running: `python313.exe --version`
-
-### Missing Packages
-
-**Problem:** Import error for openvino, numpy, etc.
-
-**Solution:**
-1. Install packages using the portable Python:
-   ```bash
-   python313.exe -m pip install --upgrade pip
-   python313.exe -m pip install openvino numpy scipy soundfile transformers
-   ```
-2. Verify installation:
-   ```bash
-   python313.exe -c "import openvino; print(openvino.__version__)"
-   ```
-3. Check site-packages directory contains the package folders
-
-### Large Package Size
-
-**Problem:** Transformers package is very large (~500 MB)
-
-**Solution:**
-- This is expected and required for model loading
-- Consider using a separate model cache directory
-- Install only required transformers modules if possible
-
-### Path Issues
-
-**Problem:** Can't find runtime Python from other directories
-
-**Solution:**
-1. Always run scripts from within the runtime directory
-2. Or use absolute paths when invoking Python
-3. Example: `python313.exe C:\path\to\script.py`
-
-### Antivirus False Positives
-
-**Problem:** Antivirus flags Python executables as malware
-
-**Solution:**
-1. This is a common false positive
-2. Add the runtime directory to antivirus exclusions
-3. Verify using SHA256 checksum from `dist/runtime_verification.json`
-
-## Performance Considerations
-
-### CPU Optimization
-
-OpenVINO and SciPy leverage CPU SIMD instructions:
-- On modern CPUs (Intel/AMD x86_64), expect good performance
-- On ARM64 systems, OpenVINO support is limited
-
-### Memory Requirements
-
-- Minimum: 2 GB RAM (with minimal packages)
-- Recommended: 4 GB RAM (with Transformers)
-- Maximum: 8+ GB RAM (for large models)
-
-### Disk Space
-
-- Core runtime: ~150 MB
-- Full runtime (with packages): ~700 MB
-- Model cache: Variable (typically 200-500 MB)
-
-## Security Notes
-
-### Air-Gapped Deployment
-
-This runtime is designed for air-gapped environments:
-- No internet connectivity required
-- No automatic updates
-- Manual package installation only
-
-### DLL Security
-
-Verify DLL checksums:
-1. Use `dist/runtime_verification.json` for expected SHA256 values
-2. Compare against source Windows installation
-3. If checksums don't match, the runtime may be corrupted
-
-### Package Verification
-
-After installation, verify package integrity:
-```bash
-python313.exe -m pip check
-```
-
-This reports any corrupted or mismatched packages.
-
-## Maintenance
-
-### Updating Python Version
-
-To upgrade to a newer Python version:
-
-1. Download the new portable Python from official source
-2. Backup the current runtime directory
-3. Copy new executables and DLLs
-4. Update packages:
-   ```bash
-   python313.exe -m pip install --upgrade openvino numpy scipy soundfile transformers
-   ```
-
-### Updating Packages
-
-To update packages to latest versions:
-
-```bash
-python313.exe -m pip install --upgrade openvino numpy scipy soundfile transformers
-```
-
-### Creating Distribution Package
-
-To create a distribution package for deployment:
-
-```bash
-# Create compressed archive
-cd ..
-tar -czf radiology-runtime-win64.tar.gz python-runtime/
-
-# Or use 7-Zip for Windows
-# python-runtime/ -> radiology-runtime-win64.7z
-```
-
-## Dependencies
-
-### Windows System Requirements
-
-- Windows 7 SP1 or later
-- x86_64 processor
-- Minimum 2 GB RAM
-- 500 MB free disk space
-
-### Python Dependencies
-
-See `scripts/verify_runtime.py` for exact version requirements and import tests.
+1. `python-runtime/Scripts/python.exe --version` reports 3.11.x
+2. The four DLLs above exist in `Scripts/` and their SHA-256 values match
+   `radiology-electron/scripts/dll-manifest.json`
+3. `python-runtime/Scripts/python.exe -c "import sherpa_onnx, openvino"` exits 0
 
 ## Additional Resources
 
 - [OpenVINO Documentation](https://docs.openvino.ai/)
-- [Python 3.13 Release Notes](https://docs.python.org/3/whatsnew/3.13.html)
 - [HuggingFace Transformers](https://huggingface.co/docs/transformers/)
 
 ## Version History
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 1.0.1 | 2026-09-27 | Aligned to the real bundle: Python 3.11, requirements.txt package set, bundle-python.js procedure (issue #20) |
 | 1.0.0 | 2026-03-01 | Initial portable runtime bundle |
 
 ## Support
@@ -375,5 +174,5 @@ For issues with the runtime bundle:
 
 ---
 
-**Last Updated:** 2026-03-01
-**Maintained By:** Radiology Whisper Development Team
+**Last Updated:** 2026-09-27
+**Maintained By:** OMSAT-C Development Team
