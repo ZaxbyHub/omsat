@@ -20,6 +20,8 @@ import pytest
 # Add the python directory to path for imports
 sys.path.insert(0, str(Path(__file__).parent))
 
+import inference_worker  # noqa: E402  (backend pin target, see per-test comments)
+
 # Test constants
 TEMP_DIR = None
 
@@ -38,8 +40,11 @@ def temp_app_data():
 class TestWarmupFlagCreation:
     """Test warmup flag file creation on successful warmup."""
 
-    def test_warmup_creates_flag_file_on_success(self, temp_app_data):
+    def test_warmup_creates_flag_file_on_success(self, temp_app_data, monkeypatch):
         """Verify warmup() writes 'warmup-complete' flag file on success."""
+        # Openvino pin: the mocked seams (MODEL_DIR/*.xml anchor, _model,
+        # extract_mel_features) express the openvino warmup contract.
+        monkeypatch.setattr(inference_worker, "INFERENCE_BACKEND", "openvino")
         # Create actual model file to satisfy the check
         model_path = os.path.join(temp_app_data, 'model.xml')
         Path(model_path).touch()
@@ -84,8 +89,11 @@ class TestWarmupFlagCreation:
                                     f"but got: {content}"
                                 )
 
-    def test_warmup_flag_not_created_on_failure(self, temp_app_data):
+    def test_warmup_flag_not_created_on_failure(self, temp_app_data, monkeypatch):
         """Verify warmup() does NOT write flag file when warmup fails."""
+        # Openvino pin: same mocked seams as the success test — without it the
+        # sherpa pin exits at _recognizer is None and the test passes vacuously.
+        monkeypatch.setattr(inference_worker, "INFERENCE_BACKEND", "openvino")
         # Create actual model file
         model_path = os.path.join(temp_app_data, 'model.xml')
         Path(model_path).touch()
@@ -119,8 +127,11 @@ class TestWarmupFlagCreation:
 class TestWarmupMigration:
     """Test migration of old warmup flag to new format."""
 
-    def test_migration_renames_old_flag_to_new(self, temp_app_data):
+    def test_migration_renames_old_flag_to_new(self, temp_app_data, monkeypatch):
         """Verify old 'warmup_completed' flag is renamed to 'warmup-complete' if exists."""
+        # Openvino pin: the migration block itself is backend-agnostic, but the
+        # model-file staleness anchor the test stages (model.xml) is openvino's.
+        monkeypatch.setattr(inference_worker, "INFERENCE_BACKEND", "openvino")
         old_flag_path = os.path.join(temp_app_data, 'warmup_completed')
         new_flag_path = os.path.join(temp_app_data, 'warmup-complete')
         
@@ -163,8 +174,11 @@ class TestWarmupMigration:
                                     f"but it still exists"
                                 )
 
-    def test_migration_skips_if_new_flag_already_exists(self, temp_app_data):
+    def test_migration_skips_if_new_flag_already_exists(self, temp_app_data, monkeypatch):
         """Verify migration is skipped if new flag already exists."""
+        # Openvino pin: the flag-vs-model mtime skip the test stages only runs
+        # when MODEL_DIR's .xml staleness anchor is the active one.
+        monkeypatch.setattr(inference_worker, "INFERENCE_BACKEND", "openvino")
         old_flag_path = os.path.join(temp_app_data, 'warmup_completed')
         new_flag_path = os.path.join(temp_app_data, 'warmup-complete')
 
@@ -226,8 +240,11 @@ class TestWarmupMigration:
 class TestWarmupSkipOnExistingFlag:
     """Test skipping warmup when flag exists and model is unchanged."""
 
-    def test_skip_warmup_when_flag_exists_and_model_unchanged(self, temp_app_data):
+    def test_skip_warmup_when_flag_exists_and_model_unchanged(self, temp_app_data, monkeypatch):
         """Verify warmup() skips if flag exists and model unchanged."""
+        # Openvino pin: the flag-fresh skip compares the flag against
+        # MODEL_DIR's .xml anchor, so that is the contract under test.
+        monkeypatch.setattr(inference_worker, "INFERENCE_BACKEND", "openvino")
         warmup_flag_path = os.path.join(temp_app_data, 'warmup-complete')
         
         # Create flag file first
@@ -260,15 +277,25 @@ class TestWarmupSkipOnExistingFlag:
                             mock_extract.assert_not_called()
                             mock_model.assert_not_called()
                             
-                            # Verify: skip message logged
-                            skip_logged = any(
-                                'skipping' in str(call).lower() or 'already completed' in str(call).lower()
-                                for call in mock_logger.info.call_args_list
+                            # Verify: the EXACT flag-fresh skip line was logged
+                            info_calls = [str(c) for c in mock_logger.info.call_args_list]
+                            assert any(
+                                "Warmup already completed in previous run, skipping "
+                                "(model unchanged)" in c
+                                for c in info_calls
+                            ), (
+                                f"Expected the exact flag-fresh skip line, got: {info_calls}"
                             )
-                            assert skip_logged, f"Expected skip message in logs: {mock_logger.info.call_args_list}"
+                            # Verify: no sherpa-backend skip fired under the openvino pin
+                            assert not any(
+                                "sherpa recognizer" in c for c in info_calls
+                            ), f"sherpa skip line logged under the openvino pin: {info_calls}"
 
-    def test_rerun_warmup_when_model_updated_after_flag(self, temp_app_data):
+    def test_rerun_warmup_when_model_updated_after_flag(self, temp_app_data, monkeypatch):
         """Verify warmup() re-runs if model was updated after flag was created."""
+        # Openvino pin: the staleness anchor + inference seams here are the
+        # openvino surface (MODEL_DIR .xml anchor, _model, extract_mel_features).
+        monkeypatch.setattr(inference_worker, "INFERENCE_BACKEND", "openvino")
         warmup_flag_path = os.path.join(temp_app_data, 'warmup-complete')
         
         # Create flag file with older mtime
@@ -307,8 +334,11 @@ class TestWarmupSkipOnExistingFlag:
 class TestWarmupRetryOnFailure:
     """Test retry logic on warmup failure."""
 
-    def test_retry_up_to_3_times_on_failure(self, temp_app_data):
+    def test_retry_up_to_3_times_on_failure(self, temp_app_data, monkeypatch):
         """Verify warmup() retries up to 3 times on failure."""
+        # Openvino pin: the failing seam under retry is _model(...) — the
+        # openvino warmup inference call.
+        monkeypatch.setattr(inference_worker, "INFERENCE_BACKEND", "openvino")
         # Create model file
         model_path = os.path.join(temp_app_data, 'model.xml')
         Path(model_path).touch()
@@ -340,8 +370,10 @@ class TestWarmupRetryOnFailure:
                                     f"Expected 3 model calls (2 failures + success), got {mock_model.call_count}"
                                 )
 
-    def test_no_retry_when_max_retries_exceeded(self, temp_app_data):
+    def test_no_retry_when_max_retries_exceeded(self, temp_app_data, monkeypatch):
         """Verify warmup() stops after 3 failed attempts and doesn't retry further."""
+        # Openvino pin: the always-failing seam is the openvino _model(...) call.
+        monkeypatch.setattr(inference_worker, "INFERENCE_BACKEND", "openvino")
         # Create model file
         model_path = os.path.join(temp_app_data, 'model.xml')
         Path(model_path).touch()
@@ -376,8 +408,11 @@ class TestWarmupRetryOnFailure:
 class TestWarmupEdgeCases:
     """Test edge cases for warmup functionality."""
 
-    def test_skip_warmup_when_model_not_loaded(self, temp_app_data):
+    def test_skip_warmup_when_model_not_loaded(self, temp_app_data, monkeypatch):
         """Verify warmup() skips when _model is None."""
+        # Openvino pin: _model is None is the openvino not-loaded guard
+        # (the sherpa analog checks _recognizer instead).
+        monkeypatch.setattr(inference_worker, "INFERENCE_BACKEND", "openvino")
         # Create model file
         model_path = os.path.join(temp_app_data, 'model.xml')
         Path(model_path).touch()
@@ -396,12 +431,19 @@ class TestWarmupEdgeCases:
                             # Verify: extract_mel_features should NOT be called
                             mock_extract.assert_not_called()
 
-                            # Verify: skip message logged
-                            skip_logged = any(
-                                'not loaded' in str(call).lower() or 'skipped' in str(call).lower()
-                                for call in mock_logger.info.call_args_list
+                            # Verify: the EXACT openvino not-loaded skip line was logged
+                            info_calls = [str(c) for c in mock_logger.info.call_args_list]
+                            assert any(
+                                "Skipping warmup: model not loaded" in c
+                                for c in info_calls
+                            ), (
+                                f"Expected the exact 'model not loaded' skip line, "
+                                f"got: {info_calls}"
                             )
-                            assert skip_logged, f"Expected 'model not loaded' skip message: {mock_logger.info.call_args_list}"
+                            # Verify: no sherpa-backend skip fired under the openvino pin
+                            assert not any(
+                                "sherpa recognizer" in c for c in info_calls
+                            ), f"sherpa skip line logged under the openvino pin: {info_calls}"
 
     def test_flag_path_uses_correct_filename(self, temp_app_data):
         """Verify the flag uses 'warmup-complete' not 'warmup_completed'."""
@@ -416,13 +458,17 @@ class TestWarmupEdgeCases:
 class TestUnifiedStartupStatePhase1:
     """Test Phase 1: Unified startup-state path usage via app_data_dir."""
 
-    def test_warmup_uses_app_data_dir_as_unified_path(self, temp_app_data):
+    def test_warmup_uses_app_data_dir_as_unified_path(self, temp_app_data, monkeypatch):
         """Verify warmup() uses app_data_dir for flag file location.
 
         Phase 1 behavior: The warmup flag should be created in the unified
         app_data_dir directory, which is determined at module load time from
         ELECTRON_USER_DATA_PATH (with validation) or fallback paths.
         """
+        # Openvino pin: the mocked warmup seams (MODEL_DIR/.xml anchor, _model,
+        # extract_mel_features) express the openvino contract; the flag location
+        # itself is backend-agnostic.
+        monkeypatch.setattr(inference_worker, "INFERENCE_BACKEND", "openvino")
         unified_dir = os.path.join(temp_app_data, 'unified')
         os.makedirs(unified_dir, exist_ok=True)
 
@@ -490,13 +536,16 @@ class TestUnifiedStartupStatePhase1:
 class TestWarmupFlagCreationPhase1:
     """Test Phase 1: Warmup flag creation in unified directory on success."""
 
-    def test_flag_created_in_unified_directory_on_success(self, temp_app_data):
+    def test_flag_created_in_unified_directory_on_success(self, temp_app_data, monkeypatch):
         """Verify warmup flag is created in unified app_data_dir on success.
 
         Phase 1 behavior: On successful warmup, the 'warmup-complete' flag
         should be written to the unified app_data_dir directory with a
         timestamp indicating completion time.
         """
+        # Openvino pin: the mocked seams (MODEL_DIR/_model/extract_mel_features)
+        # express the openvino warmup contract.
+        monkeypatch.setattr(inference_worker, "INFERENCE_BACKEND", "openvino")
         unified_dir = os.path.join(temp_app_data, 'unified', 'app_data')
         os.makedirs(unified_dir, exist_ok=True)
 
@@ -528,12 +577,15 @@ class TestWarmupFlagCreationPhase1:
                                     f"Directory contents: {os.listdir(unified_dir)}"
                                 )
 
-    def test_flag_content_includes_timestamp(self, temp_app_data):
+    def test_flag_content_includes_timestamp(self, temp_app_data, monkeypatch):
         """Verify warmup flag contains completion timestamp.
 
         Phase 1 behavior: The warmup flag should contain a human-readable
         timestamp indicating when warmup was completed.
         """
+        # Openvino pin: the mocked seams (MODEL_DIR/_model/extract_mel_features)
+        # express the openvino warmup contract; the flag content is backend-agnostic.
+        monkeypatch.setattr(inference_worker, "INFERENCE_BACKEND", "openvino")
         model_path = os.path.join(temp_app_data, 'model.xml')
         Path(model_path).touch()
 

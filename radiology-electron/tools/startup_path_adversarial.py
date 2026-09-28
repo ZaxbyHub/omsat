@@ -12,6 +12,7 @@ Attack Vectors:
 - Startup boundary violations
 """
 
+# Dev-only adversarial-scenario utility (moved from python/test_adversarial_startup_path.py, issue #21): not a test module, never collected by pytest; self-contained (simulates startup path logic in subprocesses, does not import inference_worker).
 import os
 import sys
 import tempfile

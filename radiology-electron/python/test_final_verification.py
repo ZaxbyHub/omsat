@@ -7,59 +7,79 @@ import sys
 # Add the python directory to the path so we can import inference_worker
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
+import inference_worker
 from inference_worker import transcribe, ctc_greedy_decode
 
+
+class _OvStyleResult:
+    """Minimal stand-in for the OpenVINO inference result: ctc_greedy_decode
+    unwraps a `.data` attribute (inference_worker.py:1668) exactly like this."""
+
+    def __init__(self, arr):
+        self.data = arr
+
+
+class _StubTokenizer:
+    """Tokenizer stub matching the production decode call shape
+    (tokens + skip_special_tokens, inference_worker.py:1713)."""
+
+    def decode(self, tokens, skip_special_tokens=True):
+        return " ".join(str(t) for t in tokens)
+
+
 class TestTranscribeFunction(unittest.TestCase):
-    
+
     def test_ctc_greedy_decode_return_type_and_behavior(self):
         """Test that ctc_greedy_decode returns tuple of (str, float)"""
-        # Mock logits and tokenizer
         logits = np.random.rand(1, 10, 512).astype(np.float32)
-        mock_tokenizer = MagicMock()
-        mock_tokenizer.decode.return_value = "test transcription"
-        
-        # Test normal case
-        result = ctc_greedy_decode(logits, mock_tokenizer)
+        tokenizer = _StubTokenizer()
+
+        # Test normal case - wrapped like the OpenVINO result production decodes
+        result = ctc_greedy_decode(_OvStyleResult(logits), tokenizer)
         self.assertIsInstance(result, tuple)
         self.assertEqual(len(result), 2)
         self.assertIsInstance(result[0], str)  # text
         self.assertIsInstance(result[1], float)  # confidence
-        
+
         # Test with empty logits (should return empty string and 0.0)
-        empty_logits = np.array([[[0.0] * 512] * 0])  # Empty array
-        result = ctc_greedy_decode(empty_logits, mock_tokenizer)
+        empty_logits = np.zeros((1, 0, 512), dtype=np.float32)  # Empty frames
+        result = ctc_greedy_decode(_OvStyleResult(empty_logits), tokenizer)
         self.assertEqual(result, ("", 0.0))
-        
+
         # Test with empty array to trigger the fix for the bug
         # This tests the fix for the ValueError: The truth value of an empty array is ambiguous
-        # We create a logits array with zeros to simulate an empty case
         test_logits = np.zeros((1, 0, 512))
-        result = ctc_greedy_decode(test_logits, mock_tokenizer)
+        result = ctc_greedy_decode(_OvStyleResult(test_logits), tokenizer)
         self.assertEqual(result, ("", 0.0))
-        
+
     def test_guard_logic(self):
-        """Test guard logic for _tokenizer and _model"""
-        # Mock the load_model function to prevent actual audio loading
+        """Test the model-readiness guard for each backend's real globals"""
         with patch('inference_worker.load_model') as mock_load_model:
-            # Test when _tokenizer is None - make sure we don't trigger audio loading
-            with patch('inference_worker._tokenizer', None):
-                with patch('inference_worker._model', MagicMock()):
-                    mock_load_model.return_value = None
-                    # This should fail with MODEL_LOAD_FAILED because _tokenizer is None
-                    result = transcribe("", decoding_config=None)
-                    self.assertIn("error", result)
-                    # We expect MODEL_LOAD_FAILED because _tokenizer is None
-                    self.assertEqual(result["code"], "MODEL_LOAD_FAILED")
-                
-            # Test when _model is None - make sure we don't trigger audio loading
-            with patch('inference_worker._tokenizer', MagicMock()):
-                with patch('inference_worker._model', None):
-                    mock_load_model.return_value = None
-                    # This should fail with MODEL_LOAD_FAILED because _model is None
-                    result = transcribe("", decoding_config=None)
-                    self.assertIn("error", result)
-                    # We expect MODEL_LOAD_FAILED because _model is None
-                    self.assertEqual(result["code"], "MODEL_LOAD_FAILED")
+            mock_load_model.return_value = None
+            # Sherpa backend (pinned by conftest): _recognizer drives readiness
+            with patch('inference_worker._recognizer', None):
+                result = transcribe("")
+                self.assertIn("error", result)
+                self.assertEqual(result["code"], "MODEL_LOAD_FAILED")
+
+        # OpenVINO backend: readiness requires both _model and _tokenizer
+        with patch('inference_worker.INFERENCE_BACKEND', 'openvino'):
+            with patch('inference_worker.load_model') as mock_load_model:
+                mock_load_model.return_value = None
+                # _tokenizer is None -> MODEL_LOAD_FAILED
+                with patch('inference_worker._tokenizer', None):
+                    with patch('inference_worker._model', MagicMock()):
+                        result = transcribe("")
+                        self.assertIn("error", result)
+                        self.assertEqual(result["code"], "MODEL_LOAD_FAILED")
+
+                # _model is None -> MODEL_LOAD_FAILED
+                with patch('inference_worker._tokenizer', MagicMock()):
+                    with patch('inference_worker._model', None):
+                        result = transcribe("")
+                        self.assertIn("error", result)
+                        self.assertEqual(result["code"], "MODEL_LOAD_FAILED")
+
 
 if __name__ == '__main__':
     unittest.main()

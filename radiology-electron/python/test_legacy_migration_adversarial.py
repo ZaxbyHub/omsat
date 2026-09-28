@@ -1,678 +1,315 @@
-"""
-Adversarial tests for Task 1.3 legacy startup-state migration.
+"""Adversarial tests for Task 1.3 legacy startup-state migration.
 
-Tests the _migrate_legacy_startup_state() function in inference_worker.py
-for stability, rollback safety, and refusal to crash or migrate unrelated files.
+These tests drive the REAL production migration
+(inference_worker._migrate_legacy_startup_state, inference_worker.py:812-890)
+against real directories under pytest's tmp_path:
 
-Test cases:
-1. Missing legacy directory
+- production reads the legacy location via
+  inference_worker._get_legacy_app_data_dir(), which resolves to
+  os.environ["APPDATA"] / "radiology-electron" — each test points APPDATA at
+  a tmp_path-based directory via monkeypatch.setenv;
+- the unified (Electron-provided) location is the module global
+  inference_worker.app_data_dir — each test points it at a tmp_path-based
+  directory via monkeypatch.setattr.
+
+Adversarial scenarios:
+1. Missing legacy directory (no-op, nothing created)
 2. Missing or empty warmup flag file
-3. Corrupted legacy flag content
-4. Permission denied when reading legacy flag
-5. Unrelated extra files in legacy directory
+3. Corrupted (non-UTF-8) legacy flag content
+4. Permission denied when reading the legacy flag (non-fatal, continues)
+5. Unrelated extra files in the legacy directory are ignored
+6. Rollback safety: the legacy file is preserved after migration
+7. Idempotency: a second migration never overwrites the unified flag
+8. Legacy flag-name migration ("warmup_completed" -> "warmup-complete")
+9. No-op when app_data_dir IS the legacy location
 """
+
+import builtins
 import os
-import sys
-import stat
-import tempfile
-import shutil
-import unittest
-from pathlib import Path
-from unittest.mock import patch, MagicMock
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 
-# Add the parent directory to path to import the module
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'python'))
+import pytest
+
+import inference_worker
 
 
-class TestLegacyMigrationAdversarial(unittest.TestCase):
-    """Adversarial test cases for legacy startup state migration."""
+@pytest.fixture
+def migration_env(tmp_path, monkeypatch):
+    """Isolated legacy + unified directories wired into the real migration.
 
-    def setUp(self):
-        """Set up test environment with isolated directories."""
-        self.test_dir = tempfile.mkdtemp(prefix="migration_test_")
-        self.legacy_dir = os.path.join(self.test_dir, "legacy")
-        self.unified_dir = os.path.join(self.test_dir, "unified")
-        
-        # Create unified directory (simulating Electron-provided path)
-        os.makedirs(self.unified_dir, exist_ok=True)
-        
-        # Store original app_data_dir
-        self.original_app_data_dir = None
+    APPDATA points at <tmp>/legacy_appdata so the production
+    _get_legacy_app_data_dir() resolves to <tmp>/legacy_appdata/radiology-
+    electron, and inference_worker.app_data_dir points at <tmp>/unified.
+    """
+    legacy_base = tmp_path / "legacy_appdata"
+    legacy_dir = legacy_base / "radiology-electron"
+    unified_dir = tmp_path / "unified"
+    legacy_dir.mkdir(parents=True)
+    unified_dir.mkdir()
+    monkeypatch.setenv("APPDATA", str(legacy_base))
+    monkeypatch.setattr(inference_worker, "app_data_dir", str(unified_dir))
+    return SimpleNamespace(
+        legacy_base=legacy_base, legacy_dir=legacy_dir, unified_dir=unified_dir
+    )
 
-    def tearDown(self):
-        """Clean up test environment."""
-        # Remove read-only attributes on Windows before cleanup
-        def on_rm_error(func, path, exc_info):
-            """Error handler for removing read-only files."""
-            os.chmod(path, stat.S_IWRITE)
-            func(path)
-        
-        shutil.rmtree(self.test_dir, onerror=on_rm_error)
 
-    def _setup_migration_test(self):
-        """Helper to set up the migration module for testing."""
-        # We need to import after setting up the environment
-        # Since the module runs code at import time, we'll test the functions directly
-        import importlib.util
-        spec = importlib.util.spec_from_file_location(
-            "inference_worker", 
-            os.path.join(os.path.dirname(__file__), '..', 'python', 'inference_worker.py')
+@pytest.fixture
+def migration_logger(monkeypatch):
+    """Capture production log calls emitted by the migration."""
+    mock = MagicMock()
+    monkeypatch.setattr(inference_worker, "logger", mock)
+    return mock
+
+
+class TestMissingLegacyDirectory:
+    """Case 1: legacy directory does not exist."""
+
+    def test_no_crash_and_nothing_created(self, migration_env, migration_logger):
+        import shutil
+
+        shutil.rmtree(migration_env.legacy_dir)
+        assert not migration_env.legacy_dir.exists()
+
+        inference_worker._migrate_legacy_startup_state()
+
+        # The unified directory is untouched and the legacy directory is
+        # not resurrected by the migration.
+        assert os.listdir(migration_env.unified_dir) == []
+        assert not migration_env.legacy_dir.exists()
+
+    def test_missing_legacy_base_is_noop(self, tmp_path, monkeypatch):
+        """Even the APPDATA base itself may be absent: same no-op."""
+        absent_base = tmp_path / "nowhere"
+        unified_dir = tmp_path / "unified"
+        unified_dir.mkdir()
+        monkeypatch.setenv("APPDATA", str(absent_base))
+        monkeypatch.setattr(inference_worker, "app_data_dir", str(unified_dir))
+
+        inference_worker._migrate_legacy_startup_state()
+
+        assert os.listdir(unified_dir) == []
+
+
+class TestMissingOrEmptyWarmupFlag:
+    """Case 2: the legacy flag file is missing or empty."""
+
+    def test_empty_flag_migrated_as_is(self, migration_env):
+        legacy_flag = migration_env.legacy_dir / "warmup-complete"
+        legacy_flag.write_text("")
+        assert legacy_flag.stat().st_size == 0
+
+        inference_worker._migrate_legacy_startup_state()
+
+        migrated = migration_env.unified_dir / "warmup-complete"
+        assert migrated.exists()
+        assert migrated.stat().st_size == 0
+
+    def test_missing_flag_migrates_nothing(self, migration_env):
+        """Legacy directory exists but contains no flag files."""
+        (migration_env.legacy_dir / "notes.txt").write_text("not a flag")
+
+        inference_worker._migrate_legacy_startup_state()
+
+        assert os.listdir(migration_env.unified_dir) == []
+
+
+class TestCorruptedLegacyFlagContent:
+    """Case 3: the legacy flag contains corrupted/binary data.
+
+    Production reads the flag in text mode with encoding='utf-8', so
+    non-UTF-8 bytes raise UnicodeDecodeError inside the per-flag try block:
+    the failure is logged as a warning, nothing is migrated, and the run is
+    non-fatal.
+    """
+
+    def test_non_utf8_content_skipped_with_warning(self, migration_env, migration_logger):
+        corrupted = b"\x00\x01\x02\xff\xfe\xfd"
+        legacy_flag = migration_env.legacy_dir / "warmup-complete"
+        legacy_flag.write_bytes(corrupted)
+
+        inference_worker._migrate_legacy_startup_state()
+
+        assert not (migration_env.unified_dir / "warmup-complete").exists()
+        assert legacy_flag.read_bytes() == corrupted
+        assert migration_logger.warning.called
+
+    def test_valid_unicode_content_round_trips(self, migration_env):
+        content = "warmup ✓ terminé — 完成"
+        legacy_flag = migration_env.legacy_dir / "warmup-complete"
+        legacy_flag.write_text(content, encoding="utf-8")
+
+        inference_worker._migrate_legacy_startup_state()
+
+        assert (migration_env.unified_dir / "warmup-complete").read_text(
+            encoding="utf-8"
+        ) == content
+
+
+class TestPermissionDeniedReadingLegacyFlag:
+    """Case 4: permission denied while reading the legacy flag.
+
+    builtins.open is selectively wrapped (only the blocked legacy flag
+    raises PermissionError) so the real code path, real files, and real
+    writes for the other flag are exercised.
+    """
+
+    def test_denied_flag_skipped_other_flag_still_migrates(
+        self, migration_env, monkeypatch, migration_logger
+    ):
+        blocked = migration_env.legacy_dir / "warmup-complete"
+        blocked.write_text("secret content")
+        readable = migration_env.legacy_dir / "warmup_completed"
+        readable.write_text("valid content")
+        real_open = builtins.open
+        blocked_posix = str(blocked)
+
+        def denying_open(path, *args, **kwargs):
+            if os.fspath(path) == blocked_posix:
+                raise PermissionError(f"Permission denied: {path}")
+            return real_open(path, *args, **kwargs)
+
+        monkeypatch.setattr(builtins, "open", denying_open)
+
+        inference_worker._migrate_legacy_startup_state()
+
+        # The readable legacy flag still migrated to the new name.
+        assert (migration_env.unified_dir / "warmup-complete").read_text() == (
+            "valid content"
         )
-        module = importlib.util.module_from_spec(spec)
-        
-        # Mock the environment to use our test directories
-        with patch.dict(os.environ, {'ELECTRON_USER_DATA_PATH': self.unified_dir}):
-            try:
-                spec.loader.exec_module(module)
-            except Exception:
-                # Module may fail to fully load due to missing dependencies,
-                # but we can still test the migration functions
-                pass
-        
-        return module
-
-    def test_case_1_missing_legacy_directory(self):
-        """
-        Case 1: Missing legacy directory
-        
-        When the legacy directory doesn't exist, migration should:
-        - Not crash
-        - Simply return without attempting any file operations
-        - Not create the legacy directory
-        - Log appropriate message (if logger available)
-        """
-        # Ensure legacy directory does NOT exist
-        self.assertFalse(os.path.exists(self.legacy_dir))
-        
-        # Import and test the migration function directly
-        import importlib.util
-        spec = importlib.util.spec_from_file_location(
-            "test_inference_worker",
-            os.path.join(os.path.dirname(__file__), '..', 'python', 'inference_worker.py')
-        )
-        
-        # Read and exec only the migration functions
-        with open(os.path.join(os.path.dirname(__file__), '..', 'python', 'inference_worker.py'), 'r') as f:
-            source = f.read()
-        
-        # Extract just the migration-related code
-        test_globals = {
-            'os': os,
-            'app_data_dir': self.unified_dir,
-            'logger': MagicMock(),
-        }
-        
-        # Define the functions we need to test
-        exec('''
-def _get_legacy_app_data_dir() -> str:
-    appdata = os.getenv('APPDATA')
-    if appdata:
-        return os.path.join(appdata, 'radiology-electron')
-    else:
-        return os.path.join(os.path.expanduser('~'), '.config', 'radiology-electron')
-
-def _migrate_legacy_startup_state() -> None:
-    legacy_dir = _get_legacy_app_data_dir()
-    
-    if os.path.normpath(app_data_dir) == os.path.normpath(legacy_dir):
-        return
-    
-    electron_provided = os.path.normpath(app_data_dir) != os.path.normpath(legacy_dir)
-    
-    if not electron_provided:
-        return
-    
-    legacy_flags = [
-        ('warmup-complete', 'warmup-complete'),
-        ('warmup_completed', 'warmup-complete'),
-    ]
-    
-    migrated_any = False
-    
-    for legacy_name, new_name in legacy_flags:
-        legacy_path = os.path.join(legacy_dir, legacy_name)
-        new_path = os.path.join(app_data_dir, new_name)
-        
-        if os.path.exists(legacy_path) and not os.path.exists(new_path):
-            try:
-                with open(legacy_path, 'r', encoding='utf-8') as f:
-                    content = f.read()
-                
-                temp_path = new_path + '.tmp'
-                with open(temp_path, 'w', encoding='utf-8') as f:
-                    f.write(content)
-                    f.flush()
-                    os.fsync(f.fileno())
-                
-                os.replace(temp_path, new_path)
-                
-                logger.info(f"Migrated startup state: {legacy_name}")
-                migrated_any = True
-                
-            except Exception as e:
-                logger.warning(f"Failed to migrate legacy startup state ({legacy_name}): {e}")
-    
-    if migrated_any:
-        logger.info("Legacy startup state migration completed")
-''', test_globals)
-        
-        # Set the legacy dir to our non-existent test path
-        with patch.dict(os.environ, {'APPDATA': os.path.join(self.test_dir, 'nonexistent_parent')}):
-            # Run migration - should not crash
-            try:
-                test_globals['app_data_dir'] = self.unified_dir
-                test_globals['_migrate_legacy_startup_state']()
-            except Exception as e:
-                self.fail(f"Migration crashed with missing legacy directory: {e}")
-        
-        # Verify unified directory is still empty (nothing created)
-        self.assertEqual(os.listdir(self.unified_dir), [])
-        
-        print("[PASS] Case 1: Missing legacy directory handled gracefully")
-
-    def test_case_2_missing_or_empty_warmup_flag(self):
-        """
-        Case 2: Missing or empty warmup flag file
-        
-        When the warmup flag file is missing or empty:
-        - Migration should not crash
-        - Empty files should be migrated as-is (valid state)
-        - Missing files should be skipped
-        """
-        # Create legacy directory
-        os.makedirs(self.legacy_dir, exist_ok=True)
-        
-        # Test 2a: Empty warmup flag file
-        empty_flag_path = os.path.join(self.legacy_dir, 'warmup-complete')
-        with open(empty_flag_path, 'w') as f:
-            pass  # Create empty file
-        
-        # Verify file is empty
-        self.assertEqual(os.path.getsize(empty_flag_path), 0)
-        
-        # Simulate migration
-        test_globals = {
-            'os': os,
-            'app_data_dir': self.unified_dir,
-            'logger': MagicMock(),
-        }
-        
-        exec('''
-def _migrate_legacy_startup_state(legacy_dir, unified_dir) -> None:
-    legacy_flags = [
-        ('warmup-complete', 'warmup-complete'),
-        ('warmup_completed', 'warmup-complete'),
-    ]
-    
-    for legacy_name, new_name in legacy_flags:
-        legacy_path = os.path.join(legacy_dir, legacy_name)
-        new_path = os.path.join(unified_dir, new_name)
-        
-        if os.path.exists(legacy_path) and not os.path.exists(new_path):
-            try:
-                with open(legacy_path, 'r', encoding='utf-8') as f:
-                    content = f.read()
-                
-                temp_path = new_path + '.tmp'
-                with open(temp_path, 'w', encoding='utf-8') as f:
-                    f.write(content)
-                    f.flush()
-                    os.fsync(f.fileno())
-                
-                os.replace(temp_path, new_path)
-                logger.info(f"Migrated: {legacy_name}")
-                
-            except Exception as e:
-                logger.warning(f"Failed to migrate {legacy_name}: {e}")
-''', test_globals)
-        
-        try:
-            test_globals['_migrate_legacy_startup_state'](self.legacy_dir, self.unified_dir)
-        except Exception as e:
-            self.fail(f"Migration crashed with empty warmup flag: {e}")
-        
-        # Verify empty file was migrated
-        migrated_path = os.path.join(self.unified_dir, 'warmup-complete')
-        self.assertTrue(os.path.exists(migrated_path))
-        self.assertEqual(os.path.getsize(migrated_path), 0)
-        
-        # Test 2b: Missing warmup flag file (directory exists but no flag)
-        os.remove(empty_flag_path)  # Remove the flag
-        os.remove(migrated_path)  # Clean up unified dir
-        
-        try:
-            test_globals['_migrate_legacy_startup_state'](self.legacy_dir, self.unified_dir)
-        except Exception as e:
-            self.fail(f"Migration crashed with missing warmup flag: {e}")
-        
-        # Verify nothing was created
-        self.assertEqual(os.listdir(self.unified_dir), [])
-        
-        print("[PASS] Case 2: Missing and empty warmup flags handled correctly")
-
-    def test_case_3_corrupted_legacy_flag_content(self):
-        """
-        Case 3: Corrupted legacy flag content
-        
-        When the legacy flag contains corrupted/binary data:
-        - Migration should still proceed (file is copied as-is)
-        - No crash should occur
-        - Content should be preserved exactly (byte-for-byte)
-        """
-        # Create legacy directory with corrupted flag
-        os.makedirs(self.legacy_dir, exist_ok=True)
-        
-        corrupted_content = b'\x00\x01\x02\xff\xfe\xfd'  # Binary garbage
-        corrupted_flag_path = os.path.join(self.legacy_dir, 'warmup-complete')
-        with open(corrupted_flag_path, 'wb') as f:
-            f.write(corrupted_content)
-        
-        # Simulate migration
-        test_globals = {
-            'os': os,
-            'app_data_dir': self.unified_dir,
-            'logger': MagicMock(),
-        }
-        
-        exec('''
-def _migrate_legacy_startup_state(legacy_dir, unified_dir) -> None:
-    legacy_flags = [
-        ('warmup-complete', 'warmup-complete'),
-    ]
-    
-    for legacy_name, new_name in legacy_flags:
-        legacy_path = os.path.join(legacy_dir, legacy_name)
-        new_path = os.path.join(unified_dir, new_name)
-        
-        if os.path.exists(legacy_path) and not os.path.exists(new_path):
-            try:
-                # Read as bytes to handle corrupted content
-                with open(legacy_path, 'rb') as f:
-                    content = f.read()
-                
-                temp_path = new_path + '.tmp'
-                with open(temp_path, 'wb') as f:
-                    f.write(content)
-                    f.flush()
-                    os.fsync(f.fileno())
-                
-                os.replace(temp_path, new_path)
-                logger.info(f"Migrated: {legacy_name}")
-                
-            except Exception as e:
-                logger.warning(f"Failed to migrate {legacy_name}: {e}")
-''', test_globals)
-        
-        try:
-            test_globals['_migrate_legacy_startup_state'](self.legacy_dir, self.unified_dir)
-        except Exception as e:
-            self.fail(f"Migration crashed with corrupted flag content: {e}")
-        
-        # Verify corrupted content was migrated exactly
-        migrated_path = os.path.join(self.unified_dir, 'warmup-complete')
-        self.assertTrue(os.path.exists(migrated_path))
-        
-        with open(migrated_path, 'rb') as f:
-            migrated_content = f.read()
-        
-        self.assertEqual(migrated_content, corrupted_content)
-        
-        print("[PASS] Case 3: Corrupted flag content handled correctly")
-
-    def test_case_4_permission_denied_reading_legacy_flag(self):
-        """
-        Case 4: Permission denied when reading legacy flag
-        
-        When permission is denied reading the legacy flag:
-        - Migration should not crash
-        - Error should be logged
-        - Migration should continue (skip this file)
-        - Other files should still be processed
-        """
-        # Create legacy directory with files
-        os.makedirs(self.legacy_dir, exist_ok=True)
-        
-        # Create a readable second flag for testing continuation
-        readable_flag_path = os.path.join(self.legacy_dir, 'warmup_completed')
-        with open(readable_flag_path, 'w') as f:
-            f.write('valid content')
-        
-        # Create first flag that will simulate permission error
-        unreadable_flag_path = os.path.join(self.legacy_dir, 'warmup-complete')
-        with open(unreadable_flag_path, 'w') as f:
-            f.write('secret content')
-        
-        logger_mock = MagicMock()
-        
-        test_globals = {
-            'os': os,
-            'app_data_dir': self.unified_dir,
-            'logger': logger_mock,
-        }
-        
-        # Use a mock that simulates PermissionError on first file read
-        exec('''
-class PermissionErrorOnFirstFile:
-    """Simulates permission error on specific file."""
-    def __init__(self, blocked_path):
-        self.blocked_path = blocked_path
-    
-    def __call__(self, path, *args, **kwargs):
-        if path == self.blocked_path:
-            raise PermissionError(f"Permission denied: {path}")
-        return open(path, *args, **kwargs)
-
-def _migrate_legacy_startup_state(legacy_dir, unified_dir, mock_open) -> None:
-    legacy_flags = [
-        ('warmup-complete', 'warmup-complete'),
-        ('warmup_completed', 'warmup-complete'),
-    ]
-    
-    migrated_any = False
-    
-    for legacy_name, new_name in legacy_flags:
-        legacy_path = os.path.join(legacy_dir, legacy_name)
-        new_path = os.path.join(unified_dir, new_name)
-        
-        if os.path.exists(legacy_path) and not os.path.exists(new_path):
-            try:
-                with mock_open(legacy_path, 'r', encoding='utf-8') as f:
-                    content = f.read()
-                
-                temp_path = new_path + '.tmp'
-                with open(temp_path, 'w', encoding='utf-8') as f:
-                    f.write(content)
-                    f.flush()
-                    os.fsync(f.fileno())
-                
-                os.replace(temp_path, new_path)
-                logger.info(f"Migrated: {legacy_name}")
-                migrated_any = True
-                
-            except PermissionError as e:
-                logger.warning(f"Permission denied reading {legacy_name}: {e}")
-            except Exception as e:
-                logger.warning(f"Failed to migrate {legacy_name}: {e}")
-    
-    if migrated_any:
-        logger.info("Migration completed")
-''', test_globals)
-        
-        # Create mock that blocks first file
-        mock_opener = type('MockOpener', (), {
-            '__init__': lambda self, blocked: setattr(self, 'blocked', blocked),
-            '__call__': lambda self, path, *args, **kwargs: (_ for _ in ()).throw(PermissionError(f"Permission denied: {path}")) if path == self.blocked else open(path, *args, **kwargs)
-        })(unreadable_flag_path)
-        
-        try:
-            test_globals['_migrate_legacy_startup_state'](self.legacy_dir, self.unified_dir, mock_opener)
-        except Exception as e:
-            self.fail(f"Migration crashed with permission denied: {e}")
-        
-        # Verify the readable flag was still migrated (continuation worked)
-        migrated_path = os.path.join(self.unified_dir, 'warmup-complete')
-        self.assertTrue(os.path.exists(migrated_path))
-        
-        with open(migrated_path, 'r') as f:
-            self.assertEqual(f.read(), 'valid content')
-        
-        # Verify warning was logged for permission denied
-        self.assertTrue(logger_mock.warning.called,
-                       "Expected warning to be logged for permission denied")
-        
-        print("[PASS] Case 4: Permission denied handled gracefully with continuation")
-
-    def test_case_5_unrelated_extra_files_in_legacy_directory(self):
-        """
-        Case 5: Unrelated extra files in legacy directory
-        
-        When the legacy directory contains files other than warmup flags:
-        - Only warmup flags should be migrated
-        - Unrelated files should NOT be migrated
-        - No crash should occur
-        """
-        # Create legacy directory with mixed files
-        os.makedirs(self.legacy_dir, exist_ok=True)
-        
-        # Create valid warmup flag
-        warmup_flag_path = os.path.join(self.legacy_dir, 'warmup-complete')
-        with open(warmup_flag_path, 'w') as f:
-            f.write('warmup done')
-        
-        # Create unrelated files that should NOT be migrated
-        unrelated_files = [
-            'user_vocab.json',
-            'settings.ini',
-            'cache.db',
-            'random_file.txt',
-            'important_data.bin',
-            'config.xml',
+        # The unreadable flag was never copied.
+        assert blocked.read_text() == "secret content"
+        # The failure was logged, not raised.
+        assert migration_logger.warning.called
+        warning_messages = [
+            str(call.args[0]) for call in migration_logger.warning.call_args_list
         ]
-        
+        assert any("warmup-complete" in m for m in warning_messages)
+
+
+class TestUnrelatedFilesInLegacyDirectory:
+    """Case 5: only the known warmup flags migrate; nothing else moves."""
+
+    def test_unrelated_files_and_subdirectories_ignored(self, migration_env):
+        legacy = migration_env.legacy_dir
+        (legacy / "warmup-complete").write_text("warmup done")
+        unrelated_files = [
+            "user_vocab.json",
+            "settings.ini",
+            "cache.db",
+            "random_file.txt",
+            "important_data.bin",
+            "config.xml",
+        ]
         for filename in unrelated_files:
-            filepath = os.path.join(self.legacy_dir, filename)
-            with open(filepath, 'w') as f:
-                f.write(f'content of {filename}')
-        
-        # Create subdirectory (should not be migrated)
-        subdir_path = os.path.join(self.legacy_dir, 'subdir')
-        os.makedirs(subdir_path)
-        with open(os.path.join(subdir_path, 'nested.txt'), 'w') as f:
-            f.write('nested content')
-        
-        logger_mock = MagicMock()
-        
-        test_globals = {
-            'os': os,
-            'app_data_dir': self.unified_dir,
-            'logger': logger_mock,
-        }
-        
-        exec('''
-def _migrate_legacy_startup_state(legacy_dir, unified_dir) -> None:
-    # ONLY these specific flag files should be migrated
-    legacy_flags = [
-        ('warmup-complete', 'warmup-complete'),
-        ('warmup_completed', 'warmup-complete'),
-    ]
-    
-    for legacy_name, new_name in legacy_flags:
-        legacy_path = os.path.join(legacy_dir, legacy_name)
-        new_path = os.path.join(unified_dir, new_name)
-        
-        # Only migrate if it's specifically a warmup flag we know about
-        if os.path.exists(legacy_path) and not os.path.exists(new_path):
-            try:
-                with open(legacy_path, 'r', encoding='utf-8') as f:
-                    content = f.read()
-                
-                temp_path = new_path + '.tmp'
-                with open(temp_path, 'w', encoding='utf-8') as f:
-                    f.write(content)
-                    f.flush()
-                    os.fsync(f.fileno())
-                
-                os.replace(temp_path, new_path)
-                logger.info(f"Migrated startup state: {legacy_name}")
-                
-            except Exception as e:
-                logger.warning(f"Failed to migrate {legacy_name}: {e}")
-''', test_globals)
-        
-        try:
-            test_globals['_migrate_legacy_startup_state'](self.legacy_dir, self.unified_dir)
-        except Exception as e:
-            self.fail(f"Migration crashed with unrelated files present: {e}")
-        
-        # Verify only warmup flag was migrated
-        unified_files = set(os.listdir(self.unified_dir))
-        
-        self.assertIn('warmup-complete', unified_files,
-                     "warmup-complete should be migrated")
-        
-        # Verify NO unrelated files were migrated
+            (legacy / filename).write_text(f"content of {filename}")
+        subdir = legacy / "subdir"
+        subdir.mkdir()
+        (subdir / "nested.txt").write_text("nested content")
+
+        inference_worker._migrate_legacy_startup_state()
+
+        unified_names = set(os.listdir(migration_env.unified_dir))
+        assert unified_names == {"warmup-complete"}
         for filename in unrelated_files:
-            self.assertNotIn(filename, unified_files,
-                           f"Unrelated file {filename} should NOT be migrated")
-        
-        # Verify subdirectory was not migrated
-        self.assertNotIn('subdir', unified_files,
-                        "Subdirectory should NOT be migrated")
-        
-        print("[PASS] Case 5: Unrelated files correctly ignored")
+            assert (legacy / filename).exists()
 
 
-class TestRollbackSafety(unittest.TestCase):
-    """Additional tests for rollback safety guarantees."""
+class TestRollbackSafety:
+    """Case 6: the legacy flag is intentionally preserved after migration."""
 
-    def setUp(self):
-        self.test_dir = tempfile.mkdtemp(prefix="rollback_test_")
-        self.legacy_dir = os.path.join(self.test_dir, "legacy")
-        self.unified_dir = os.path.join(self.test_dir, "unified")
-        os.makedirs(self.legacy_dir, exist_ok=True)
-        os.makedirs(self.unified_dir, exist_ok=True)
+    def test_legacy_file_preserved_with_content_intact(self, migration_env, migration_logger):
+        legacy_flag = migration_env.legacy_dir / "warmup-complete"
+        legacy_flag.write_text("warmup completed successfully")
 
-    def tearDown(self):
-        def on_rm_error(func, path, exc_info):
-            os.chmod(path, stat.S_IWRITE)
-            func(path)
-        shutil.rmtree(self.test_dir, onerror=on_rm_error)
+        inference_worker._migrate_legacy_startup_state()
 
-    def test_legacy_file_preserved_after_migration(self):
-        """
-        Rollback safety: Legacy file must be preserved after migration.
-        
-        This ensures users can roll back to older versions without losing state.
-        """
-        # Create legacy flag
-        legacy_flag_path = os.path.join(self.legacy_dir, 'warmup-complete')
-        with open(legacy_flag_path, 'w') as f:
-            f.write('warmup completed successfully')
-        
-        logger_mock = MagicMock()
-        
-        test_globals = {
-            'os': os,
-            'app_data_dir': self.unified_dir,
-            'logger': logger_mock,
-        }
-        
-        exec('''
-def _migrate_legacy_startup_state(legacy_dir, unified_dir) -> None:
-    legacy_flags = [
-        ('warmup-complete', 'warmup-complete'),
-    ]
-    
-    for legacy_name, new_name in legacy_flags:
-        legacy_path = os.path.join(legacy_dir, legacy_name)
-        new_path = os.path.join(unified_dir, new_name)
-        
-        if os.path.exists(legacy_path) and not os.path.exists(new_path):
-            try:
-                with open(legacy_path, 'r', encoding='utf-8') as f:
-                    content = f.read()
-                
-                temp_path = new_path + '.tmp'
-                with open(temp_path, 'w', encoding='utf-8') as f:
-                    f.write(content)
-                    f.flush()
-                    os.fsync(f.fileno())
-                
-                os.replace(temp_path, new_path)
-                
-                # INTENTIONALLY DO NOT REMOVE LEGACY FILE (rollback safety)
-                logger.info(f"Migrated (legacy preserved): {legacy_name}")
-                
-            except Exception as e:
-                logger.warning(f"Failed to migrate: {e}")
-''', test_globals)
-        
-        test_globals['_migrate_legacy_startup_state'](self.legacy_dir, self.unified_dir)
-        
-        # Verify legacy file still exists
-        self.assertTrue(os.path.exists(legacy_flag_path),
-                       "Legacy file must be preserved for rollback safety")
-        
-        # Verify content is intact
-        with open(legacy_flag_path, 'r') as f:
-            self.assertEqual(f.read(), 'warmup completed successfully')
-        
-        print("[PASS] Rollback safety verified: Legacy file preserved")
+        assert legacy_flag.exists()
+        assert legacy_flag.read_text() == "warmup completed successfully"
+        assert (migration_env.unified_dir / "warmup-complete").read_text() == (
+            "warmup completed successfully"
+        )
+        assert any(
+            "rollback-safe" in str(call.args[0])
+            for call in migration_logger.info.call_args_list
+        )
 
-    def test_idempotent_migration(self):
-        """
-        Migration should be idempotent - running twice should not cause issues.
-        """
-        # Create legacy flag
-        legacy_flag_path = os.path.join(self.legacy_dir, 'warmup-complete')
-        with open(legacy_flag_path, 'w') as f:
-            f.write('warmup state')
-        
-        logger_mock = MagicMock()
-        
-        test_globals = {
-            'os': os,
-            'app_data_dir': self.unified_dir,
-            'logger': logger_mock,
-        }
-        
-        exec('''
-def _migrate_legacy_startup_state(legacy_dir, unified_dir) -> None:
-    legacy_flags = [
-        ('warmup-complete', 'warmup-complete'),
-    ]
-    
-    for legacy_name, new_name in legacy_flags:
-        legacy_path = os.path.join(legacy_dir, legacy_name)
-        new_path = os.path.join(unified_dir, new_name)
-        
-        # Check: only migrate if new location doesn't have it
-        if os.path.exists(legacy_path) and not os.path.exists(new_path):
-            try:
-                with open(legacy_path, 'r', encoding='utf-8') as f:
-                    content = f.read()
-                
-                temp_path = new_path + '.tmp'
-                with open(temp_path, 'w', encoding='utf-8') as f:
-                    f.write(content)
-                    f.flush()
-                    os.fsync(f.fileno())
-                
-                os.replace(temp_path, new_path)
-                logger.info(f"Migrated: {legacy_name}")
-                
-            except Exception as e:
-                logger.warning(f"Failed to migrate: {e}")
-        else:
-            logger.debug(f"Skipping {legacy_name}: already exists or source missing")
-''', test_globals)
-        
-        migrate_func = test_globals['_migrate_legacy_startup_state']
-        
-        # Run migration first time
-        migrate_func(self.legacy_dir, self.unified_dir)
-        
-        # Verify file was migrated
-        migrated_path = os.path.join(self.unified_dir, 'warmup-complete')
-        self.assertTrue(os.path.exists(migrated_path))
-        
-        # Modify the migrated file to detect if it gets overwritten
-        with open(migrated_path, 'w') as f:
-            f.write('modified state')
-        
-        # Run migration second time - should not overwrite
-        migrate_func(self.legacy_dir, self.unified_dir)
-        
-        # Verify file was NOT overwritten (idempotent behavior)
-        with open(migrated_path, 'r') as f:
-            content = f.read()
-        
-        self.assertEqual(content, 'modified state',
-                        "Second migration should not overwrite existing file")
-        
-        print("[PASS] Idempotent migration verified")
+    def test_no_temp_files_left_behind(self, migration_env):
+        (migration_env.legacy_dir / "warmup-complete").write_text("done")
+
+        inference_worker._migrate_legacy_startup_state()
+
+        leftovers = [p.name for p in migration_env.unified_dir.iterdir() if p.suffix == ".tmp"]
+        assert leftovers == []
 
 
-if __name__ == '__main__':
-    # Run tests with verbose output
-    unittest.main(verbosity=2)
+class TestIdempotency:
+    """Case 7: running migration twice never overwrites the unified flag."""
+
+    def test_second_run_does_not_overwrite(self, migration_env):
+        legacy_flag = migration_env.legacy_dir / "warmup-complete"
+        legacy_flag.write_text("warmup state")
+
+        inference_worker._migrate_legacy_startup_state()
+        unified_flag = migration_env.unified_dir / "warmup-complete"
+        assert unified_flag.exists()
+
+        unified_flag.write_text("modified state")
+        inference_worker._migrate_legacy_startup_state()
+
+        assert unified_flag.read_text() == "modified state"
+
+
+class TestLegacyFlagNameMigration:
+    """Case 8: the old flag name migrates to the new name."""
+
+    def test_warmup_completed_renamed_to_warmup_complete(self, migration_env, migration_logger):
+        (migration_env.legacy_dir / "warmup_completed").write_text("old format flag")
+
+        inference_worker._migrate_legacy_startup_state()
+
+        assert (migration_env.unified_dir / "warmup-complete").read_text() == (
+            "old format flag"
+        )
+        # The old-name file stays in the legacy location (rollback safety).
+        assert (migration_env.legacy_dir / "warmup_completed").read_text() == (
+            "old format flag"
+        )
+        assert not (migration_env.unified_dir / "warmup_completed").exists()
+
+    def test_new_format_wins_when_both_exist(self, migration_env):
+        """Both legacy names present: 'warmup-complete' migrates first, and
+        'warmup_completed' is then skipped because the target exists."""
+        legacy = migration_env.legacy_dir
+        (legacy / "warmup-complete").write_text("new format flag")
+        (legacy / "warmup_completed").write_text("old format flag")
+
+        inference_worker._migrate_legacy_startup_state()
+
+        assert (migration_env.unified_dir / "warmup-complete").read_text() == (
+            "new format flag"
+        )
+
+
+class TestSameLocationNoop:
+    """Case 9: unified path IS the legacy path -> nothing to migrate."""
+
+    def test_same_dir_is_noop_even_with_flags_present(
+        self, tmp_path, monkeypatch, migration_logger
+    ):
+        legacy_base = tmp_path / "legacy_appdata"
+        legacy_dir = legacy_base / "radiology-electron"
+        legacy_dir.mkdir(parents=True)
+        (legacy_dir / "warmup-complete").write_text("already here")
+        unified_dir = tmp_path / "unified"
+        unified_dir.mkdir()
+
+        monkeypatch.setenv("APPDATA", str(legacy_base))
+        monkeypatch.setattr(inference_worker, "app_data_dir", str(legacy_dir))
+
+        inference_worker._migrate_legacy_startup_state()
+
+        # Early return: nothing written anywhere, no migration logs.
+        assert os.listdir(unified_dir) == []
+        assert (legacy_dir / "warmup-complete").read_text() == "already here"
+        assert not migration_logger.info.called

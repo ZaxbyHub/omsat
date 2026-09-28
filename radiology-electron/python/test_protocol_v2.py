@@ -17,7 +17,7 @@ from unittest.mock import patch
 import inference_worker as iw
 
 
-def _envelope(req_id, req_type, payload=None, **extra):
+def _request_envelope(req_id, req_type, payload=None, **extra):
     env = {"id": req_id, "type": req_type, "payload": payload or {}, "v": 1}
     env.update(extra)
     return env
@@ -46,7 +46,7 @@ class TestEnvelopeCorrelation(unittest.TestCase):
         can therefore never settle the wrong pending request — the v1 defect
         where any first line resolved the pending listener is structurally
         impossible under v2."""
-        ping_resp = iw.handle_v2_request(_envelope("ping-1", "ping"))
+        ping_resp = iw.handle_v2_request(_request_envelope("ping-1", "ping"))
         self.assertEqual(ping_resp["id"], "ping-1")
         self.assertEqual(ping_resp["type"], "result")
         self.assertEqual(ping_resp["payload"].get("status"), "pong")
@@ -60,7 +60,7 @@ class TestEnvelopeCorrelation(unittest.TestCase):
                 wav = _make_wav_bytes([0.0] * 64)
                 iw.sys.stdin = _FakeStdin(wav)
                 try:
-                    tr_resp = iw.handle_v2_request(_envelope("tr-1", "transcribe-chunk", bytes=len(wav)))
+                    tr_resp = iw.handle_v2_request(_request_envelope("tr-1", "transcribe-chunk", bytes=len(wav)))
                 finally:
                     sys.stdin = sys.__stdin__
 
@@ -72,7 +72,7 @@ class TestEnvelopeCorrelation(unittest.TestCase):
         self.assertNotEqual(tr_resp["payload"].get("status"), "pong")
 
     def test_unknown_type_is_correlated_error(self):
-        resp = iw.handle_v2_request(_envelope("weird-1", "warp_drive"))
+        resp = iw.handle_v2_request(_request_envelope("weird-1", "warp_drive"))
         self.assertEqual(resp["id"], "weird-1")
         self.assertEqual(resp["type"], "error")
         self.assertEqual(resp["payload"].get("code"), "INVALID_ACTION")
@@ -106,7 +106,7 @@ class TestBinaryFraming(unittest.TestCase):
             with patch.object(iw, "preprocess_audio", side_effect=fake_preprocess):
                 with patch.object(iw, "transcribe", side_effect=fake_transcribe):
                     resp = iw.handle_v2_request(
-                        _envelope("frame-1", "transcribe-chunk", bytes=len(wav))
+                        _request_envelope("frame-1", "transcribe-chunk", bytes=len(wav))
                     )
             # The stream must be positioned exactly at the next envelope line.
             next_line = iw.sys.stdin.buffer.readline()
@@ -135,7 +135,7 @@ class TestBinaryFraming(unittest.TestCase):
         AC2 desync recovery)."""
         wav = _make_wav_bytes([0.0] * 32)
         garbage = b"\xff" * len(wav)  # right size, undecodable content
-        next_env = json.dumps(_envelope("after-1", "ping")).encode() + b"\n"
+        next_env = json.dumps(_request_envelope("after-1", "ping")).encode() + b"\n"
         stream = garbage + next_env
         iw.sys.stdin = _FakeStdin(stream)
         try:
@@ -143,7 +143,7 @@ class TestBinaryFraming(unittest.TestCase):
                 iw, "preprocess_audio", side_effect=ValueError("bad wav")
             ):
                 resp = iw.handle_v2_request(
-                    _envelope("bad-1", "transcribe-chunk", bytes=len(garbage))
+                    _request_envelope("bad-1", "transcribe-chunk", bytes=len(garbage))
                 )
             rest = iw.sys.stdin.buffer.read()
         finally:
@@ -158,12 +158,12 @@ class TestBinaryFraming(unittest.TestCase):
         """An announced frame above the size cap is drained (bytes discarded,
         boundary preserved), never buffered (issue #12 desync recovery)."""
         payload = b"x" * 128
-        next_env = json.dumps(_envelope("after-2", "ping")).encode() + b"\n"
+        next_env = json.dumps(_request_envelope("after-2", "ping")).encode() + b"\n"
         iw.sys.stdin = _FakeStdin(payload + next_env)
         try:
             with patch.object(iw, "_MAX_AUDIO_FRAME_BYTES", 64):
                 resp = iw.handle_v2_request(
-                    _envelope("big-1", "transcribe-chunk", bytes=len(payload))
+                    _request_envelope("big-1", "transcribe-chunk", bytes=len(payload))
                 )
             rest = iw.sys.stdin.buffer.read()
         finally:
@@ -174,12 +174,12 @@ class TestBinaryFraming(unittest.TestCase):
     def test_short_read_reports_error(self):
         iw.sys.stdin = _FakeStdin(b"only-nine")
         try:
-            resp = iw.handle_v2_request(_envelope("short-1", "transcribe-chunk", bytes=100))
+            resp = iw.handle_v2_request(_request_envelope("short-1", "transcribe-chunk", bytes=100))
         finally:
             sys.stdin = sys.__stdin__
         self.assertEqual(resp["payload"].get("code"), "AUDIO_FRAME_SHORT_READ")
 
-    def test_missing_frame_bytes_resync_to_next_envelope(self):
+    def test_missing_frame_bytes_resync_to_next_request_envelope(self):
         """Final-critic regression (issue #12): after a frame whose payload is
         corrupt (or whose announced bytes were never really audio — a sender
         bug), the recovery must skip forward past the mangled region —
@@ -200,7 +200,7 @@ class TestBinaryFraming(unittest.TestCase):
                 iw, "preprocess_audio", side_effect=ValueError("bad wav")
             ):
                 err = iw.handle_v2_request(
-                    _envelope("trunc-1", "transcribe-chunk", bytes=100)
+                    _request_envelope("trunc-1", "transcribe-chunk", bytes=100)
                 )
                 recovered = None
                 if err.get("payload", {}).get("code") in (
@@ -234,7 +234,7 @@ class TestBinaryFraming(unittest.TestCase):
                 iw, "preprocess_audio", side_effect=ValueError("bad wav")
             ):
                 err = iw.handle_v2_request(
-                    _envelope("trunc-2", "transcribe-chunk", bytes=100)
+                    _request_envelope("trunc-2", "transcribe-chunk", bytes=100)
                 )
                 recovered = iw._resync_to_envelope()
         finally:
@@ -257,7 +257,7 @@ class TestBinaryFraming(unittest.TestCase):
         leftover = base / "omsat_leftover.wav"
         leftover.write_bytes(b"RIFF----")
         self.assertTrue(leftover.exists())
-        resp = iw.handle_v2_request(_envelope("bye-1", "shutdown"))
+        resp = iw.handle_v2_request(_request_envelope("bye-1", "shutdown"))
         self.assertEqual(resp["payload"].get("shutdown"), True)
         self.assertFalse(leftover.exists(), "shutdown must sweep temp_audio")
 

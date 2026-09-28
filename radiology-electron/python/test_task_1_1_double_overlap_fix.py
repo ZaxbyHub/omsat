@@ -225,15 +225,14 @@ class TestFunctionSignatures(unittest.TestCase):
         """
         node = self.functions.get('transcribe')
         self.assertIsNotNone(node, "transcribe should exist")
-        
+
         args = node.args
         arg_names = [arg.arg for arg in args.args]
-        
-        # Should have expected parameters
-        expected_params = ['audio_path', 'pcm_data', 'decoding_config']
-        for param in expected_params:
-            self.assertIn(param, arg_names,
-                f"transcribe should have '{param}' parameter")
+
+        # Should have expected parameters (current 3-input audio contract)
+        expected_params = ['audio_path', 'pcm_data', 'audio_data']
+        self.assertEqual(arg_names, expected_params,
+            f"transcribe parameters should be {expected_params}, got {arg_names}")
 
 
 if __name__ == '__main__':

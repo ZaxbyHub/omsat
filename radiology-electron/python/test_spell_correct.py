@@ -6,8 +6,10 @@ phrases fall back to per-word lookup, exact (distance-0) vocabulary hits
 are preserved, and a re-segmentation mismatch falls back per-word.
 """
 
+import atexit
 import io
 import os
+import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -15,9 +17,14 @@ from unittest.mock import MagicMock
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-os.environ.setdefault(
-    "ELECTRON_USER_DATA_PATH", tempfile.mkdtemp(prefix="omsat-spell-")
-)
+# inference_worker resolves app_data_dir from ELECTRON_USER_DATA_PATH at
+# import time. Under pytest the conftest supplies that binding; create a
+# throwaway base ONLY when this module is the first importer and no caller
+# supplied one, and remove it at interpreter exit so nothing leaks either way.
+if "ELECTRON_USER_DATA_PATH" not in os.environ:
+    _OWN_SPELL_BASE = tempfile.mkdtemp(prefix="omsat-spell-")
+    os.environ["ELECTRON_USER_DATA_PATH"] = _OWN_SPELL_BASE
+    atexit.register(shutil.rmtree, _OWN_SPELL_BASE, ignore_errors=True)
 
 # symspellpy is an optional runtime dependency; medical_spell_correct imports
 # Verbosity from it inside its try block. Stub it when absent so the unit test
@@ -86,15 +93,22 @@ def _run(checker, text):
 
 
 def patch_symspell(checker):
-    """Point the module's lazy SymSpell singleton at the recorded fake."""
+    """Point the module's lazy SymSpell singleton at the recorded fake.
+
+    Restore the PREVIOUS sentinel on exit rather than hardcoding a value:
+    None means "not-yet-loaded" (a next call would retry the real load) and
+    False is the production load-FAILED sentinel (inference_worker.py:2852) —
+    clobbering False back to None would misstate a failed load as fresh.
+    """
 
     class _Ctx:
         def __enter__(self):
+            self._prev = iw._symspell
             iw._symspell = checker
             return self
 
         def __exit__(self, *exc):
-            iw._symspell = None
+            iw._symspell = self._prev
             return False
 
     return _Ctx()

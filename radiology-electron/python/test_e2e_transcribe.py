@@ -13,27 +13,33 @@ ELECTRON_USER_DATA_PATH must be set BEFORE inference_worker is imported:
 the worker resolves app_data_dir once at import time.
 """
 
+import atexit
 import importlib.util
 import os
+import shutil
 import sys
 import tempfile
 import unittest
 from types import SimpleNamespace
 
 # ELECTRON_USER_DATA_PATH must be set BEFORE inference_worker is first
-# imported (app_data_dir is resolved at import time). If another module in
-# the same pytest process imported the worker first, derive the base from
-# the already-resolved app_data_dir so every module shares one base.
+# imported (app_data_dir is resolved at import time). Under pytest the
+# conftest owns that binding; the conditional creation below only fires when
+# this module is the first importer AND no caller supplied a base, and the
+# directory it creates is registered for atexit removal so nothing leaks on
+# either path. The INFERENCE_BACKEND env var is NOT set here: the worker
+# captures it at import time (inference_worker.py:43) and the conftest pins
+# the module global per-test instead.
 if "inference_worker" in sys.modules:
     import inference_worker as iw
 
     _TEMP_BASE = iw.app_data_dir
 else:
-    os.environ.setdefault(
-        "ELECTRON_USER_DATA_PATH", tempfile.mkdtemp(prefix="omsat_e2e_")
-    )
-    os.environ.setdefault("INFERENCE_BACKEND", "sherpa")
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    if "ELECTRON_USER_DATA_PATH" not in os.environ:
+        _OWN_BASE = tempfile.mkdtemp(prefix="omsat_e2e_")
+        os.environ["ELECTRON_USER_DATA_PATH"] = _OWN_BASE
+        atexit.register(shutil.rmtree, _OWN_BASE, ignore_errors=True)
     import inference_worker as iw
 
     _TEMP_BASE = iw.app_data_dir
@@ -65,11 +71,17 @@ class _StubStream:
 class _StubRecognizer:
     """Post-VAD sherpa surface: create_stream/accept_waveform/decode_streams."""
 
+    def __init__(self, transcript=""):
+        # Production reads stream.result.text right after decode_streams
+        # (inference_worker.py:2755), so the stub decodes into this transcript.
+        self.transcript = transcript
+
     def create_stream(self):
         return _StubStream()
 
     def decode_streams(self, streams):
-        pass
+        for stream in streams:
+            stream.result.text = self.transcript
 
 
 def _wave_preprocess(audio_path=None, pcm_data=None):
@@ -107,18 +119,43 @@ class TestEndToEndTranscribe(unittest.TestCase):
             iw.load_model,
             iw._recognizer,
             iw.preprocess_audio,
+            iw._symspell,
+            iw._vad,
+            iw._last_transcript,
         )
+        # Register the restore BEFORE mutating anything, so a setUp failure
+        # mid-way cannot strand mutated globals into the next test.
+        self.addCleanup(self._restore)
         iw.load_model = lambda: None
         iw._recognizer = _StubRecognizer()
+        # Pin the production "unavailable" sentinels (both False, per
+        # inference_worker's lazy-init contract) so post-processing and the
+        # VAD gate are deterministic pass-throughs in every environment: no
+        # real SymSpell load attempt, no real Silero VAD gating the silence
+        # fixture down to "no speech". The transcript path stays real.
+        iw._symspell = False
+        iw._vad = False
+        iw._last_transcript = None
         if importlib.util.find_spec("soundfile") is None:
             iw.preprocess_audio = _wave_preprocess
-        self.addCleanup(self._restore)
 
     def _restore(self):
-        (iw.load_model, iw._recognizer, iw.preprocess_audio) = self._orig
+        (
+            iw.load_model,
+            iw._recognizer,
+            iw.preprocess_audio,
+            iw._symspell,
+            iw._vad,
+            iw._last_transcript,
+        ) = self._orig
 
     def test_absolute_path_from_main_accepted(self):
         """Main's exact request dict round-trips without INVALID_REQUEST_FORMAT."""
+        # Sentence-capitalized so the canned transcript is a fixed point of
+        # the REAL post-processing pipeline (cleanup_asr_artifacts capitalizes
+        # the first character); every other stage is a no-op on it.
+        canned_transcript = "No acute cardiopulmonary abnormality"
+        iw._recognizer = _StubRecognizer(transcript=canned_transcript)
         request = {"audio_path": self.wav_path}
         self.assertTrue(iw.validate_transcription_request(dict(request)))
         response = iw.handle_transcribe_request(dict(request))
@@ -126,6 +163,9 @@ class TestEndToEndTranscribe(unittest.TestCase):
         self.assertNotEqual(response.get("code"), "INVALID_REQUEST_FORMAT")
         self.assertNotIn("error", response)
         self.assertIn("text", response)
+        # The decoded transcript flows from stream.result.text (read at
+        # inference_worker.py:2755) through transcribe() into the response.
+        self.assertEqual(response.get("text"), canned_transcript)
 
     def test_absolute_outside_base_rejected_with_sandbox_code(self):
         """Out-of-base absolute paths surface the PATH_OUTSIDE_SANDBOX code."""

@@ -289,24 +289,27 @@ class TestIOErrorHandling(unittest.TestCase):
 
 class TestIOErrorLogging(unittest.TestCase):
     """Test that error messages are properly logged with context"""
-    
+
     def setUp(self):
         """Set up test fixtures"""
         self.temp_dir = tempfile.mkdtemp()
-        
+
         # Set up logging to capture
         self.log_stream = StringIO()
-        handler = logging.StreamHandler(self.log_stream)
-        
-        logger = logging.getLogger('inference_worker')
-        logger.setLevel(logging.DEBUG)
-        logger.addHandler(handler)
-        
+        self.log_handler = logging.StreamHandler(self.log_stream)
+
+        self.logger = logging.getLogger('inference_worker')
+        self.original_level = self.logger.level
+        self.logger.setLevel(logging.DEBUG)
+        self.logger.addHandler(self.log_handler)
+
     def tearDown(self):
-        """Clean up"""
-        logger = logging.getLogger('inference_worker')
-        logger.removeHandler(logging.StreamHandler(self.log_stream))
-        
+        """Clean up: remove THE handler reference installed in setUp (a fresh
+        StreamHandler instance would never match — removeHandler is by
+        identity) and restore the captured level."""
+        self.logger.removeHandler(self.log_handler)
+        self.logger.setLevel(self.original_level)
+
         if os.path.exists(self.temp_dir):
             shutil.rmtree(self.temp_dir, ignore_errors=True)
     
