@@ -123,6 +123,9 @@ class TestEndToEndTranscribe(unittest.TestCase):
             iw._vad,
             iw._last_transcript,
         )
+        # Register the restore BEFORE mutating anything, so a setUp failure
+        # mid-way cannot strand mutated globals into the next test.
+        self.addCleanup(self._restore)
         iw.load_model = lambda: None
         iw._recognizer = _StubRecognizer()
         # Pin the production "unavailable" sentinels (both False, per
@@ -135,7 +138,6 @@ class TestEndToEndTranscribe(unittest.TestCase):
         iw._last_transcript = None
         if importlib.util.find_spec("soundfile") is None:
             iw.preprocess_audio = _wave_preprocess
-        self.addCleanup(self._restore)
 
     def _restore(self):
         (

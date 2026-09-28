@@ -66,6 +66,8 @@ _INIT_CACHE_STATE = {
     "_abbreviations_size": -1,
     "_symspell": None,
     "_vad": None,
+    "_recognizer": None,
+    "_last_transcript": "",
 }
 
 

@@ -11,14 +11,6 @@ import inference_worker
 from inference_worker import transcribe, ctc_greedy_decode
 
 
-class _OvStyleResult:
-    """Minimal stand-in for the OpenVINO inference result: ctc_greedy_decode
-    unwraps a `.data` attribute (inference_worker.py:1668) exactly like this."""
-
-    def __init__(self, arr):
-        self.data = arr
-
-
 class _StubTokenizer:
     """Tokenizer stub matching the production decode call shape
     (tokens + skip_special_tokens, inference_worker.py:1713)."""

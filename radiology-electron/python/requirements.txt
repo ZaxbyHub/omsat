@@ -21,5 +21,5 @@ sherpa-onnx>=1.12.21
 # Post-processing: clinical spell correction
 symspellpy>=6.7.7
 
-# Profiling/benchmark scripts (profile_inference.py, test_replay.py)
+# Profiling/benchmark scripts (profile_inference.py, tools/replay_load.py)
 psutil>=5.9.0

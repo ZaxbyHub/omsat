@@ -6,6 +6,7 @@ This test directly analyzes the inference_worker.py startup logic
 to identify actual security vulnerabilities vs. theoretical concerns.
 """
 
+# Dev-only analysis utility (moved from python/test_deep_security_analysis.py, issue #21): not a test module, never collected by pytest; self-contained (does not import inference_worker).
 import os
 import sys
 import tempfile

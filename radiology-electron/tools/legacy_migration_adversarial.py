@@ -14,6 +14,7 @@ Attack Vectors:
 SECURITY CONSTRAINT: ONLY attack vectors — no happy path testing
 """
 
+# Dev-only adversarial-scenario utility (moved from python/test_adversarial_task_1_3.py, issue #21): not a test module, never collected by pytest; self-contained (simulates migration logic, does not import inference_worker).
 import os
 import sys
 import tempfile
