@@ -11,8 +11,8 @@ snapshot is emitted as an event/metrics envelope on stdout.
 
 import io
 import json
+import os
 import sys
-import tempfile
 from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -22,12 +22,38 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent))
 
 
-@pytest.fixture
-def iw():
-    """Import the worker module with a throwaway app-data directory."""
-    import os
+def _metrics_stats(**overrides):
+    """The real MetricsCollector.get_stats() shape — exactly the 9 keys of
+    inference_worker.py:1107-1133 — so cleanup-consumer stubs cannot drift
+    from the production contract."""
+    stats = {
+        "inference_count": 0,
+        "total_latency_ms": 0,
+        "average_latency_ms": 0,
+        "errors_count": 0,
+        "cache_hits": 0,
+        "cache_misses": 0,
+        "cache_hit_rate": 0,
+        "current_memory_mb": 0.0,
+        "peak_memory_mb": 0.0,
+    }
+    stats.update(overrides)
+    return stats
 
-    os.environ.setdefault("ELECTRON_USER_DATA_PATH", tempfile.mkdtemp(prefix="omsat-exit-"))
+
+@pytest.fixture
+def iw(tmp_path_factory):
+    """Import the worker module.
+
+    Under pytest the conftest binds ELECTRON_USER_DATA_PATH before the first
+    import; the guarded tmp_path_factory fallback keeps the fixture
+    self-contained without eagerly creating (and leaking) a temp dir on the
+    setdefault-hit path.
+    """
+    if "ELECTRON_USER_DATA_PATH" not in os.environ:
+        os.environ["ELECTRON_USER_DATA_PATH"] = str(
+            tmp_path_factory.mktemp("omsat-exit-")
+        )
     import inference_worker as worker
 
     yield worker
@@ -44,7 +70,9 @@ def _cleanup(iw, model=None):
     with patch.object(iw, "logger") as mock_logger, patch.object(
         iw, "_model", model
     ), patch.object(iw.CleanupManager, "execute_hooks", hooks), patch.object(
-        iw.MetricsCollector, "get_stats", MagicMock(return_value={"inferences": 1})
+        iw.MetricsCollector,
+        "get_stats",
+        MagicMock(return_value=_metrics_stats(inference_count=1)),
     ):
         with redirect_stdout(stdout):
             iw._cleanup_on_exit()
@@ -88,7 +116,9 @@ class TestCleanupRunsToCompletion:
         ), patch.object(
             iw.CleanupManager, "execute_hooks", hooks
         ), patch.object(
-            iw.MetricsCollector, "get_stats", MagicMock(return_value={})
+            iw.MetricsCollector,
+            "get_stats",
+            MagicMock(return_value=_metrics_stats()),
         ):
             with redirect_stdout(stdout):
                 iw._cleanup_on_exit()
@@ -162,7 +192,9 @@ class TestCleanupWiring:
         ), patch.object(
             iw.CleanupManager, "execute_hooks", hooks
         ), patch.object(
-            iw.MetricsCollector, "get_stats", MagicMock(return_value={})
+            iw.MetricsCollector,
+            "get_stats",
+            MagicMock(return_value=_metrics_stats()),
         ):
             with redirect_stdout(stdout):
                 iw._cleanup_on_exit()

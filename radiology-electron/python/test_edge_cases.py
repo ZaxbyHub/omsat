@@ -1,5 +1,4 @@
 import unittest
-from unittest.mock import MagicMock
 import numpy as np
 import os
 import sys
@@ -9,39 +8,65 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
 from inference_worker import ctc_greedy_decode
 
+
+class _OvStyleResult:
+    """Minimal stand-in for the OpenVINO inference result: ctc_greedy_decode
+    unwraps a `.data` attribute (inference_worker.py:1668) exactly like this."""
+
+    def __init__(self, arr):
+        self.data = arr
+
+
+class _StubTokenizer:
+    """Tokenizer stub matching the production decode call shape
+    (tokens + skip_special_tokens, inference_worker.py:1713)."""
+
+    def decode(self, tokens, skip_special_tokens=True):
+        return " ".join(str(t) for t in tokens)
+
+
+def _one_hot_logits(ids, vocab_size=8):
+    """Build (1, len(ids), vocab_size) logits whose per-frame argmax is ids."""
+    logits = np.full((1, len(ids), vocab_size), 0.0, dtype=np.float32)
+    for t, token_id in enumerate(ids):
+        logits[0, t, token_id] = 1.0
+    return logits
+
+
 class TestCtcGreedyDecodeEdgeCases(unittest.TestCase):
-    
+
     def test_edge_cases_that_cause_original_error(self):
-        """Test specific edge cases that would cause the original 'truth value of empty array is ambiguous' error"""
-        
+        """Test specific edge cases that would cause the original 'truth value
+        of empty array is ambiguous' error"""
+
+        tokenizer = _StubTokenizer()
+
         # Test 1: This is the most critical test - empty array that triggers the bug
-        print("Testing empty array case...")
-        mock_tokenizer = MagicMock()
-        mock_tokenizer.decode.return_value = "test"
-        
         # This should not raise "The truth value of an empty array is ambiguous"
-        # Create an array that would trigger the bug condition
         test_logits = np.zeros((1, 0, 512))  # Empty sequence
-        result = ctc_greedy_decode(test_logits, mock_tokenizer)
-        print(f"Empty array result: {result}")
+        result = ctc_greedy_decode(_OvStyleResult(test_logits), tokenizer)
         self.assertEqual(result, ("", 0.0))
-        
+
         # Test 2: Array with empty frames but has structure
-        print("Testing array with empty frames...")
-        test_logits = np.array([[[0.0] * 512] * 0])  # Empty but structured
-        result = ctc_greedy_decode(test_logits, mock_tokenizer)
-        print(f"Structured empty result: {result}")
+        test_logits = np.zeros((1, 0, 512), dtype=np.float32)  # Empty but structured
+        result = ctc_greedy_decode(_OvStyleResult(test_logits), tokenizer)
         self.assertEqual(result, ("", 0.0))
-        
-        # Test 3: Array with one frame that has problematic values
-        print("Testing problematic values...")
-        # This would be where we have an empty array that gets compared in the loop
-        # The fix should prevent any comparisons that would trigger the error
-        test_logits = np.array([[[0.0] * 512] * 1])  # Single frame
-        result = ctc_greedy_decode(test_logits, mock_tokenizer)
-        print(f"Single frame result: {result}")
-        
-        print("All edge case tests passed!")
+
+        # Test 3: Array with one frame that has problematic values — a single
+        # all-blank frame decodes to the empty-string early exit
+        test_logits = np.zeros((1, 1, 512))  # Single blank frame
+        result = ctc_greedy_decode(_OvStyleResult(test_logits), tokenizer)
+        self.assertEqual(result, ("", 0.0))
+
+        # Test 4: A single NON-blank frame decodes to exactly that token
+        test_logits = _one_hot_logits([5], vocab_size=512)
+        result = ctc_greedy_decode(_OvStyleResult(test_logits), tokenizer)
+        self.assertEqual(result, ("5", 1.0))
+
+        # Test 5: None and empty-list inputs return the empty sentinel
+        self.assertEqual(ctc_greedy_decode(None, tokenizer), ("", 0.0))
+        self.assertEqual(ctc_greedy_decode([], tokenizer), ("", 0.0))
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -1,3 +1,4 @@
+import inspect
 import unittest
 from unittest.mock import patch, MagicMock
 import sys
@@ -8,118 +9,107 @@ import numpy as np
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
 # Import the transcribe function directly
-from inference_worker import transcribe
+import inference_worker
+from inference_worker import transcribe, ctc_greedy_decode
+
 
 class TestTranscribeFunction(unittest.TestCase):
-    
+
+    def _make_recognizer(self, transcript="test text"):
+        """Sherpa-ready recognizer stub: production reads stream.result.text
+        after decode_streams (inference_worker.py:2752-2755)."""
+        recognizer = MagicMock()
+        recognizer.create_stream.return_value.result.text = transcript
+        return recognizer
+
     def test_model_load_failure(self):
         """Test that transcribe returns MODEL_LOAD_FAILED when model loading fails"""
         with patch('inference_worker.load_model') as mock_load_model:
             mock_load_model.side_effect = Exception("Model loading failed")
-            
-            result = transcribe("test.wav", decoding_config={"num_beams": 1})
-            
+
+            result = transcribe("test.wav")
+
             # Check that we get the expected error structure
             self.assertIn("error", result)
             self.assertEqual(result["code"], "MODEL_LOAD_FAILED")
+            self.assertEqual(result["error_type"], "MODEL_LOAD")
 
-    def test_num_beams_parameter_handling(self):
-        """Test that num_beams parameter is handled gracefully (doesn't raise error)"""
-        with patch('inference_worker.load_model') as mock_load_model:
-            mock_load_model.return_value = None
-            
-            # The function should just continue without error for num_beams > 1
-            # We can't easily test the debug logging but we can verify no exceptions are raised
-            try:
-                result = transcribe("test.wav", decoding_config={"num_beams": 4})
-                # If we get here without exception, it's a pass
-                self.assertTrue(True)  # Just checking no exception was raised
-            except Exception as e:
-                self.fail(f"num_beams parameter should not raise an exception, but got: {e}")
+    def test_transcribe_signature_is_greedy_only(self):
+        """The greedy decode path owns transcription: the signature carries only
+        the three audio inputs and no beam/decoding parameters exist anywhere."""
+        params = list(inspect.signature(transcribe).parameters)
+        self.assertEqual(params, ["audio_path", "pcm_data", "audio_data"])
+
+        decode_params = list(inspect.signature(ctc_greedy_decode).parameters)
+        self.assertEqual(decode_params, ["logits", "tokenizer"])
+        for name in params + decode_params:
+            self.assertNotIn("beam", name.lower())
+            self.assertNotIn("decoding", name.lower())
 
     def test_audio_load_failure(self):
         """Test that transcribe returns AUDIO_LOAD_FAILED when audio loading fails"""
-        with patch('inference_worker.load_model') as mock_load_model:
-            mock_load_model.return_value = None
-            
-            # Mock soundfile reading to fail
-            with patch('soundfile.read') as mock_sf_read:
-                mock_sf_read.side_effect = Exception("Audio loading failed")
-                
-                result = transcribe("test.wav")
-                
-                # Check that we get the expected error structure
-                self.assertIn("error", result)
-                self.assertEqual(result["code"], "AUDIO_LOAD_FAILED")
+        with patch('inference_worker.load_model', return_value=None), \
+             patch('inference_worker._recognizer', self._make_recognizer()), \
+             patch('inference_worker.preprocess_audio',
+                   side_effect=Exception("Audio loading failed")):
+            result = transcribe("test.wav")
+
+            # Check that we get the expected error structure
+            self.assertIn("error", result)
+            self.assertEqual(result["code"], "AUDIO_LOAD_FAILED")
 
     def test_successful_transcription_simple(self):
-        """Test successful transcription with mocked behavior"""
-        # Fake 1-second silence audio at 16kHz (float32, mono)
-        fake_audio = np.zeros(16000, dtype=np.float32)
-
-        with patch('inference_worker.load_model') as mock_load_model:
-            mock_load_model.return_value = None
-
-            # Mock soundfile reading to return a real numpy array
-            with patch('soundfile.read') as mock_sf_read:
-                mock_sf_read.return_value = (fake_audio, 16000)
-
-                # Mock the OV model call to return fake logits (1, 10, 512)
-                fake_logits = np.zeros((1, 10, 512), dtype=np.float32)
-                fake_logits[0, :, 5] = 1.0  # non-blank token id=5 for all frames
-                mock_model = MagicMock()
-                mock_model.return_value = {0: fake_logits}
-
-                # Mock tokenizer.decode to return a string
-                mock_tokenizer = MagicMock()
-                mock_tokenizer.decode.return_value = "test text"
-
-                with patch('inference_worker._model', mock_model):
-                    with patch('inference_worker._tokenizer', mock_tokenizer):
-                        result = transcribe("test.wav")
-                        # Should have text, confidence, and latency (even if empty)
-                        self.assertIn("text", result)
-                        self.assertIn("confidence", result)
-                        self.assertIn("latency_ms", result)
-                        # Should not have error field
-                        self.assertNotIn("error", result)
+        """Test successful transcription on the sherpa pipeline with stubbed seams"""
+        with patch.multiple(
+            inference_worker,
+            load_model=MagicMock(return_value=None),
+            _recognizer=self._make_recognizer("test text"),
+            _vad=False,
+            _symspell=False,
+            _last_transcript='',
+            _last_audio_tail=None,
+            _last_transcription_activity=None,
+        ):
+            # audio_data is the preprocessed-frame path (issue #12): it skips
+            # preprocess_audio entirely, so no soundfile dependency is involved
+            result = transcribe(audio_data=np.zeros(16000, dtype=np.float32))
+            # Should have text, confidence, and latency (sherpa returns None
+            # confidence; post-processing capitalizes the stub transcript)
+            self.assertIn("text", result)
+            self.assertIn("confidence", result)
+            self.assertIn("latency_ms", result)
+            self.assertEqual(result["text"], "Test text")
+            self.assertIsNone(result["confidence"])
+            self.assertEqual(result["backend"], "sherpa")
+            # Should not have error field
+            self.assertNotIn("error", result)
 
     def test_model_and_tokenizer_check(self):
-        """Test that transcribe returns INFERENCE_FAILED when model or tokenizer is None"""
-        # This test verifies that the error path for missing tokenizer/model is triggered
-        with patch('inference_worker.load_model') as mock_load_model:
-            mock_load_model.return_value = None
-            
-            # This will cause the error in the model loading path - we need to 
-            # check the case where model is loaded but tokenizer is missing
-            # The actual check happens after load_model() returns, so we'll trigger
-            # the error by making _model and _tokenizer None to simulate the condition
-            # But since we can't patch global variables directly, let's test the function
-            # with a case where it would trigger the RuntimeError
-            
-            # Just verify no exception is raised in the basic case
-            with patch('soundfile.read') as mock_sf_read:
-                mock_sf_read.return_value = (MagicMock(), 16000)
-                with patch('inference_worker._model', None):
-                    with patch('inference_worker._tokenizer', None):
-                        # This should trigger the RuntimeError in line 805-806
-                        # but it will be caught and return error dict
-                        result = transcribe("test.wav")
-                        # This should fail with INFERENCE_FAILED
-                        # But it fails with AUDIO_LOAD_FAILED because soundfile.read fails
-                        # Let's test a simpler approach
-                        pass
-                
-                # A better approach: since the real error path is complex to mock,
-                # just verify that basic functionality doesn't break
-                # and that we can at least get a valid response from a successful path
-                try:
-                    result = transcribe("test.wav")
-                    # If we don't get an exception, we're good
-                    self.assertTrue(True)
-                except Exception as e:
-                    # We don't expect exceptions in this test case
-                    self.fail(f"Unexpected exception: {e}")
+        """Test the model-readiness guard for each backend's real globals"""
+        # Sherpa backend (pinned by conftest): _recognizer drives readiness
+        with patch('inference_worker.load_model', return_value=None), \
+             patch('inference_worker._recognizer', None):
+            result = transcribe("test.wav")
+            self.assertIn("error", result)
+            self.assertEqual(result["code"], "MODEL_LOAD_FAILED")
+
+        # OpenVINO backend: readiness requires both _model and _tokenizer
+        with patch('inference_worker.INFERENCE_BACKEND', 'openvino'), \
+             patch('inference_worker.load_model', return_value=None):
+            # tokenizer missing
+            with patch('inference_worker._tokenizer', None), \
+                 patch('inference_worker._model', MagicMock()):
+                result = transcribe("test.wav")
+                self.assertIn("error", result)
+                self.assertEqual(result["code"], "MODEL_LOAD_FAILED")
+
+            # model missing
+            with patch('inference_worker._tokenizer', MagicMock()), \
+                 patch('inference_worker._model', None):
+                result = transcribe("test.wav")
+                self.assertIn("error", result)
+                self.assertEqual(result["code"], "MODEL_LOAD_FAILED")
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -43,9 +43,15 @@ class TestInferenceWorker(unittest.TestCase):
         """Test that global variables are initialized"""
         import inference_worker
         self.assertTrue(hasattr(inference_worker, '_model'))
-        self.assertTrue(hasattr(inference_worker, '_processor'))
+        self.assertTrue(hasattr(inference_worker, '_recognizer'))
         self.assertTrue(hasattr(inference_worker, '_user_vocab_cache'))
         self.assertTrue(hasattr(inference_worker, '_worker_start_time'))
+
+    def test_inference_backend_is_a_known_backend(self):
+        """Test that INFERENCE_BACKEND holds one of the two supported backends
+        (the conftest autouse fixture pins it to "sherpa" per test)"""
+        import inference_worker
+        self.assertIn(inference_worker.INFERENCE_BACKEND, {"sherpa", "openvino"})
         
     def test_user_vocab_path_function_exists(self):
         """Test that get_user_vocab_path function exists"""

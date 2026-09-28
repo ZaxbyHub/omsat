@@ -187,15 +187,63 @@ class TestAppDataDirFallback(unittest.TestCase):
         self.assertEqual(result, expected)
 
     def test_fallback_to_home_config(self):
-        """Test fallback to ~/.config when APPDATA is not set."""
+        """POSIX: with no APPDATA, resolution falls back to ~/.config/radiology-electron."""
         from inference_worker import _resolve_app_data_dir
 
-        result = _resolve_app_data_dir(
-            electron_path=None,
-            appdata=None,
-            home='/home/testuser',
-        )
+        with patch('inference_worker.os.name', 'posix'):
+            result = _resolve_app_data_dir(
+                electron_path=None,
+                appdata=None,
+                home='/home/testuser',
+            )
         expected = os.path.join('/home/testuser', '.config', 'radiology-electron')
+        self.assertEqual(result, expected)
+
+    def test_windows_fallback_prefers_localappdata_over_home(self):
+        """Windows: with APPDATA unset, LOCALAPPDATA\\radiology-electron wins
+        over the home-based fallback in the current chain."""
+        from inference_worker import _resolve_app_data_dir
+
+        fake_local = os.path.join(os.sep, 'fake', 'localappdata')
+        real_getenv = os.getenv
+
+        def getenv_with_fake_localappdata(name, default=None):
+            if name == 'LOCALAPPDATA':
+                return fake_local
+            return real_getenv(name, default)
+
+        with patch('inference_worker.os.name', 'nt'), \
+             patch('inference_worker.os.getenv',
+                   side_effect=getenv_with_fake_localappdata):
+            result = _resolve_app_data_dir(
+                electron_path=None,
+                appdata=None,
+                home='/home/testuser',
+            )
+        expected = os.path.join(fake_local, 'radiology-electron')
+        self.assertEqual(result, expected)
+
+    def test_windows_fallback_to_home_when_localappdata_unset(self):
+        """Windows: with both APPDATA and LOCALAPPDATA unset, the home fallback
+        is used directly (no .config segment on the Windows branch)."""
+        from inference_worker import _resolve_app_data_dir
+
+        real_getenv = os.getenv
+
+        def getenv_without_localappdata(name, default=None):
+            if name == 'LOCALAPPDATA':
+                return None
+            return real_getenv(name, default)
+
+        with patch('inference_worker.os.name', 'nt'), \
+             patch('inference_worker.os.getenv',
+                   side_effect=getenv_without_localappdata):
+            result = _resolve_app_data_dir(
+                electron_path=None,
+                appdata=None,
+                home='/home/testuser',
+            )
+        expected = os.path.join('/home/testuser', 'radiology-electron')
         self.assertEqual(result, expected)
 
 

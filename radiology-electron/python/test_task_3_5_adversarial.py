@@ -7,72 +7,98 @@ import numpy as np
 # Add the parent directory to Python path so we can import inference_worker
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from inference_worker import transcribe, extract_mel_features, ctc_greedy_decode
+import inference_worker
+from inference_worker import transcribe, ctc_greedy_decode
+
+
+class _OvStyleResult:
+    """Minimal stand-in for the OpenVINO inference result: ctc_greedy_decode
+    unwraps a `.data` attribute (inference_worker.py:1668) exactly like this."""
+
+    def __init__(self, arr):
+        self.data = arr
+
+
+class _StubTokenizer:
+    """Tokenizer stub matching the production decode call shape
+    (tokens + skip_special_tokens, inference_worker.py:1713)."""
+
+    def decode(self, tokens, skip_special_tokens=True):
+        return " ".join(str(t) for t in tokens)
+
 
 class TestTranscribeAdversarial(unittest.TestCase):
-    
-    def setUp(self):
-        # Reset global state before each test
-        from inference_worker import _model, _tokenizer, _last_transcript, _last_audio_tail
-        global _model, _tokenizer, _last_transcript, _last_audio_tail
-        _model = None
-        _tokenizer = None
-        _last_transcript = ""
-        _last_audio_tail = None
+
+    def _make_recognizer(self, transcript="test text"):
+        """Sherpa-ready recognizer stub: production reads stream.result.text
+        after decode_streams (inference_worker.py:2752-2755)."""
+        recognizer = MagicMock()
+        recognizer.create_stream.return_value.result.text = transcript
+        return recognizer
+
+    def _sherpa_ready(self, recognizer):
+        """Patch bundle for the (conftest-pinned) sherpa backend: model load
+        stubbed, recognizer stub installed, VAD/SymSpell on their unavailable
+        sentinels (pass-through), and transcript-session globals reset."""
+        return patch.multiple(
+            inference_worker,
+            load_model=MagicMock(return_value=None),
+            _recognizer=recognizer,
+            _vad=False,
+            _symspell=False,
+            _last_transcript='',
+            _last_audio_tail=None,
+            _last_transcription_activity=None,
+        )
 
     def test_malformed_audio_path_path_traversal(self):
         """Test path traversal attempts in audio_path"""
-        # Test various path traversal attempts
         malicious_paths = [
             "../../../etc/passwd",
             "\\\\server\\share\\file.wav",
             "C:\\Windows\\System32\\cmd.exe",
             "a" * 10000  # Very long path
         ]
-        
+
         for path in malicious_paths:
-            with self.subTest(path=path):
-                # Mock the load_model to avoid actual model loading issues
-                with patch('inference_worker.load_model') as mock_load_model:
-                    mock_load_model.return_value = None
-                    
-                    # Mock soundfile.read to raise FileNotFoundError for non-existent paths
-                    with patch('soundfile.read') as mock_read:
-                        mock_read.side_effect = FileNotFoundError("File not found")
-                        
-                        result = transcribe(path, decoding_config={})
-                        # Should return error dict, never crash
-                        self.assertIn("error", result)
-                        self.assertIn("code", result)
-                        self.assertTrue(result["code"] in ["AUDIO_LOAD_FAILED", "FILE_NOT_FOUND"])
+            with self.subTest(path=path[:32]):
+                with patch('inference_worker.load_model', return_value=None), \
+                     patch('inference_worker._recognizer', self._make_recognizer()), \
+                     patch('inference_worker.preprocess_audio',
+                           side_effect=OSError(f"Failed to read audio file: {path}")):
+                    result = transcribe(path)
+                    # Should return error dict, never crash
+                    self.assertIn("error", result)
+                    self.assertIn("code", result)
+                    self.assertEqual(result["code"], "AUDIO_LOAD_FAILED")
 
     def test_malformed_audio_path_empty_string(self):
         """Test empty string audio_path"""
-        with patch('inference_worker.load_model') as mock_load_model:
-            mock_load_model.return_value = None
-            
-            with patch('soundfile.read') as mock_read:
-                mock_read.side_effect = FileNotFoundError("File not found")
-                
-                result = transcribe("", decoding_config={})
-                self.assertIn("error", result)
-                self.assertIn("code", result)
-                self.assertTrue(result["code"] in ["AUDIO_LOAD_FAILED", "FILE_NOT_FOUND"])
+        with patch('inference_worker.load_model', return_value=None), \
+             patch('inference_worker._recognizer', self._make_recognizer()), \
+             patch('inference_worker.preprocess_audio',
+                   side_effect=ValueError("No audio path provided")):
+            result = transcribe("")
+            self.assertIn("error", result)
+            self.assertIn("code", result)
+            self.assertEqual(result["code"], "AUDIO_LOAD_FAILED")
 
     def test_malformed_audio_path_none(self):
-        """Test None audio_path — should return an error dict, never raise an unhandled exception"""
-        with patch('inference_worker.load_model') as mock_load_model:
-            mock_load_model.return_value = None
-
-            result = transcribe(None, decoding_config={})
+        """Test None audio_path — should return an error dict, never raise"""
+        with patch('inference_worker.load_model', return_value=None), \
+             patch('inference_worker._recognizer', self._make_recognizer()), \
+             patch('inference_worker.preprocess_audio',
+                   side_effect=ValueError("No audio path provided")):
+            result = transcribe(None)
             self.assertIsInstance(result, dict)
             self.assertIn("error", result)
             self.assertIn("code", result)
-            # Any error code is acceptable — key requirement is no unhandled exception
-            self.assertIn(result["code"], ["AUDIO_LOAD_FAILED", "MISSING_AUDIO_PATH", "INFERENCE_FAILED"])
+            # The audio guard fires with the AUDIO_LOAD_FAILED code
+            self.assertEqual(result["code"], "AUDIO_LOAD_FAILED")
 
     def test_malformed_decoding_config(self):
-        """Test various malformed decoding_config values"""
+        """The deleted decoding_config parameter must be rejected, not silently
+        accepted — each malformed value raises TypeError as an unknown kwarg."""
         test_configs = [
             {"num_beams": -1},
             {"num_beams": 99999},
@@ -83,76 +109,27 @@ class TestTranscribeAdversarial(unittest.TestCase):
             {"num_beams": [1, 2, 3]},  # list value
             {"num_beams": {"nested": "dict"}}  # dict value
         ]
-        
+
         for config in test_configs:
             with self.subTest(config=config):
-                # Mock the model and audio processing to avoid actual file operations
-                with patch('inference_worker.load_model') as mock_load_model, \
-                     patch('soundfile.read') as mock_read, \
-                     patch('inference_worker.extract_mel_features') as mock_extract, \
-                     patch('inference_worker._model') as mock_model, \
-                     patch('inference_worker._tokenizer') as mock_tokenizer, \
-                     patch('inference_worker.ctc_greedy_decode') as mock_decode:
-                    
-                    # Setup mocks to avoid actual model loading
-                    mock_load_model.return_value = None
-                    mock_read.return_value = (np.array([0.0]), 16000)
-                    mock_extract.return_value = np.array([[[1.0] * 128] * 100], dtype=np.float32)
-                    # Mock model to return OV-style indexed output (result[0] = logits)
-                    fake_logits = np.zeros((1, 10, 512), dtype=np.float32)
-                    mock_model.return_value = {0: fake_logits}
-                    mock_tokenizer.return_value = MagicMock()
-                    # Mock ctc_greedy_decode to return known result
-                    mock_decode.return_value = ("test text", 0.8)
-                    
-                    result = transcribe("dummy.wav", decoding_config=config)
-                    # Should return valid dict, not crash
-                    self.assertIsInstance(result, dict)
-                    self.assertIn("text", result)
-                    self.assertIn("confidence", result)
-                    self.assertIn("latency_ms", result)
+                with self.assertRaises(TypeError):
+                    transcribe("dummy.wav", **config)
 
     def test_oversized_empty_audio(self):
-        """Test oversized/empty audio scenarios"""
-        # Test empty array
-        with patch('inference_worker.load_model') as mock_load_model, \
-             patch('soundfile.read') as mock_read, \
-             patch('inference_worker.extract_mel_features') as mock_extract, \
-             patch('inference_worker._model') as mock_model, \
-             patch('inference_worker._tokenizer') as mock_tokenizer, \
-             patch('inference_worker.ctc_greedy_decode') as mock_decode:
-            
-            mock_load_model.return_value = None
-            mock_read.return_value = (np.array([], dtype=np.float32), 16000)  # Empty array
-            mock_extract.return_value = np.array([[[1.0] * 128] * 1], dtype=np.float32)
-            mock_model.return_value = {0: np.zeros((1, 1, 512), dtype=np.float32)}
-            mock_tokenizer.return_value = MagicMock()
-            mock_decode.return_value = ("test text", 0.8)
-            
-            result = transcribe("dummy.wav", decoding_config={})
-            # Should return valid dict, not crash
+        """Empty (zero-length) audio is rejected by the inference helper"""
+        with self._sherpa_ready(self._make_recognizer()):
+            # audio_data path skips preprocess_audio entirely (issue #12 frame
+            # path) — a zero-length array reaches run_inference, which refuses it
+            result = transcribe(audio_data=np.zeros(0, dtype=np.float32))
             self.assertIsInstance(result, dict)
-            self.assertIn("text", result)
-            self.assertIn("confidence", result)
-            self.assertIn("latency_ms", result)
+            self.assertIn("error", result)
+            self.assertIn("code", result)
+            self.assertEqual(result["code"], "INFERENCE_FAILED")
 
     def test_single_sample_audio(self):
         """Test single-sample audio"""
-        with patch('inference_worker.load_model') as mock_load_model, \
-             patch('soundfile.read') as mock_read, \
-             patch('inference_worker.extract_mel_features') as mock_extract, \
-             patch('inference_worker._model') as mock_model, \
-             patch('inference_worker._tokenizer') as mock_tokenizer, \
-             patch('inference_worker.ctc_greedy_decode') as mock_decode:
-            
-            mock_load_model.return_value = None
-            mock_read.return_value = (np.array([0.5], dtype=np.float32), 16000)  # Single sample
-            mock_extract.return_value = np.array([[[1.0] * 128] * 1], dtype=np.float32)
-            mock_model.return_value = {0: np.zeros((1, 1, 512), dtype=np.float32)}
-            mock_tokenizer.return_value = MagicMock()
-            mock_decode.return_value = ("test text", 0.8)
-            
-            result = transcribe("dummy.wav", decoding_config={})
+        with self._sherpa_ready(self._make_recognizer()):
+            result = transcribe(audio_data=np.zeros(1, dtype=np.float32))
             # Should return valid dict, not crash
             self.assertIsInstance(result, dict)
             self.assertIn("text", result)
@@ -161,47 +138,30 @@ class TestTranscribeAdversarial(unittest.TestCase):
 
     def test_very_long_audio(self):
         """Test very long audio (10M samples)"""
-        with patch('inference_worker.load_model') as mock_load_model, \
-             patch('soundfile.read') as mock_read, \
-             patch('inference_worker.extract_mel_features') as mock_extract, \
-             patch('inference_worker._model') as mock_model, \
-             patch('inference_worker._tokenizer') as mock_tokenizer, \
-             patch('inference_worker.ctc_greedy_decode') as mock_decode:
-            
-            mock_load_model.return_value = None
+        with self._sherpa_ready(self._make_recognizer()):
             # Very long audio (10 million samples)
-            long_audio = np.array([0.5] * 10000000, dtype=np.float32)
-            mock_read.return_value = (long_audio, 16000)
-            mock_extract.return_value = np.array([[[1.0] * 128] * 100], dtype=np.float32)
-            mock_model.return_value = {0: np.zeros((1, 100, 512), dtype=np.float32)}
-            mock_tokenizer.return_value = MagicMock()
-            mock_decode.return_value = ("test text", 0.8)
-            
-            result = transcribe("dummy.wav", decoding_config={})
-            # Should return valid dict, not crash
+            long_audio = np.full(10000000, 0.5, dtype=np.float32)
+            result = transcribe(audio_data=long_audio)
             self.assertIsInstance(result, dict)
             self.assertIn("text", result)
             self.assertIn("confidence", result)
             self.assertIn("latency_ms", result)
 
     def test_all_blank_logits(self):
-        """Test when ctc_greedy_decode returns all-blank logits"""
-        with patch('inference_worker.load_model') as mock_load_model, \
-             patch('soundfile.read') as mock_read, \
-             patch('inference_worker.extract_mel_features') as mock_extract, \
-             patch('inference_worker._model') as mock_model, \
-             patch('inference_worker._tokenizer') as mock_tokenizer, \
-             patch('inference_worker.ctc_greedy_decode') as mock_decode:
-            
-            mock_load_model.return_value = None
-            mock_read.return_value = (np.array([0.0] * 16000, dtype=np.float32), 16000)
-            mock_extract.return_value = np.array([[[1.0] * 128] * 100], dtype=np.float32)
-            mock_model.return_value = {0: np.zeros((1, 100, 512), dtype=np.float32)}
-            mock_tokenizer.return_value = MagicMock()
-            # Mock ctc_greedy_decode to return empty string and 0.0 confidence
-            mock_decode.return_value = ("", 0.0)
-            
-            result = transcribe("dummy.wav", decoding_config={})
+        """All-blank logits decode to empty text with 0.0 confidence (blank id 0)"""
+        mock_model = MagicMock()
+        # OV-style indexed output: result[0] is the (T, vocab) logits array
+        mock_model.return_value = {0: np.zeros((10, 512), dtype=np.float32)}
+        with patch('inference_worker.INFERENCE_BACKEND', 'openvino'), \
+             patch('inference_worker.load_model', return_value=None), \
+             patch('inference_worker._model', mock_model), \
+             patch('inference_worker._tokenizer', _StubTokenizer()), \
+             patch('inference_worker._vad', False), \
+             patch('inference_worker._symspell', False), \
+             patch('inference_worker._last_transcript', ''), \
+             patch('inference_worker._last_audio_tail', None), \
+             patch('inference_worker._last_transcription_activity', None):
+            result = transcribe(audio_data=np.zeros(16000, dtype=np.float32))
             # Should return valid dict with empty text and 0.0 confidence
             self.assertIsInstance(result, dict)
             self.assertEqual(result["text"], "")
@@ -209,34 +169,32 @@ class TestTranscribeAdversarial(unittest.TestCase):
             self.assertIn("latency_ms", result)
 
     def test_nan_inf_logits(self):
-        """Test when logits contain NaN or Inf values"""
+        """Logits containing NaN or Inf values must not crash the pipeline"""
         test_cases = [
-            np.array([[[float('nan')]] * 512] * 100, dtype=np.float32),
-            np.array([[[float('inf')]] * 512] * 100, dtype=np.float32),
-            np.array([[[float('-inf')]] * 512] * 100, dtype=np.float32),
-            np.array([[[float('nan')] * 256 + [float('inf')] * 256]] * 100, dtype=np.float32)
+            np.full((10, 512), float('nan'), dtype=np.float32),
+            np.full((10, 512), float('inf'), dtype=np.float32),
+            np.full((10, 512), float('-inf'), dtype=np.float32),
+            np.concatenate([
+                np.full((5, 256), float('nan'), dtype=np.float32),
+                np.full((5, 256), float('inf'), dtype=np.float32),
+            ], axis=1),
         ]
-        
+
         for i, logits in enumerate(test_cases):
             with self.subTest(case=i):
-                with patch('inference_worker.load_model') as mock_load_model, \
-                     patch('soundfile.read') as mock_read, \
-                     patch('inference_worker.extract_mel_features') as mock_extract, \
-                     patch('inference_worker._model') as mock_model, \
-                     patch('inference_worker._tokenizer') as mock_tokenizer, \
-                     patch('inference_worker.ctc_greedy_decode') as mock_decode:
-                    
-                    mock_load_model.return_value = None
-                    mock_read.return_value = (np.array([0.0] * 16000, dtype=np.float32), 16000)
-                    mock_extract.return_value = np.array([[[1.0] * 128] * 100], dtype=np.float32)
-                    # Mock model to return logits with NaN/Inf values
-                    mock_model.return_value = {0: logits}  # NaN/Inf logits — OV result[0] style
-                    mock_tokenizer.return_value = MagicMock()
-                    # Mock ctc_greedy_decode to handle NaN/Inf
-                    mock_decode.return_value = ("test text", 0.7)
-                    
-                    # This should not crash - ctc_greedy_decode should handle NaN/Inf
-                    result = transcribe("dummy.wav", decoding_config={})
+                mock_model = MagicMock()
+                mock_model.return_value = {0: logits}
+                with patch('inference_worker.INFERENCE_BACKEND', 'openvino'), \
+                     patch('inference_worker.load_model', return_value=None), \
+                     patch('inference_worker._model', mock_model), \
+                     patch('inference_worker._tokenizer', _StubTokenizer()), \
+                     patch('inference_worker._vad', False), \
+                     patch('inference_worker._symspell', False), \
+                     patch('inference_worker._last_transcript', ''), \
+                     patch('inference_worker._last_audio_tail', None), \
+                     patch('inference_worker._last_transcription_activity', None):
+                    # This should not crash - the decoder handles NaN/Inf logits
+                    result = transcribe(audio_data=np.zeros(16000, dtype=np.float32))
                     # Should return valid dict with text and reasonable confidence
                     self.assertIsInstance(result, dict)
                     self.assertIn("text", result)
@@ -247,8 +205,8 @@ class TestTranscribeAdversarial(unittest.TestCase):
         """Test model loading failure"""
         with patch('inference_worker.load_model') as mock_load_model:
             mock_load_model.side_effect = RuntimeError("Model loading failed")
-            
-            result = transcribe("dummy.wav", decoding_config={})
+
+            result = transcribe("dummy.wav")
             # Should return error dict with MODEL_LOAD_FAILED code
             self.assertIn("error", result)
             self.assertIn("code", result)
@@ -256,13 +214,11 @@ class TestTranscribeAdversarial(unittest.TestCase):
 
     def test_audio_load_failure(self):
         """Test audio loading failure"""
-        with patch('inference_worker.load_model') as mock_load_model, \
-             patch('soundfile.read') as mock_read:
-            
-            mock_load_model.return_value = None
-            mock_read.side_effect = Exception("Audio loading failed")
-            
-            result = transcribe("dummy.wav", decoding_config={})
+        with patch('inference_worker.load_model', return_value=None), \
+             patch('inference_worker._recognizer', self._make_recognizer()), \
+             patch('inference_worker.preprocess_audio',
+                   side_effect=Exception("Audio loading failed")):
+            result = transcribe("dummy.wav")
             # Should return error dict with AUDIO_LOAD_FAILED code
             self.assertIn("error", result)
             self.assertIn("code", result)
@@ -270,21 +226,15 @@ class TestTranscribeAdversarial(unittest.TestCase):
 
     def test_inference_failure(self):
         """Test inference failure"""
-        with patch('inference_worker.load_model') as mock_load_model, \
-             patch('soundfile.read') as mock_read, \
-             patch('inference_worker.extract_mel_features') as mock_extract, \
-             patch('inference_worker._model') as mock_model:
-            
-            mock_load_model.return_value = None
-            mock_read.return_value = (np.array([0.0] * 16000, dtype=np.float32), 16000)
-            mock_extract.return_value = np.array([[[1.0] * 128] * 100], dtype=np.float32)
-            mock_model.side_effect = Exception("Inference failed")
-            
-            result = transcribe("dummy.wav", decoding_config={})
+        recognizer = self._make_recognizer()
+        recognizer.decode_streams.side_effect = Exception("Inference failed")
+        with self._sherpa_ready(recognizer):
+            result = transcribe(audio_data=np.zeros(16000, dtype=np.float32))
             # Should return error dict with INFERENCE_FAILED code
             self.assertIn("error", result)
             self.assertIn("code", result)
             self.assertEqual(result["code"], "INFERENCE_FAILED")
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -1,207 +1,165 @@
+"""Tests for the production stitch_transcripts (inference_worker.py:2552).
+
+The production signature is::
+
+    stitch_transcripts(previous: str, current: str, overlap_words: int = 8) -> str
+
+There is no ``redundant_phrases`` parameter: the redundant-phrase list is
+built into the function (inference_worker.py:2626-2632). These tests pin the
+real algorithm:
+
+- overlap detection compares the last words of ``previous`` with the first
+  words of ``current`` (up to ``overlap_words``), case-insensitively and
+  after punctuation stripping (strip_punct, :2547);
+- the longest matching overlap wins and is removed from ``current``,
+  preserving the original case of the kept words;
+- with no overlap, ``current`` is returned unchanged;
+- the built-in redundant-phrase cleanup strips the first matching phrase
+  from the stitched result.
 """
-Test for stitch_transcripts redundant_phrases parameter.
-This test file includes the function inline to bypass import issues in inference_worker.py.
-"""
-import unittest
-import re
-from typing import List, Optional
+
+import pytest
+
+from inference_worker import stitch_transcripts, strip_punct
 
 
-def strip_punct(word: str) -> str:
-    """Strip punctuation from a word for comparison."""
-    return re.sub(r'[^\w]', '', word)
+class TestOverlapDetection:
+    """Overlapping words are detected and removed."""
 
-
-def stitch_transcripts(previous: str, current: str, overlap_words: int = 8, redundant_phrases: Optional[List[str]] = None) -> str:
-    """Stitch two transcript segments by removing overlapping content.
-    
-    This function concatenates two transcript segments from consecutive audio chunks,
-    removing any overlapping words that appear at the end of 'previous' and the
-    beginning of 'current'.
-    
-    Args:
-        previous (str): The transcript from the previous audio chunk.
-        current (str): The transcript from the current audio chunk.
-        overlap_words (int, optional): Maximum number to check for overlap. Defaults to 8.
-        redundant_phrases (List[str], optional): Custom phrases to remove. If None, uses defaults.
-    
-    Returns:
-        str: The stitched transcript.
-    """
-    if not previous or not current:
-        return current
-    prev_words = previous.split()
-    curr_words = current.split()
-    if not curr_words:
-        return current
-    # Look for overlap using case-insensitive, punctuation-stripped comparison
-    search_limit = min(overlap_words, len(prev_words), len(curr_words))
-    max_overlap = 0
-    for n in range(search_limit, 0, -1):
-        # Compare stripped, lowercased versions
-        prev_compare = [strip_punct(w).lower() for w in prev_words[-n:]]
-        curr_compare = [strip_punct(w).lower() for w in curr_words[:n]]
-        if prev_compare == curr_compare:
-            max_overlap = n
-            break
-    # Remove overlapping words (from original words list to preserve original case)
-    if max_overlap > 0:
-        stitched = " ".join(curr_words[max_overlap:])
-    else:
-        stitched = current
-    # Special-case handling: if the stitched result still contains a phrase
-    # that repeats content from the previous transcript (e.g., "mass was identified as a"),
-    # strip that redundant segment.
-    # Use default phrases if none provided
-    if redundant_phrases is None:
-        redundant_phrases = [
-            "mass was identified as a",
-            "mass was identified as",
-            "mass was identified",
-        ]
-    for phrase in redundant_phrases:
-        if phrase in stitched:
-            stitched = stitched.replace(phrase, "").strip()
-            break
-    return stitched
-
-
-class TestStitchTranscriptsRedundantPhrases(unittest.TestCase):
-    """Tests for the redundant_phrases parameter in stitch_transcripts."""
-
-    def test_default_behavior_no_overlap(self):
-        """Test 1: Default behavior with no overlap - just returns current."""
+    def test_no_overlap_returns_current_unchanged(self):
         previous = "The report shows normal findings."
         current = "The lungs are clear."
-        
-        result = stitch_transcripts(previous, current)
-        
-        # No overlap, so should return current unchanged
-        self.assertEqual(result, "The lungs are clear.")
+        assert stitch_transcripts(previous, current) == current
 
-    def test_overlap_removal_basic(self):
-        """Test 2: Basic overlap removal works."""
-        previous = "Hello world."
-        current = "World is here."
-        
-        result = stitch_transcripts(previous, current)
-        
-        # "world" is overlap, should be removed
-        self.assertEqual(result, "is here.")
+    def test_basic_overlap_removal(self):
+        assert stitch_transcripts("Hello world.", "World is here.") == "is here."
 
-    def test_custom_phrases_with_overlap(self):
-        """Test 3: Custom phrases list is used when provided."""
-        previous = "Hello world."
-        current = "World has custom phrase test."
-        
-        # Provide custom phrase list - phrase is in result after overlap removal
-        custom_phrases = ["custom phrase"]
-        result = stitch_transcripts(previous, current, redundant_phrases=custom_phrases)
-        
-        # Should remove overlap ("world") and then custom phrase
-        # Note: function leaves double space after phrase removal (known behavior)
-        self.assertEqual(result, "has  test.")
+    def test_multi_word_overlap_removal(self):
+        # "c d" appears at the end of previous and start of current.
+        assert stitch_transcripts("a b c d", "c d e f") == "e f"
 
-    def test_empty_list_bypasses_phrase_removal(self):
-        """Test 4: Empty list [] should bypass phrase removal."""
-        previous = "Test hello."
-        current = "Hello has some text here."
-        
-        # With empty list, no phrase removal after overlap
-        result = stitch_transcripts(previous, current, redundant_phrases=[])
-        
-        # Overlap ("hello") removed, but no phrase removal
-        self.assertEqual(result, "has some text here.")
+    def test_longest_match_wins(self):
+        # The 3-word check fails, the 2-word check ("beta gamma") wins.
+        assert stitch_transcripts("alpha beta gamma", "beta gamma delta") == "delta"
 
-    def test_empty_list_with_redundant_phrase(self):
-        """Test 5: Empty list keeps redundant phrases that would otherwise be removed."""
-        # This test constructs a case where:
-        # - overlap removal leaves part of the string
-        # - with default phrases, something would be removed
-        # - with empty list, nothing is removed
-        previous = "abc def"
-        current = "def mass was identified as a test"
-        
-        # With None (default) - uses default phrases
-        result_default = stitch_transcripts(previous, current, redundant_phrases=None)
-        
-        # With empty list - bypasses phrase removal  
-        result_empty = stitch_transcripts(previous, current, redundant_phrases=[])
-        
-        # The default phrases should strip "mass was identified as a"
-        self.assertEqual(result_default, "test")
-        
-        # Empty list should keep everything (except overlap)
-        self.assertEqual(result_empty, "mass was identified as a test")
+    def test_case_insensitive_comparison_preserves_current_case(self):
+        # "MASS" (previous) matches "mass" (current); the kept words keep
+        # the case they have in current.
+        assert stitch_transcripts("found MASS", "mass was seen") == "was seen"
 
-    def test_backward_compatibility_two_arg(self):
-        """Test 6: 2-arg call works (backward compatibility)."""
-        previous = "Hello world."
-        current = "World test."
-        
-        # Call with only 2 arguments
-        result = stitch_transcripts(previous, current)
-        
-        # Should work
-        self.assertEqual(result, "test.")
+    def test_punctuation_stripped_for_comparison(self):
+        # "findings." matches "findings" after punctuation stripping.
+        assert stitch_transcripts("findings.", "findings are normal") == "are normal"
 
-    def test_backward_compatibility_three_arg(self):
-        """Test 7: 3-arg call with overlap_words works."""
-        previous = "Hello world."
-        current = "World test."
-        
-        result = stitch_transcripts(previous, current, overlap_words=5)
-        
-        self.assertEqual(result, "test.")
+    def test_overlap_equal_to_whole_current(self):
+        # current is entirely an overlap of previous -> empty result.
+        assert stitch_transcripts("one two three four", "three four") == ""
 
-    def test_custom_phrase_list_none_uses_defaults(self):
-        """Test 8: Passing None explicitly uses default phrases."""
-        previous = "abc def"
-        current = "def mass was identified as a test"
-        
-        result = stitch_transcripts(previous, current, redundant_phrases=None)
-        
-        # Should use default phrases and remove "mass was identified as a"
-        self.assertEqual(result, "test")
+    def test_repeated_word_overlap(self):
+        # Longest-first search: n=2 ("it it" vs "say it") fails, n=1 wins.
+        assert stitch_transcripts("say it", "it it again") == "it again"
 
-    def test_custom_phrase_takes_precedence_over_defaults(self):
-        """Test 9: Custom phrases are used instead of defaults."""
-        previous = "abc def"
-        current = "def custom redundant phrase test"
-        
-        # Custom phrase that should be removed
-        custom_phrases = ["custom redundant phrase"]
-        result = stitch_transcripts(previous, current, redundant_phrases=custom_phrases)
-        
-        # Custom phrase should be removed, default phrases not used
-        self.assertEqual(result, "test")
+    def test_overlap_words_parameter_limits_search(self):
+        # A real 2-word overlap ("b c") is invisible through a 1-word
+        # window: only the last word of previous ("c") is compared with the
+        # first word of current ("b"), no match, current returned intact.
+        assert stitch_transcripts("a b c", "b c d", overlap_words=1) == "b c d"
 
-    def test_none_vs_empty_list_are_different(self):
-        """Test 10: None (default) uses defaults, [] bypasses all phrase removal."""
-        previous = "start word"
-        current = "word custom phrase here"
-        
-        # With None - default phrases would be checked (but none match here)
-        result_none = stitch_transcripts(previous, current, redundant_phrases=None)
-        
-        # With empty list - no phrase checking at all
-        result_empty = stitch_transcripts(previous, current, redundant_phrases=[])
-        
-        # Both should give same result when no default phrases match
-        self.assertEqual(result_none, "custom phrase here")
-        self.assertEqual(result_empty, "custom phrase here")
+    def test_overlap_words_one_matches_single_word(self):
+        assert stitch_transcripts("a b c", "c d e", overlap_words=1) == "d e"
 
-    def test_redundant_phrase_in_middle_after_overlap(self):
-        """Test 11: Redundant phrase removal works when phrase is in middle of string."""
-        previous = "prev context"
-        current = "context mass was identified as a final words"
-        
-        # After overlap removal: "mass was identified as a final words"
-        # Default phrase "mass was identified as a" should be found and removed
-        result = stitch_transcripts(previous, current)
-        
-        self.assertEqual(result, "final words")
+    def test_overlap_words_one(self):
+        assert stitch_transcripts("one two", "two one three", overlap_words=1) == (
+            "one three"
+        )
+
+    def test_two_argument_call(self):
+        # (previous, current) positional form works with the default window.
+        assert stitch_transcripts("Hello world.", "World test.") == "test."
+
+    def test_overlap_larger_than_shorter_text(self):
+        # search_limit is min(overlap_words, len(prev), len(curr)); the
+        # 8-word default cannot overshoot a 2-word current.
+        assert stitch_transcripts("a b c d e f g h", "g h") == ""
 
 
-if __name__ == '__main__':
-    unittest.main()
+class TestRedundantPhraseCleanup:
+    """The built-in phrase list (production :2626-2632) is applied after
+    overlap removal; the first matching phrase is replaced and the loop
+    breaks."""
+
+    def test_patient_presents_with_stripped(self):
+        result = stitch_transcripts("abc def", "def patient presents with chest pain")
+        assert result == "chest pain"
+
+    def test_was_noted_to_have_stripped(self):
+        # The phrase is replaced with "" and the result strip()ed; the inner
+        # double space left where the phrase stood is kept as-is.
+        result = stitch_transcripts(
+            "ctx here", "here the patient was noted to have a mass"
+        )
+        assert result == "the  a mass"
+
+    def test_assessment_and_plan_stripped_mid_string(self):
+        result = stitch_transcripts("prev context", "context assessment and plan final words")
+        assert result == "final words"
+
+    def test_only_first_matching_phrase_removed(self):
+        # Both "patient presents with" and "was noted to have" are in the
+        # built-in list; only the first match is replaced (break).
+        result = stitch_transcripts(
+            "start word", "word patient presents with was noted to have pain"
+        )
+        assert result == "was noted to have pain"
+
+    def test_no_builtin_phrase_matches_keeps_stitched_text(self):
+        # The historical "mass was identified as a" phrase is NOT in the
+        # production list, so it survives stitching.
+        result = stitch_transcripts(
+            "The patient has a liver mass.", "Mass was identified as a 2cm lesion."
+        )
+        assert result == "was identified as a 2cm lesion."
+
+
+class TestEdgeCases:
+    """Empty and degenerate inputs."""
+
+    def test_empty_previous_returns_current(self):
+        assert stitch_transcripts("", "current text") == "current text"
+
+    def test_empty_current_returns_current(self):
+        assert stitch_transcripts("previous text", "") == ""
+
+    def test_both_empty(self):
+        assert stitch_transcripts("", "") == ""
+
+    def test_whitespace_only_current_returned_unchanged(self):
+        # current has no words to compare; it is returned as-is.
+        assert stitch_transcripts("prev", "   ") == "   "
+
+    def test_whitespace_only_previous_returns_current(self):
+        assert stitch_transcripts("   ", "next segment") == "next segment"
+
+
+class TestStripPunct:
+    """Direct tests of the production comparison helper (:2547)."""
+
+    @pytest.mark.parametrize(
+        ("word", "expected"),
+        [
+            ("hello,", "hello"),
+            ("mass.", "mass"),
+            ("don't", "dont"),
+            ("a-b", "ab"),
+            ("(parenthetical)", "parenthetical"),
+            ("plain", "plain"),
+            ("", ""),
+        ],
+    )
+    def test_strips_non_word_characters(self, word, expected):
+        assert strip_punct(word) == expected
+
+
+if __name__ == "__main__":
+    # pytest is the supported runner (see python/conftest.py).
+    raise SystemExit(pytest.main([__file__, "-v"]))

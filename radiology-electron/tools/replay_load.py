@@ -13,15 +13,13 @@ import os
 import sys
 from pathlib import Path
 
-# Add the parent directory to the Python path so we can import the inference worker
-sys.path.insert(0, str(Path(__file__).parent.parent))
+# Add the python/ directory to the Python path so we can import the worker
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
 
-# Import the inference worker module
-try:
-    from python.inference_worker import InferenceWorker
-except ImportError as e:
-    print(f"Failed to import InferenceWorker: {e}")
-    sys.exit(1)
+# Dev-only load tool (moved from python/test_replay.py, issue #21): importing
+# this file must never happen under pytest - it is not a test module. Import
+# errors propagate loudly instead of exiting quietly at import time.
+import inference_worker as worker  # noqa: E402
 
 def parse_args():
     parser = argparse.ArgumentParser(description="Test replay script for CPU-only load testing")
@@ -70,7 +68,7 @@ def main():
     
     # Initialize inference worker
     print("Initializing inference worker...")
-    worker = InferenceWorker()
+    worker.load_model()
     
     # Track metrics
     latencies = []
@@ -92,7 +90,7 @@ def main():
         
         # Process chunk
         try:
-            result = worker.process_audio(chunk)
+            result = worker.run_inference(chunk)
             # Record end time
             chunk_end_time = time.time()
             

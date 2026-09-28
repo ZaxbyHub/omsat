@@ -11,31 +11,39 @@ ELECTRON_USER_DATA_PATH must be set BEFORE inference_worker is imported:
 the worker resolves app_data_dir once at import time.
 """
 
+import atexit
 import os
+import shutil
 import sys
 import tempfile
 import unittest
 
 # ELECTRON_USER_DATA_PATH must be set BEFORE inference_worker is first
-# imported (app_data_dir is resolved at import time). If another module in
-# the same pytest process imported the worker first, derive the base from
-# the already-resolved app_data_dir so every module shares one base.
+# imported (app_data_dir is resolved at import time). Under pytest the
+# conftest owns that binding; the conditional creation below only fires when
+# this module is the first importer AND no caller supplied a base, and the
+# directory it creates is registered for atexit removal so nothing leaks on
+# either path.
 if "inference_worker" in sys.modules:
     import inference_worker as _iw
 
     _TEMP_BASE = _iw.app_data_dir
 else:
-    os.environ.setdefault(
-        "ELECTRON_USER_DATA_PATH", tempfile.mkdtemp(prefix="omsat_contract_")
-    )
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    if "ELECTRON_USER_DATA_PATH" not in os.environ:
+        _OWN_BASE = tempfile.mkdtemp(prefix="omsat_contract_")
+        os.environ["ELECTRON_USER_DATA_PATH"] = _OWN_BASE
+        atexit.register(shutil.rmtree, _OWN_BASE, ignore_errors=True)
     import inference_worker as _iw
 
     _TEMP_BASE = _iw.app_data_dir
 
 _TEMP_AUDIO = os.path.join(_TEMP_BASE, "temp_audio")
 os.makedirs(_TEMP_AUDIO, exist_ok=True)
+# Scratch base guaranteed OUTSIDE the sandbox for the out-of-base fixtures;
+# registered for atexit removal so the module never leaks it.
 _OTHER_BASE = tempfile.mkdtemp(prefix="omsat_contract_outside_")
+atexit.register(shutil.rmtree, _OTHER_BASE, ignore_errors=True)
 
 from inference_worker import (  # noqa: E402
     TranscriptionPathOutsideSandbox,

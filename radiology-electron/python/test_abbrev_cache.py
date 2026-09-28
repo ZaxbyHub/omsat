@@ -8,7 +8,6 @@ load_user_vocab mtime-keyed cache and is invalidated by reload_vocab.
 import json
 import os
 import sys
-import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -20,11 +19,18 @@ ABBREVS = {"hpi": "history of present illness", "cc": "chief complaint"}
 
 
 @pytest.fixture
-def iw():
-    """Import the worker module with a throwaway app-data directory."""
-    os.environ.setdefault(
-        "ELECTRON_USER_DATA_PATH", tempfile.mkdtemp(prefix="omsat-abbrev-")
-    )
+def iw(tmp_path_factory):
+    """Import the worker module.
+
+    Under pytest the conftest binds ELECTRON_USER_DATA_PATH before the first
+    import; the guarded tmp_path_factory fallback keeps the fixture
+    self-contained without eagerly creating (and leaking) a temp dir on the
+    setdefault-hit path.
+    """
+    if "ELECTRON_USER_DATA_PATH" not in os.environ:
+        os.environ["ELECTRON_USER_DATA_PATH"] = str(
+            tmp_path_factory.mktemp("omsat-abbrev-")
+        )
     import inference_worker as worker
 
     yield worker

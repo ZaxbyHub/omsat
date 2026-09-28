@@ -4,12 +4,25 @@ from unittest.mock import patch
 from inference_worker import validate_transcription_request
 
 class TestAdversarialTranscriptionRequestValidation(unittest.TestCase):
-    
+
     def setUp(self):
-        # Set up logging to capture warnings
+        # Set up logging to capture warnings WITHOUT leaking root-logger
+        # state: snapshot the root logger's level and handlers, then restore
+        # exactly that in tearDown (basicConfig adds a handler and may change
+        # the level — both are undone here).
+        self._root_logger = logging.getLogger()
+        self._root_level = self._root_logger.level
+        self._root_handlers = self._root_logger.handlers[:]
         logging.basicConfig(level=logging.WARNING)
         self.logger = logging.getLogger(__name__)
-    
+
+    def tearDown(self):
+        for handler in self._root_logger.handlers[:]:
+            if handler not in self._root_handlers:
+                self._root_logger.removeHandler(handler)
+                handler.close()
+        self._root_logger.setLevel(self._root_level)
+
     def test_malicious_audio_path_injection(self):
         """Test that shell metacharacters in audio_path are rejected by validation"""
         malicious_request = {
