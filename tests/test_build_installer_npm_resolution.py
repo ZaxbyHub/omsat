@@ -70,10 +70,60 @@ def test_run_command_converts_oserror_to_failure_tuple(monkeypatch):
 @pytest.mark.skipif(sys.platform != "win32", reason="npm.cmd shim resolution is Windows-specific")
 def test_resolve_npm_finds_launcher_on_this_host():
     """On a real Windows dev box with Node installed, resolve_npm returns an
-    absolute launcher path, never the bare token."""
+    absolute launcher path. Skip ONLY when npm is genuinely absent from PATH
+    (review TINF-4: a regression returning the extensionless bare token -
+    the original F-111 bug - must FAIL here, never skip)."""
+    import shutil
+
     mod = load_module()
-    resolved = mod.resolve_npm()
-    if resolved in ("npm", "npm.cmd"):
+    if shutil.which("npm") is None and shutil.which("npm.cmd") is None:
         pytest.skip("npm not on PATH on this host")
-    assert Path(resolved).is_absolute()
-    assert Path(resolved).name.lower() in ("npm", "npm.cmd", "npm.exe")
+    resolved = mod.resolve_npm()
+    assert Path(resolved).name.lower() != "npm", (
+        "extensionless bare token re-introduces the F-111 CreateProcess bug"
+    )
+    assert Path(resolved).is_absolute() or Path(resolved).name.lower() == "npm.cmd"
+
+
+def test_non_npm_command_passes_through_unresolved(monkeypatch):
+    """run_command must NOT rewrite argv when cmd[0] is not an npm launcher
+    token (review TC-006 branch 1)."""
+    mod = load_module()
+
+    def unexpected(*a, **k):
+        raise AssertionError("resolve_npm must not be called for non-npm commands")
+
+    monkeypatch.setattr(mod, "resolve_npm", unexpected)
+    ok_result = type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+    recorder = _Recorder(ok_result)
+    monkeypatch.setattr(mod.subprocess, "run", recorder.run)
+
+    success, _, _ = mod.run_command(["python", "--version"])
+
+    assert success is True
+    assert recorder.calls == [["python", "--version"]]
+
+
+def test_npm_cmd_token_still_resolves(monkeypatch):
+    """An argv that already names npm.cmd still routes through resolve_npm
+    (review TC-006 branch 2 - the guard matches the .cmd basename too)."""
+    mod = load_module()
+    fake_npm = str(Path("C:") / "Program Files" / "nodejs" / "npm.CMD")
+    monkeypatch.setattr(mod, "resolve_npm", lambda: fake_npm)
+    ok_result = type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+    recorder = _Recorder(ok_result)
+    monkeypatch.setattr(mod.subprocess, "run", recorder.run)
+
+    success, _, _ = mod.run_command(["npm.cmd", "run", "build:installer"])
+
+    assert success is True
+    assert recorder.calls == [[fake_npm, "run", "build:installer"]]
+
+
+def test_resolve_npm_fallback_literal_when_path_lookup_fails(monkeypatch):
+    """When which() cannot find npm at all, resolve_npm returns the documented
+    'npm.cmd' fallback (review TC-006 branch 3); run_command's OSError guard
+    converts the resulting spawn failure into a failure tuple."""
+    mod = load_module()
+    monkeypatch.setattr(mod.shutil, "which", lambda name: None)
+    assert mod.resolve_npm() == "npm.cmd"

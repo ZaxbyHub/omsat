@@ -160,7 +160,8 @@ npm run fetch-assets -- --url <asset-base-url>
 `fetch-assets` installs only assets whose golden SHA-256 is recorded in
 `models/MODEL_MANIFEST.md`; `data/models/medasr-onnx/model.int8.onnx` has no
 recorded hash yet and must be provisioned manually (verify with
-`python ../../scripts/verify_models.py` after copying).
+`python ../scripts/verify_models.py` after copying; commands in this section
+assume the `radiology-electron/` working directory).
 
 ## Development
 

@@ -105,13 +105,19 @@ function backupFile(filePath) {
 function restoreFile(filePath) {
   const fullPath = path.join(process.cwd(), filePath);
   if (originalFiles[filePath]) {
-    // The attack may have replaced the file with a directory at the same
-    // path; clear the way before writing back or the restore itself throws
-    // (EISDIR) and the tree is left dirty.
-    if (fs.existsSync(fullPath) && fs.statSync(fullPath).isDirectory()) {
-      fs.rmSync(fullPath, { recursive: true, force: true });
+    try {
+      // The attack may have replaced the file with a directory at the same
+      // path; clear the way before writing back or the restore itself throws
+      // (EISDIR) and the tree is left dirty.
+      if (fs.existsSync(fullPath) && fs.statSync(fullPath).isDirectory()) {
+        fs.rmSync(fullPath, { recursive: true, force: true });
+      }
+      fs.writeFileSync(fullPath, originalFiles[filePath]);
+    } catch (e) {
+      // A failed restore must not abort the remaining restores (suite-end
+      // cleanupBackup iterates every entry) — surface it loudly instead.
+      console.error(`[adversarial-test] RESTORE FAILED for ${filePath}: ${e.message}`);
     }
-    fs.writeFileSync(fullPath, originalFiles[filePath]);
   }
 }
 
@@ -241,7 +247,17 @@ runTest('ATTACK 5: Directory with same name as required file', () => {
 
   // Back up the tracked file first: this attack deletes a real tracked
   // source file, so without backup coverage every suite run destroyed it.
-  backupFile(testFile);
+  if (!backupFile(testFile)) {
+    // Absent at suite start (e.g. a previously crashed run): there is
+    // nothing to back up and nothing to restore, so the deletion attack
+    // cannot run safely — fail loudly instead of passing vacuously while
+    // the tracked file stays deleted.
+    return {
+      passed: false,
+      message: 'requirements.txt MISSING at suite start - deletion attack cannot run safely',
+      vulnerability: 'Tracked file absent before ATTACK 5 (tree not clean)'
+    };
+  }
 
   try {
     // Remove file if exists
@@ -309,13 +325,16 @@ runTest('ATTACK 7: Zero-byte model file', () => {
   
   const original = fs.readFileSync(fullPath);
   fs.writeFileSync(fullPath, '');
-  
-  const result = runVerifyScript();
-  
-  // Restore
-  fs.writeFileSync(fullPath, original);
-  
-  const accepted = result.output.includes('✓') && 
+
+  let result;
+  try {
+    result = runVerifyScript();
+  } finally {
+    // Restore
+    fs.writeFileSync(fullPath, original);
+  }
+
+  const accepted = result.output.includes('✓') &&
                    result.output.includes(testFile) &&
                    result.output.includes('(0 B)');
   
@@ -339,12 +358,15 @@ runTest('ATTACK 8: Very small model file (1KB)', () => {
   
   const original = fs.readFileSync(fullPath);
   fs.writeFileSync(fullPath, Buffer.alloc(1024, 'x'));
-  
-  const result = runVerifyScript();
-  
-  fs.writeFileSync(fullPath, original);
-  
-  const accepted = result.output.includes('✓') && 
+
+  let result;
+  try {
+    result = runVerifyScript();
+  } finally {
+    fs.writeFileSync(fullPath, original);
+  }
+
+  const accepted = result.output.includes('✓') &&
                    result.output.includes(testFile);
   
   return {
@@ -366,12 +388,15 @@ runTest('ATTACK 9: Missing critical file detected', () => {
   }
   
   fs.renameSync(fullPath, fullPath + '.backup');
-  
-  const result = runVerifyScript();
-  
-  fs.renameSync(fullPath + '.backup', fullPath);
-  
-  const detected = result.exitCode === 1 && 
+
+  let result;
+  try {
+    result = runVerifyScript();
+  } finally {
+    fs.renameSync(fullPath + '.backup', fullPath);
+  }
+
+  const detected = result.exitCode === 1 &&
                    result.output.includes('File not found');
   
   return {
@@ -394,12 +419,15 @@ runTest('ATTACK 10: Corrupted XML in model file', () => {
   
   const original = fs.readFileSync(fullPath);
   fs.writeFileSync(fullPath, '<corrupted>not valid xml');
-  
-  const result = runVerifyScript();
-  
-  fs.writeFileSync(fullPath, original);
-  
-  const accepted = result.output.includes('✓') && 
+
+  let result;
+  try {
+    result = runVerifyScript();
+  } finally {
+    fs.writeFileSync(fullPath, original);
+  }
+
+  const accepted = result.output.includes('✓') &&
                    result.output.includes(testFile);
   
   return {

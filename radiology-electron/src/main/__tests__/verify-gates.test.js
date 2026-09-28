@@ -396,21 +396,124 @@ describe('reproducible offline build gates (issue #20)', () => {
     expect(inject.PIN_PATTERN.test(`const EXPECTED_PYTHON_WORKER_HASH = "${'a'.repeat(64)}";`)).toBe(true);
   });
 
+  // test_empty_pin_rejected_by_check_mode (Copilot r4118755886 follow-up /
+  // review TC-005): the --check runner itself must refuse an EMPTIED pin
+  // end-to-end (exit 1 with the diagnostic), never silently rewriting it.
+  it('test_empty_pin_rejected_by_check_mode', { timeout: 120_000 }, () => {
+    const mirror = makeTempDir();
+    fs.mkdirSync(path.join(mirror, 'scripts'), { recursive: true });
+    fs.mkdirSync(path.join(mirror, 'python'), { recursive: true });
+    fs.mkdirSync(path.join(mirror, 'src', 'main'), { recursive: true });
+    fs.copyFileSync(
+      path.join(APP_DIR, 'scripts', 'inject-worker-hash.js'),
+      path.join(mirror, 'scripts', 'inject-worker-hash.js'),
+    );
+    fs.copyFileSync(
+      path.join(APP_DIR, 'python', 'inference_worker.py'),
+      path.join(mirror, 'python', 'inference_worker.py'),
+    );
+    const indexSrc = fs.readFileSync(path.join(APP_DIR, 'src', 'main', 'index.ts'), 'utf8');
+    const emptied = indexSrc.replace(
+      /const EXPECTED_PYTHON_WORKER_HASH\s*=\s*"[0-9a-f]{64}";/,
+      'const EXPECTED_PYTHON_WORKER_HASH = "";',
+    );
+    expect(emptied).not.toBe(indexSrc);
+    fs.writeFileSync(path.join(mirror, 'src', 'main', 'index.ts'), emptied);
+    const indexBefore = fs.readFileSync(path.join(mirror, 'src', 'main', 'index.ts'), 'utf8');
+
+    const r = spawnSync(
+      process.execPath,
+      [path.join(mirror, 'scripts', 'inject-worker-hash.js'), '--check'],
+      { cwd: mirror, encoding: 'utf8' },
+    );
+
+    expect(r.status).toBe(1);
+    expect(r.stdout + r.stderr).toMatch(/not a 64-hex pin/);
+    // Check mode must never write.
+    expect(fs.readFileSync(path.join(mirror, 'src', 'main', 'index.ts'), 'utf8')).toBe(indexBefore);
+  });
+
   // test_requirements_txt_survives_adversarial_run: ATTACK 5 is the deletion
   // vector against a tracked file - after the full suite, the file must
-  // exist with its original content and the scoped tree must be clean.
-  it('test_requirements_txt_survives_adversarial_run', { timeout: 300_000 }, () => {
+  // exist with its original content and the scoped tree must be exactly as
+  // clean as it was before the run (review PRR-004a'/PRR-004b: fail loudly
+  // when git itself is unusable, and compare before/after instead of
+  // demanding an absolutely-empty status so unrelated pre-existing dirt
+  // cannot fail the gate for the wrong reason).
+  it('test_requirements_txt_survives_adversarial_run', { timeout: 600_000 }, () => {
     const target = path.join(APP_DIR, 'python', 'requirements.txt');
     const before = fs.readFileSync(target);
+    const statusBefore = spawnSync('git', ['status', '--porcelain', '--', '.'], { cwd: APP_DIR, encoding: 'utf8' });
+    expect(statusBefore.error).toBeUndefined();
+    expect(statusBefore.status).toBe(0);
     try {
       adversarial.runAllAttacks();
       expect(fs.existsSync(target)).toBe(true);
       expect(fs.readFileSync(target)).toEqual(before);
-      const status = spawnSync('git', ['status', '--porcelain', '--', '.'], { cwd: APP_DIR, encoding: 'utf8' });
-      expect(status.stdout.trim()).toBe('');
+      const statusAfter = spawnSync('git', ['status', '--porcelain', '--', '.'], { cwd: APP_DIR, encoding: 'utf8' });
+      expect(statusAfter.error).toBeUndefined();
+      expect(statusAfter.status).toBe(0);
+      expect(statusAfter.stdout).toBe(statusBefore.stdout);
     } finally {
       // Hard safety net: never leave the tracked file deleted on failure.
       if (!fs.existsSync(target)) fs.writeFileSync(target, before);
     }
+  });
+});
+
+describe('fetch-assets gates (issue #20 / review PRR-001, Copilot r4118755886)', () => {
+  const fa = require(path.join(APP_DIR, 'scripts', 'fetch-assets.js'));
+  const PROBE_REL = path.join('data', 'models', 'test-fetch-probe');
+  const probeDir = () => path.join(APP_DIR, PROBE_REL);
+
+  afterEach(() => {
+    fs.rmSync(probeDir(), { recursive: true, force: true });
+  });
+
+  // Fail-closed contract: no source option -> usage on stderr + exit 1,
+  // no network side effect.
+  it('test_no_source_fails_closed', () => {
+    const r = spawnSync(process.execPath, [path.join(APP_DIR, 'scripts', 'fetch-assets.js')], {
+      cwd: APP_DIR,
+      encoding: 'utf8',
+    });
+    expect(r.status).toBe(1);
+    expect(r.stdout + r.stderr).toMatch(/Usage:/);
+    expect(r.stdout + r.stderr).toMatch(/--from/);
+  });
+
+  // A --from directory containing an entry that matches no golden row is
+  // refused by name (this is also the C9 frozen driver's leg 2).
+  it('test_unknown_entry_rejected', { timeout: 60_000 }, () => {
+    const fixture = makeTempDir();
+    fs.writeFileSync(path.join(fixture, 'asset.bin'), 'not a golden asset');
+    const r = spawnSync(process.execPath, [path.join(APP_DIR, 'scripts', 'fetch-assets.js'), '--from', fixture], {
+      cwd: APP_DIR,
+      encoding: 'utf8',
+    });
+    expect(r.status).not.toBe(0);
+    expect(r.stdout + r.stderr).toMatch(/unknown entry/);
+  });
+
+  // The SHA-comparator itself (never executed by any other automated test):
+  // a source whose bytes do NOT hash to the declared golden value must be
+  // refused and nothing may be installed.
+  it('test_sha_mismatch_refused_and_nothing_installed', () => {
+    const fixture = makeTempDir();
+    fs.writeFileSync(path.join(fixture, 'probe.bin'), 'tampered-or-wrong-content');
+    const assets = [{ path: path.join(PROBE_REL, 'probe.bin').split(path.sep).join('/'), sha256: '0'.repeat(64) }];
+    expect(() => fa.run(['--from', fixture], assets)).toThrow(/SHA256 verification failed/);
+    expect(fs.existsSync(path.join(probeDir(), 'probe.bin'))).toBe(false);
+  });
+
+  // And the positive half of the same gate: content whose hash MATCHES the
+  // declared value is installed byte-exactly.
+  it('test_installs_after_sha_verification', () => {
+    const fixture = makeTempDir();
+    const content = Buffer.from('verified-provisioning-content-v1');
+    fs.writeFileSync(path.join(fixture, 'probe.bin'), content);
+    const assets = [{ path: path.join(PROBE_REL, 'probe.bin').split(path.sep).join('/'), sha256: fa.sha256File(path.join(fixture, 'probe.bin')) }];
+    fa.run(['--from', fixture], assets);
+    expect(fs.readFileSync(path.join(probeDir(), 'probe.bin'))).toEqual(content);
   });
 });

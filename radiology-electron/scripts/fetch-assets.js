@@ -86,12 +86,12 @@ function fetchFromUrl(urlBase, asset, tmpDir) {
   const remote = `${urlBase.replace(/\/+$/, '')}/${asset.path.split('/').map(encodeURIComponent).join('/')}`;
   const dest = path.join(tmpDir, path.basename(asset.path));
   console.log(`[fetch-assets] fetching ${remote}`);
-  execFileSync('curl', ['--fail', '--location', '--silent', '--show-error', '--output', dest, remote], { stdio: 'inherit' });
+  execFileSync('curl', ['--fail', '--location', '--silent', '--show-error', '--max-time', '600', '--output', dest, remote], { stdio: 'inherit', timeout: 600000 });
   return dest;
 }
 
-function run() {
-  const args = process.argv.slice(2);
+function run(cliArgs = process.argv.slice(2), assets = FETCHABLE_ASSETS) {
+  const args = cliArgs;
   if (args.includes('--help') || args.includes('-h')) {
     console.log(usage());
     process.exit(0);
@@ -121,13 +121,13 @@ function run() {
       if (!fs.existsSync(fromDir) || !fs.statSync(fromDir).isDirectory()) {
         fail(`--from source directory not found: ${fromDir}`);
       }
-      const knownBasenames = new Set(FETCHABLE_ASSETS.map((a) => path.basename(a.path)));
+      const knownBasenames = new Set(assets.map((a) => path.basename(a.path)));
       const dirEntries = fs.readdirSync(fromDir).filter((f) => f !== '.' && f !== '..');
       const unknown = dirEntries.filter((f) => !knownBasenames.has(f));
       if (unknown.length > 0) {
         fail(`unknown entry in source directory ${fromDir}: ${unknown.join(', ')} matches no golden manifest row (refusing)`);
       }
-      for (const asset of FETCHABLE_ASSETS) {
+      for (const asset of assets) {
         const sourcePath = path.join(fromDir, path.basename(asset.path));
         if (!fs.existsSync(sourcePath)) {
           fail(`no verifiable source for ${asset.path}: ${sourcePath} not found in --from directory (source path missing)`);
@@ -135,7 +135,7 @@ function run() {
         installVerified(sourcePath, asset);
       }
     } else {
-      for (const asset of FETCHABLE_ASSETS) {
+      for (const asset of assets) {
         const sourcePath = fetchFromUrl(urlBase, asset, tmpDir);
         installVerified(sourcePath, asset);
       }
@@ -156,4 +156,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { FETCHABLE_ASSETS, sha256File, usage };
+module.exports = { FETCHABLE_ASSETS, sha256File, usage, run };
