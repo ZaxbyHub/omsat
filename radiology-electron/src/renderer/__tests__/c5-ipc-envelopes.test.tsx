@@ -18,7 +18,6 @@
  * Harness: REAL TrainingMode + REAL appStore, direct render (TrainingMode
  * reads the store; no App needed).
  */
-import React from 'react';
 import { test, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
 import { useAppStore } from '../src/stores/appStore';

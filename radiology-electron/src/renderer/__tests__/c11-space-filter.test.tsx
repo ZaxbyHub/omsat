@@ -16,7 +16,6 @@
  * only the browser/electron seams are stubbed (fake MediaStream + mocked
  * AudioContext, because jsdom has neither).
  */
-import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, fireEvent, act, screen, waitFor } from '@testing-library/react';
 import { useAppStore } from '../src/stores/appStore';

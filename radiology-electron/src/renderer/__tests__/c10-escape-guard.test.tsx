@@ -15,7 +15,6 @@
  * useAudioRecorder, real TranscriptionPanel); only the browser/electron
  * seams are stubbed.
  */
-import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, fireEvent, act, screen } from '@testing-library/react';
 import { useAppStore } from '../src/stores/appStore';

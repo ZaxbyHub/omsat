@@ -17,7 +17,6 @@
  * track object whose addEventListener calls are recorded so the test can
  * fire the captured 'ended' listener, and whose onended is settable.
  */
-import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, fireEvent, act, screen, waitFor } from '@testing-library/react';
 import { useAppStore } from '../src/stores/appStore';

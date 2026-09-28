@@ -3,6 +3,7 @@
   "include": [
     "src/renderer/src/**/*",
     "src/renderer/src/**/*.tsx",
+    "src/renderer/__tests__/**/*",
     "src/preload/*.d.ts"
   ],
   "compilerOptions": {

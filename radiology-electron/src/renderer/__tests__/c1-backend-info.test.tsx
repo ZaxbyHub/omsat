@@ -10,7 +10,6 @@
  * renders the real runtime/model instead of the permanent "Unknown" fallbacks.
  * Every expect() failure message starts with the unique prefix `C1:`.
  */
-import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, waitFor } from '@testing-library/react';
 import { useAppStore } from '../src/stores/appStore';

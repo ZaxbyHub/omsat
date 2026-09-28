@@ -111,3 +111,7 @@ local.settings.json
 
 # Newsroom (internal)
 .newsroom/
+
+# CI/local test outputs (issue #22)
+radiology-electron/test-results/
+radiology-electron/.pytest-tmp-ci/

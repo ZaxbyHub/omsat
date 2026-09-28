@@ -16,7 +16,6 @@
  * stubbed. The `on` stub records listeners per channel so the test can
  * emit events exactly as the preload bridge would.
  */
-import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, act, screen } from '@testing-library/react';
 import { useAppStore } from '../src/stores/appStore';

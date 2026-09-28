@@ -11,7 +11,7 @@
  *   5. three-occurrence middle-ordinal splice;
  *   6. persist migration drops unknown fields, keeps the two preferences.
  */
-import React, { Profiler, useState } from 'react';
+import { Profiler, useState } from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import { readFileSync } from 'node:fs';
@@ -238,7 +238,7 @@ describe('C11 supplementary (issue #17): wiring, inertness, render rate, splice,
     );
     vi.resetModules();
     const mod = await import('../src/stores/appStore');
-    const state = mod.useAppStore.getState() as Record<string, unknown>;
+    const state = mod.useAppStore.getState() as unknown as Record<string, unknown>;
     expect(
       state.legacyAudioGate,
       'C11: the persist migration allowlist must drop unknown legacy fields'

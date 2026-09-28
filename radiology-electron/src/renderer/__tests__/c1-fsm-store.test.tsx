@@ -23,7 +23,6 @@
  * SettingsPanel (device enumeration noise) are stubbed out — neither is under
  * test here.
  */
-import React from 'react';
 import { test, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
 import { useAppStore } from '../src/stores/appStore';
