@@ -1,6 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { join, resolve, relative } from 'path'
-import { existsSync, mkdirSync, unlinkSync, writeFile, lstatSync } from 'fs'
+import { resolve, relative } from 'path'
 
 describe('handleTranscribe Path Validation Logic Tests', () => {
   it('test_valid_temp_file_creation', async () => {
@@ -48,7 +47,7 @@ describe('handleTranscribe Path Validation Logic Tests', () => {
 
   it('test_enoent_allowed', async () => {
     // Test that ENOENT errors are allowed
-    const error = new Error('ENOENT')
+    const error = new Error('ENOENT') as NodeJS.ErrnoException
     error.code = 'ENOENT'
     
     expect(error.code).toBe('ENOENT')

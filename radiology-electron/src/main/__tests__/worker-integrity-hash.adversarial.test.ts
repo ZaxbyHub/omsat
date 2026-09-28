@@ -311,7 +311,7 @@ describe('Worker Integrity Hash Hotfix - Adversarial Tests', () => {
     it('should handle hash with whitespace', async () => {
       // Attack: Hash with leading/trailing whitespace
       
-      const hashWithWhitespace = '  72709ace9fd60ca917bafd5ff452bf41f7e1ec056a582b534796045a512ee36b  ';
+      const hashWithWhitespace: string = '  72709ace9fd60ca917bafd5ff452bf41f7e1ec056a582b534796045a512ee36b  ';
       const cleanHash = '72709ace9fd60ca917bafd5ff452bf41f7e1ec056a582b534796045a512ee36b';
       
       // Current implementation uses strict equality - whitespace would cause mismatch
@@ -325,7 +325,7 @@ describe('Worker Integrity Hash Hotfix - Adversarial Tests', () => {
       // Attack: Partial hash match should fail
       
       const fullHash = '72709ace9fd60ca917bafd5ff452bf41f7e1ec056a582b534796045a512ee36b';
-      const truncatedHash = '72709ace9fd60ca917bafd5ff452bf41'; // First half
+      const truncatedHash: string = '72709ace9fd60ca917bafd5ff452bf41'; // First half
       
       expect(truncatedHash.length).toBe(32); // Half of SHA256
       expect(fullHash.length).toBe(64); // Full SHA256

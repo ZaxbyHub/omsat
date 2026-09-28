@@ -177,7 +177,7 @@ describe('Task 3.1: Startup State Validation for First-Run Classification', () =
       });
       mockReadFileSync.mockReturnValue('valid-content');
 
-      const result = isFirstRun();
+      isFirstRun();
 
       // Should have checked content (and returned false since content is valid)
       expect(mockReadFileSync).toHaveBeenCalledWith('/mock/user/data/warmup-complete', 'utf-8');

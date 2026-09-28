@@ -50,8 +50,7 @@ app.commandLine.appendSwitch("disable-features", "AudioServiceSandbox");
 app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
 
 import { type ChildProcess, execSync, spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync, appendFileSync, mkdirSync, unlinkSync, lstatSync, statSync, mkdtempSync, renameSync, promises as fs } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, mkdirSync, unlinkSync, lstatSync, statSync, mkdtempSync, renameSync, promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { electronApp, is, optimizer } from "@electron-toolkit/utils";
@@ -156,14 +155,14 @@ let lastReportedMemoryMB = 0;
 
 // CRITICAL: Error boundary wrapper for IPC handlers (S2-08)
 // Ensures errors don't crash the main process and provides structured error responses
-function withErrorBoundary<T>(
-	handler: (event: IpcMainInvokeEvent, ...args: unknown[]) => Promise<T> | T,
+function withErrorBoundary<A extends unknown[], T>(
+	handler: (event: IpcMainInvokeEvent, ...args: A) => Promise<T> | T,
 	contextName: string,
 ): (event: IpcMainInvokeEvent, ...args: unknown[]) => Promise<unknown> {
 	return async (event: IpcMainInvokeEvent, ...args: unknown[]) => {
 		try {
 			console.log(`[${contextName}] Handling request`);
-			const result = await handler(event, ...args);
+			const result = await handler(event, ...(args as A));
 			console.log(`[${contextName}] Request completed successfully`);
 			return result;
 		} catch (err) {
@@ -185,7 +184,9 @@ function withErrorBoundary<T>(
 // Pre-computed SHA-256 hash of the Python worker script (LF-normalized)
 // Hash is computed over LF-normalized content so it is platform-independent
 // (Windows git autocrlf produces CRLF on checkout; we normalize before hashing)
-const _PYTHON_WORKER_HASH = "SHA256_HASH_PLACEHOLDER";
+// The stale placeholder constant that used to sit here is gone: the pin of
+// record is EXPECTED_PYTHON_WORKER_HASH below, rewritten by
+// scripts/inject-worker-hash.js (PIN_PATTERN matches this exact declaration).
 const EXPECTED_PYTHON_WORKER_HASH = "eb2c9388f90ced75bd149e43815adf0691ac846ce3fab949b9197379eb8c0f1a";
 
 // Helper function to verify Python worker script integrity
@@ -207,7 +208,7 @@ async function verifyWorkerScriptIntegrity(
 		// Only verify if hash is available (set during build process)
 		if (
 			EXPECTED_PYTHON_WORKER_HASH &&
-			EXPECTED_PYTHON_WORKER_HASH !== "SHA256_HASH_PLACEHOLDER"
+			(EXPECTED_PYTHON_WORKER_HASH as string) !== "SHA256_HASH_PLACEHOLDER"
 		) {
 			if (hash !== EXPECTED_PYTHON_WORKER_HASH) {
 				console.error("[Security] Worker script hash mismatch!");
@@ -901,7 +902,7 @@ async function probePythonExecutable(
 			stderr += data.toString();
 		});
 
-		child.on("error", (err: Error) => {
+		child.on("error", (err: NodeJS.ErrnoException) => {
 			if (!resolved) {
 				resolved = true;
 				clearTimeout(timeout);
@@ -1391,13 +1392,6 @@ function startWorkerHealthCheck(): void {
 	}, 30000); // Check every 30s
 }
 
-function stopPythonWorker(): void {
-	if (pythonWorker) {
-		shouldRestartWorker = false;
-		pythonWorker.kill();
-		pythonWorker = null;
-	}
-}
 
 /**
  * Kills the Python worker process and all its child processes.
@@ -1722,7 +1716,7 @@ async function handleGetBackendStatus(): Promise<BackendStatusResponse> {
 	// Return current backend state for UI
 	const isRunning = !!pythonWorker;
 	const isReady = backendReady; // Use true startup readiness signal
-	const response = {
+	const response: BackendStatusResponse = {
 		status: isReady ? "ready" : isRunning ? "loading" : "stopped",
 		ready: isReady,
 		running: isRunning,

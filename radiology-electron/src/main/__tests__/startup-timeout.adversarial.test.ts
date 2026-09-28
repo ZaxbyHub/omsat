@@ -116,15 +116,12 @@ vi.mock('node:path', () => ({
 vi.mock('../../resources/icon.png?asset', () => 'mock-icon-path');
 
 describe('Adversarial: Startup Timeout and Failure Transitions', () => {
-  let mockFs: any;
-  let mockChildProcess: any;
-  let mockElectron: any;
 
   beforeEach(async () => {
     vi.clearAllMocks();
-    mockFs = await import('node:fs');
-    mockChildProcess = await import('node:child_process');
-    mockElectron = await import('electron');
+    await import('node:fs');
+    await import('node:child_process');
+    await import('electron');
     vi.useFakeTimers({ shouldAdvanceTime: true });
   });
 
@@ -147,8 +144,6 @@ describe('Adversarial: Startup Timeout and Failure Transitions', () => {
         return false;
       });
       
-      const readFileSyncMock = vi.fn().mockReturnValue('valid-content');
-      
       // When model dir doesn't exist, freshness check is skipped
       // Result: should NOT be first run (flag exists and has content)
       // This is correct behavior - we trust the flag if we can't validate models
@@ -164,16 +159,6 @@ describe('Adversarial: Startup Timeout and Failure Transitions', () => {
       
       const flagMtime = 1000;
       const modelMtime = 1500; // Model is newer
-      
-      const statSyncMock = vi.fn((path: string) => {
-        if (path.includes('warmup-complete')) {
-          return { mtimeMs: flagMtime };
-        }
-        if (path.includes('openvino_model')) {
-          return { mtimeMs: modelMtime };
-        }
-        throw new Error('File not found');
-      });
       
       // When model is newer than flag, should be treated as first run
       // This ensures stale warmup states are detected
@@ -237,12 +222,6 @@ describe('Adversarial: Startup Timeout and Failure Transitions', () => {
       // Setup: Flag is newer but contains garbage
       const flagMtime = 2000;
       const modelMtime = 1000;
-      
-      const statSyncMock = vi.fn((path: string) => {
-        if (path.includes('warmup-complete')) return { mtimeMs: flagMtime };
-        if (path.includes('openvino_model')) return { mtimeMs: modelMtime };
-        throw new Error('Not found');
-      });
       
       const readFileSyncMock = vi.fn().mockReturnValue('corrupted{json');
       
@@ -429,12 +408,6 @@ describe('Adversarial: Startup Timeout and Failure Transitions', () => {
 
     it('should distinguish between startup errors and runtime errors', () => {
       // Setup: Different error types should have different restart behavior
-      const startupError = {
-        code: 'PYTHON_NOT_FOUND',
-        detail: 'Python not found',
-        remediation: 'Install Python',
-        source: 'resolvePythonExecutable',
-      };
       
       // Startup errors should NOT trigger restart
       let shouldRestartAfterStartupError = false;
@@ -543,7 +516,7 @@ describe('Adversarial: Startup Timeout and Failure Transitions', () => {
       let restartAttempts = 0;
       
       // Simulate close handler
-      const handleClose = (code: number) => {
+      const handleClose = (_code: number) => {
         pythonWorker = null;
         backendReady = false;
         if (restartAttempts < 5) {
@@ -613,7 +586,6 @@ describe('Adversarial: Startup Timeout and Failure Transitions', () => {
 
     it('should handle manual restart during stuck-loading state', () => {
       // Setup: User clicks restart while stuck in loading
-      let pythonWorker: any = { pid: 1234 };
       let backendReady = false;
       let restartAttempts = 3;
       let shouldRestartWorker = true;
@@ -621,7 +593,6 @@ describe('Adversarial: Startup Timeout and Failure Transitions', () => {
       // Manual restart logic
       const manualRestart = () => {
         // killWorkerTree();
-        pythonWorker = null;
         restartAttempts = 0;
         shouldRestartWorker = true;
         backendReady = false;
@@ -711,7 +682,6 @@ describe('Adversarial: Startup Timeout and Failure Transitions', () => {
     it('should handle first-run classification changing mid-startup', () => {
       // Setup: isFirstRun() called at spawn time vs timeout time returns different values
       const isFirstRunAtSpawn = true;
-      const isFirstRunAtTimeout = false; // Flag created by another process
       
       // Timeout message should use the value captured at spawn time
       const timeoutMessageAtSpawn = isFirstRunAtSpawn
@@ -725,7 +695,6 @@ describe('Adversarial: Startup Timeout and Failure Transitions', () => {
     it('should handle worker exit during timeout callback', () => {
       // Setup: Worker exits while timeout handler is executing
       let pythonWorker: any = { pid: 1234 };
-      let backendReady = false;
       
       // Timeout handler checks
       const workerExists = !!pythonWorker;

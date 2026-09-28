@@ -168,7 +168,7 @@ describe('Task 3.1: Adversarial Testing - Attack Vectors', () => {
     it('should detect null byte injection in flag content', () => {
       mockReadFileSync.mockReturnValue('\x00warmup-complete');
       
-      const result = isFirstRun();
+      isFirstRun();
       
       // Content after trim is non-empty, so it proceeds
       // But this is suspicious - should still validate freshness
@@ -791,7 +791,6 @@ describe('Task 3.1: Adversarial Testing - Attack Vectors', () => {
     });
 
     it('should handle race condition: flag deleted after exists check', () => {
-      let callCount = 0;
       mockExistsSync.mockImplementation((path: string) => {
         if (path === '/mock/user/data/warmup-complete') {
           return true; // Exists at check time

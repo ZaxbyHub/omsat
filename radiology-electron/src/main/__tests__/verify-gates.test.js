@@ -130,6 +130,23 @@ describe('asset gate (F-107, F-119)', () => {
     }
   });
 
+  it('every packaging chain restamps the worker pin (inject-worker-hash) before build', () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'package.json'), 'utf8'));
+    for (const script of ['build:installer', 'build:win', 'build:mac', 'build:linux']) {
+      const chain = pkg.scripts[script];
+      expect(chain, `${script} must exist`).toBeTruthy();
+      const iHash = chain.indexOf('inject-worker-hash');
+      const iBuild = chain.indexOf('npm run build');
+      expect(iHash, `${script} must restamp the pin explicitly`).toBeGreaterThanOrEqual(0);
+      expect(iBuild, `${script} must build only after the restamp`).toBeGreaterThan(iHash);
+    }
+    // The bare build script is the CI compile smoke (issue #22): no prebuild
+    // hook may gate it (verify-assets cannot pass on a fresh clone), and it
+    // must stay a pure electron-vite build.
+    expect(pkg.scripts.prebuild).toBeUndefined();
+    expect(pkg.scripts.build).toBe('electron-vite build');
+  });
+
   it('verifyFileSha256 accepts correct hash, rejects flip and malformed hash', () => {
     const dir = makeTempDir();
     const fixture = path.join(dir, 'fixture.bin');

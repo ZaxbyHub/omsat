@@ -1,4 +1,4 @@
-import React, { useEffect, useCallback, useState } from 'react';
+import { useEffect, useCallback, useState } from 'react';
 import { ControlBar } from './components/ControlBar';
 import { TranscriptionPanel } from './components/TranscriptionPanel';
 import { RecordButton } from './components/RecordButton';
