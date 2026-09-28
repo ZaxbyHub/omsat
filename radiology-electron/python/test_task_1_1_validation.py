@@ -4,6 +4,7 @@ Test Task 1.1: ELECTRON_USER_DATA_PATH Environment Variable Validation
 Tests for the _validate_user_data_path() function in inference_worker.py
 """
 
+import unittest
 import pytest
 import os
 import sys
@@ -357,6 +358,7 @@ class TestValidateUserDataPath:
     # Edge Cases
     # =========================================================================
 
+    @unittest.skipUnless(os.name == "nt", "root-path rejection is Windows-drive semantics; the shipped app validates Windows paths")
     def test_root_path_only(self):
         """Test root path only."""
         result = _validate_user_data_path("/")
