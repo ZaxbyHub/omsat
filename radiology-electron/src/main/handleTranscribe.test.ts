@@ -25,7 +25,7 @@ describe('handleTranscribe Logic Tests', () => {
     //   return { error: 'Invalid audio buffer: expected array-like object' }
     // }
     
-    const audioBuffer = null
+    const audioBuffer = null as Uint8Array | null
     
     const result = !audioBuffer || typeof audioBuffer?.length !== 'number' 
       ? { error: 'Invalid audio buffer: expected array-like object' } 
@@ -95,7 +95,6 @@ describe('handleTranscribe Logic Tests', () => {
     // })
     
     // Logic verification - this is how the cleanup works
-    const tempFile = 'test.wav'
     const exists = true
     
     // The cleanup happens after response processing

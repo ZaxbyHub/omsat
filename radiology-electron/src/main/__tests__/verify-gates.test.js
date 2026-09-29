@@ -130,6 +130,27 @@ describe('asset gate (F-107, F-119)', () => {
     }
   });
 
+  it('every packaging chain restamps the worker pin (inject-worker-hash) before build', () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'package.json'), 'utf8'));
+    for (const script of ['build:installer', 'build:win', 'build:mac', 'build:linux']) {
+      const chain = pkg.scripts[script];
+      expect(chain, `${script} must exist`).toBeTruthy();
+      const iHash = chain.indexOf('inject-worker-hash');
+      const iVerify = chain.indexOf('verify-assets');
+      const iBuild = chain.indexOf('npm run build');
+      expect(iHash, `${script} must restamp the pin explicitly`).toBeGreaterThanOrEqual(0);
+      // PRR-A4: the asset gate itself is part of the restamp-then-verify
+      // contract — every chain must verify assets between restamp and build.
+      expect(iVerify, `${script} must verify assets explicitly`).toBeGreaterThan(iHash);
+      expect(iBuild, `${script} must build only after verification`).toBeGreaterThan(iVerify);
+    }
+    // The bare build script is the CI compile smoke (issue #22): no prebuild
+    // hook may gate it (verify-assets cannot pass on a fresh clone), and it
+    // must stay a pure electron-vite build.
+    expect(pkg.scripts.prebuild).toBeUndefined();
+    expect(pkg.scripts.build).toBe('electron-vite build');
+  });
+
   it('verifyFileSha256 accepts correct hash, rejects flip and malformed hash', () => {
     const dir = makeTempDir();
     const fixture = path.join(dir, 'fixture.bin');
@@ -145,7 +166,12 @@ describe('asset gate (F-107, F-119)', () => {
 
   // Gate-path wiring: verifyFile must actually consult KNOWN_MODEL_HASHES so a
   // tampered declared asset fails validation (positive control included).
+  // The fixture's expected hash is computed from the bytes actually checked
+  // out and wired into the table for the duration of the test: git may hand
+  // this text asset out as CRLF (Windows autocrlf) or LF (Linux), so a hash
+  // recorded from one checkout's line endings cannot match the other's.
   it('verifyFile fails a hash-tampered declared asset and passes the intact one', () => {
+    const { createHash } = require('node:crypto');
     const mirror = makeTempDir();
     const declaredDir = path.join(mirror, 'data', 'vocabulary');
     fs.mkdirSync(declaredDir, { recursive: true });
@@ -160,17 +186,29 @@ describe('asset gate (F-107, F-119)', () => {
     process.chdir(mirror);
 
     fs.copyFileSync(source, mirrored);
-    const intact = vba.verifyFile(fileSpec, category);
-    expect(intact.success).toBe(true);
+    const checkoutBytes = fs.readFileSync(mirrored);
+    const wiredHash = createHash('sha256').update(checkoutBytes).digest('hex');
+    const savedKnown = vba.KNOWN_MODEL_HASHES[relPath];
+    vba.KNOWN_MODEL_HASHES[relPath] = wiredHash;
+    try {
+      const intact = vba.verifyFile(fileSpec, category);
+      expect(intact.success).toBe(true);
 
-    // Value-preserving tamper: stays valid JSON so the hash check (not the
-    // JSON structure check) is what fails.
-    const text = fs.readFileSync(mirrored, 'utf8');
-    fs.writeFileSync(mirrored, text.replace('"version": "1.0"', '"version": "9.9"'));
-    expect(fs.readFileSync(mirrored, 'utf8')).not.toBe(text);
-    const tampered = vba.verifyFile(fileSpec, category);
-    expect(tampered.success).toBe(false);
-    expect(tampered.error).toMatch(/SHA256/i);
+      // Value-preserving tamper: stays valid JSON so the hash check (not the
+      // JSON structure check) is what fails.
+      const text = fs.readFileSync(mirrored, 'utf8');
+      fs.writeFileSync(mirrored, text.replace('"version": "1.0"', '"version": "9.9"'));
+      expect(fs.readFileSync(mirrored, 'utf8')).not.toBe(text);
+      const tampered = vba.verifyFile(fileSpec, category);
+      expect(tampered.success).toBe(false);
+      expect(tampered.error).toMatch(/SHA256/i);
+    } finally {
+      if (savedKnown === undefined) {
+        delete vba.KNOWN_MODEL_HASHES[relPath];
+      } else {
+        vba.KNOWN_MODEL_HASHES[relPath] = savedKnown;
+      }
+    }
   });
 
   it('KNOWN_MODEL_HASHES is a subset of the golden manifest with equal hashes', () => {

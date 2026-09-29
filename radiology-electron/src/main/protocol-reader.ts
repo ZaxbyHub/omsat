@@ -135,7 +135,7 @@ export class ProtocolReader {
 	// Byte-buffered: multi-byte UTF-8 sequences split across stdout chunks are
 	// decoded only once their terminating newline arrives (per-chunk toString
 	// would corrupt them to U+FFFD).
-	private buffer = Buffer.alloc(0);
+	private buffer: Buffer<ArrayBufferLike> = Buffer.alloc(0);
 	private pending = new Map<string, PendingEntry>();
 	private handlers: ReaderHandlers;
 

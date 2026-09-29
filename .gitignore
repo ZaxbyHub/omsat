@@ -111,3 +111,9 @@ local.settings.json
 
 # Newsroom (internal)
 .newsroom/
+
+# CI/local test outputs (issue #22)
+radiology-electron/test-results/
+radiology-electron/.pytest-tmp-ci/
+# TypeScript build-info (tsc -b emits these next to the tsconfigs)
+*.tsbuildinfo

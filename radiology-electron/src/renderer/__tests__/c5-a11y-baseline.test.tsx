@@ -10,7 +10,6 @@
  *     role="alert" banner contains the error text (prefix `C5: banner`).
  *     Sub-check (4) may already pass at base; (1)-(3) must fail there.
  */
-import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import { readFileSync, readdirSync } from 'node:fs';

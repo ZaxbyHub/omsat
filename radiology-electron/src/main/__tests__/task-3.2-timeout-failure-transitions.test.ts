@@ -313,7 +313,6 @@ describe('Task 3.2: Startup Timeout and Failure Transition Refinement', () => {
 
     it('should transition from loading to error on timeout', () => {
       const initialStatus = "loading";
-      const finalStatus = "error";
       
       // Simulate timeout transition
       const newStatus = initialStatus === "loading" && true /* timeout occurred */ ? "error" : initialStatus;

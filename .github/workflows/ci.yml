@@ -1,0 +1,139 @@
+name: CI
+
+# Issue #22: the repo's first automated quality gate (audit F-121/F-122).
+# Runs on every push to main and every PR. The built artifact makes no
+# network calls at runtime — the offline invariant holds: only build-time
+# tooling (this workflow, scripts/fetch-assets with an explicit source)
+# touches the network, and none of it ships that capability to the app.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  node:
+    name: node (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: radiology-electron
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: radiology-electron/package-lock.json
+      - name: Install (reproducible)
+        run: npm ci
+      - name: Typecheck (every project, incl. preload + vite/vitest configs)
+        run: npm run typecheck
+      - name: Test (vitest)
+        # --testTimeout 15000: CI-only headroom for cold-runner first imports
+        # (slowest local test ~2s vs the 5s default on a loaded windows runner).
+        run: >-
+          npx vitest run --reporter=default --reporter=junit
+          --outputFile=test-results/vitest-junit.xml
+          --testTimeout 15000
+      - name: Build (compile smoke; packaging gates live in build:win/mac/linux)
+        run: npm run build
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: node-test-results-${{ matrix.os }}
+          path: radiology-electron/test-results/
+
+  python:
+    name: python (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: radiology-electron
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: radiology-electron/python/requirements.txt
+      # The suite's import census is exactly this light set (issue #21 proved
+      # green without the heavy runtime deps; they are mocked at their seams).
+      - name: Install suite dependencies
+        run: pip install numpy scipy psutil pytest
+      - name: Test (pytest)
+        run: python -m pytest --junitxml=test-results/pytest-junit.xml --basetemp=.pytest-tmp-ci
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: python-test-results-${{ matrix.os }}
+          path: radiology-electron/test-results/
+
+  asset-gate:
+    name: asset gate (fixture + tamper proof)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: radiology-electron
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      # Node stdlib only — no install needed for the fixture driver.
+      - name: Asset-gate mechanism proof (positive, tamper, unknown-entry)
+        run: node scripts/make-asset-fixtures.js
+      - name: Assert zero tree delta (fixture cleanup left nothing behind)
+        run: |
+          status="$(git status --porcelain --ignored --untracked-files=all)"
+          if [ -n "$status" ]; then
+            echo "::error::fixture driver left tree changes:"
+            echo "$status"
+            exit 1
+          fi
+          echo "tree clean after fixture driver"
+
+  protocol-e2e:
+    name: protocol e2e smoke (windows)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: radiology-electron
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: radiology-electron/python/requirements.txt
+      - name: Install suite dependencies
+        run: pip install numpy scipy psutil pytest
+      - name: Worker-protocol wire e2e
+        run: >-
+          python -m pytest python/test_protocol_v2.py python/test_dispatch_stdin.py
+          --junitxml=test-results/protocol-e2e-junit.xml
+          --basetemp=.pytest-tmp-ci
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: protocol-e2e-results
+          path: radiology-electron/test-results/

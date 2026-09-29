@@ -65,7 +65,7 @@ vi.mock('node:os', () => ({
 }))
 
 describe('Task 1.1: ELECTRON_USER_DATA_PATH Env Propagation - Adversarial Tests', () => {
-  let mockAppGetPath: ReturnType<typeof vi.fn>
+  let mockAppGetPath: ReturnType<typeof vi.fn<(name: string) => string>>
   let mockProcessEnv: Record<string, string | undefined>
   
   beforeEach(() => {

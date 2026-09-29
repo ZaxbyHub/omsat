@@ -53,10 +53,9 @@ npm run build:linux
 
 The verification script is integrated into the build pipeline:
 
-1. **Pre-build hook**: The `prebuild` npm script runs `verify-assets` before `electron-vite build`
-2. **Platform-specific builds**: Each platform build script (`build:win`, `build:mac`, `build:linux`) includes verification before packaging
+1. **Platform-specific builds**: Each platform build script (`build:win`, `build:mac`, `build:linux`, `build:installer`) chains `inject-worker-hash` and `verify-assets` explicitly before packaging.
 
-This ensures that verification occurs before any packaging step, failing fast if critical assets are missing.
+The bare `build` script is a pure compile smoke (`electron-vite build`) with no pre-build hook (issue #22): it must succeed on a fresh clone, where the large model binaries and the Python runtime are intentionally absent until provisioned. Verification still gates every packaging step, failing fast if critical assets are missing.
 
 ## Packaging Configuration
 

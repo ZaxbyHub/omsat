@@ -530,7 +530,8 @@ class TestUnifiedStartupStatePhase1:
         assert _validate_user_data_path(None) is None
 
         # Should accept valid absolute paths
-        assert _validate_user_data_path(temp_app_data) == temp_app_data
+        # realpath-normalize both sides (runner TEMP can be an 8.3 short path)
+        assert _validate_user_data_path(temp_app_data) == os.path.realpath(temp_app_data)
 
 
 class TestWarmupFlagCreationPhase1:

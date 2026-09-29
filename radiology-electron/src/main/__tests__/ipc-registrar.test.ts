@@ -34,7 +34,7 @@ describe('createIpcHandlerRegistrar rejection contract (issue #14 F2)', () => {
 		const register = createIpcHandlerRegistrar({
 			ipcMain,
 			isValidNamespace: (channel) => channel.startsWith('omsat:'),
-			validateSender: (event) => guard(event as { sender?: unknown }),
+			validateSender: (event) => guard(event),
 		});
 		return { registered, register };
 	}
@@ -76,7 +76,10 @@ describe('createIpcHandlerRegistrar rejection contract (issue #14 F2)', () => {
 		const { registered, register } = makeHarness(7);
 		const handler = vi.fn(() => ({ success: true }));
 		register('omsat:startRecording', handler);
-		const listener = registered.get('omsat:startRecording') as (e: unknown) => unknown;
+		const listener = registered.get('omsat:startRecording') as (
+			e: unknown,
+			...rest: unknown[]
+		) => unknown;
 
 		const result = await listener(liveSender, 'arg1', 'arg2');
 		expect(result).toEqual({ success: true });

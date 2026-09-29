@@ -17,7 +17,6 @@
  * AudioContext class whose instances are counted. AudioVisualizer (no rAF in
  * jsdom) and SettingsPanel (device noise) are stubbed.
  */
-import React from 'react';
 import { test, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
 import { useAppStore } from '../src/stores/appStore';

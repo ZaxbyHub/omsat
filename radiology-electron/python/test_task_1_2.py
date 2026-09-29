@@ -32,7 +32,9 @@ class TestUserDataPathValidation(unittest.TestCase):
             valid_path = os.path.join(temp_dir, "radiology-electron")
             os.makedirs(valid_path, exist_ok=True)
             result = _validate_user_data_path(valid_path)
-            self.assertEqual(result, valid_path)
+            # The validator realpath-normalizes its result; runners hand out
+            # 8.3 short TEMP paths (RUNNER~1), so normalize the expectation too.
+            self.assertEqual(result, os.path.realpath(valid_path))
         finally:
             shutil.rmtree(temp_dir, ignore_errors=True)
 
@@ -141,7 +143,7 @@ class TestUserDataPathValidation(unittest.TestCase):
             os.makedirs(base_path, exist_ok=True)
             path_with_whitespace = f"  {base_path}  "
             result = _validate_user_data_path(path_with_whitespace)
-            self.assertEqual(result, base_path)
+            self.assertEqual(result, os.path.realpath(base_path))
         finally:
             shutil.rmtree(temp_dir, ignore_errors=True)
 
@@ -161,7 +163,7 @@ class TestAppDataDirFallback(unittest.TestCase):
         valid_dir = tempfile.mkdtemp()
         try:
             result = _resolve_app_data_dir(electron_path=valid_dir)
-            self.assertEqual(result, valid_dir)
+            self.assertEqual(result, os.path.realpath(valid_dir))
         finally:
             shutil.rmtree(valid_dir, ignore_errors=True)
 

@@ -11,7 +11,6 @@
  *     contains z-[60].
  * Every expect() failure message starts with the unique prefix `C7:`.
  */
-import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render } from '@testing-library/react';
 import { readFileSync } from 'node:fs';

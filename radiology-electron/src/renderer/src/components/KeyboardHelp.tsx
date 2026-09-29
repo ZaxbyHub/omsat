@@ -1,4 +1,3 @@
-import React from 'react';
 import { useAppStore } from '../stores/appStore';
 import { useModalA11y } from '../hooks/useModalA11y';
 

@@ -21,7 +21,6 @@
  * AudioVisualizer/SettingsPanel are stubbed (not under test; rAF absent in
  * jsdom / enumeration noise).
  */
-import React from 'react';
 import { test, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import { useAppStore } from '../src/stores/appStore';

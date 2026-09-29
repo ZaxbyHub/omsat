@@ -9,7 +9,7 @@
  * - Brittle startup assumptions
  */
 
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, afterEach } from "vitest";
 
 // Mock electron before importing the module
 vi.mock("electron", () => ({
@@ -37,45 +37,6 @@ vi.mock("@electron-toolkit/utils", () => ({
 }));
 
 describe("Worker Startup Readiness - Adversarial Tests", () => {
-  let mockStdout: { on: ReturnType<typeof vi.fn>; pipe?: ReturnType<typeof vi.fn> };
-  let mockStderr: { on: ReturnType<typeof vi.fn>; pipe?: ReturnType<typeof vi.fn> };
-  let mockStdin: { write: ReturnType<typeof vi.fn> };
-  let mockWorker: {
-    stdout: typeof mockStdout;
-    stderr: typeof mockStderr;
-    stdin: typeof mockStdin;
-    pid: number;
-    on: ReturnType<typeof vi.fn>;
-    kill: ReturnType<typeof vi.fn>;
-  };
-  let stdoutDataHandler: ((data: Buffer) => void) | null = null;
-  let stderrDataHandler: ((data: Buffer) => void) | null = null;
-  let closeHandler: ((code: number) => void) | null = null;
-
-  beforeEach(() => {
-    stdoutDataHandler = null;
-    stderrDataHandler = null;
-    closeHandler = null;
-
-    mockStdout = { on: vi.fn((event: string, handler: (data: Buffer) => void) => {
-      if (event === "data") stdoutDataHandler = handler;
-    }) };
-    mockStderr = { on: vi.fn((event: string, handler: (data: Buffer) => void) => {
-      if (event === "data") stderrDataHandler = handler;
-    }) };
-    mockStdin = { write: vi.fn() };
-    mockWorker = {
-      stdout: mockStdout,
-      stderr: mockStderr,
-      stdin: mockStdin,
-      pid: 12345,
-      on: vi.fn((event: string, handler: unknown) => {
-        if (event === "close") closeHandler = handler as (code: number) => void;
-      }),
-      kill: vi.fn(),
-    };
-  });
-
   afterEach(() => {
     vi.clearAllMocks();
   });
@@ -351,12 +312,10 @@ describe("Worker Startup Readiness - Adversarial Tests", () => {
     it("should handle ready signal from both stdout and stderr", () => {
       // Simulates race condition where both streams emit ready
       let backendReady = false;
-      let clearTimeoutCalled = false;
       
-      function handleReady(source: string) {
+      function handleReady(_source: string) {
         if (!backendReady) {
           backendReady = true;
-          clearTimeoutCalled = true;
           return "processed";
         }
         return "ignored";

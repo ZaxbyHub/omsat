@@ -18,7 +18,6 @@
  * Test 3 (prefix `C8: memo`): unrelated store updates must not re-split the
  *   transcript (split memoized on transcript identity).
  */
-import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
 import { useAppStore } from '../src/stores/appStore';

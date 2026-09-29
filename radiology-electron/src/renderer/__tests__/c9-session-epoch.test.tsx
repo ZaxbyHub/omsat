@@ -16,7 +16,6 @@
  * promise, clear via 'New Session' (two clicks: arm + confirm), then resolve
  * the deferred with {text: 'LATE TEXT'} and settle.
  */
-import React from 'react';
 import { test, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import { useAppStore } from '../src/stores/appStore';

@@ -16,7 +16,7 @@
  *     holds under in-band noise).
  * Every expect() failure message starts with the unique prefix `C6:`.
  */
-import React, { Profiler } from 'react';
+import { Profiler } from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render } from '@testing-library/react';
 import { quantizeLevel, levelAmplitude } from '../src/lib/audioLevel';
