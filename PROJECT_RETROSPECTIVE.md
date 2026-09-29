@@ -1,7 +1,10 @@
 # Project Retrospective: Complete QA Remediation
+
+> SUPERSEDED (2026-09-23): this report's quality claims predate the exhaustive audit and contradict it; the 2026-09-23 audit and tracker #26 are the superseding records.
+
 Date: 2026-03-27
 Project: RadiologyApp (OMSAT-C) QA Remediation
-Status: COMPLETE
+Status: COMPLETE (QA-era claim; superseded — see banner)
 
 ## Executive Summary
 
@@ -98,9 +101,9 @@ All issues verified, approved, and deployed to production.
 - All 52 QA findings resolved
 
 ### Documentation
-- qa-report-reaudit.md
-- qa-remediation-verification-report.md
-- qa-final-pass-report.md
+- qa-report-reaudit.md (since removed from the tree as a superseded QA artifact)
+- qa-remediation-verification-report.md (since removed from the tree as a superseded QA artifact)
+- qa-final-pass-report.md (since removed from the tree as a superseded QA artifact)
 - CHANGELOG.md (v1.0.23)
 - This retrospective
 

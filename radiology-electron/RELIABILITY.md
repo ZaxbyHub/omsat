@@ -8,6 +8,7 @@ Comprehensive guide to the reliability and process management features implement
 - [Worker Process Management](#worker-process-management)
 - [Thread Pool Throttling](#thread-pool-throttling)
 - [Progress Monitoring](#progress-monitoring)
+- [Worker Event Surface](#worker-event-surface)
 - [Audio Processing](#audio-processing)
 - [Vocabulary Caching](#vocabulary-caching)
 - [Cache Management](#cache-management)
@@ -197,6 +198,27 @@ window.electronAPI.on('backend-progress', (event, data) => {
 
 ---
 
+## Worker Event Surface
+
+The worker emits structured v2 event envelopes on stdout (`_emit_event` in
+`python/inference_worker.py`). The Electron main process consumes them and
+forwards state to the renderer over the `backend-status` and
+`backend-progress` channels. The complete, real event surface:
+
+| Event | Direction | Key fields | Purpose |
+|-------|-----------|------------|---------|
+| `event/ready` | worker → main | `timestamp` | Startup completed; main resolves worker-ready and declares the backend ready |
+| `event/progress` | worker → main → UI | `percent`, `message` | Startup progress milestones (forwarded as `backend-progress`) |
+| `event/backend-status` | worker → main → UI | `status`, `message`, optional `error` | Loading/warming/error transitions (forwarded as `backend-status`; an `error` status immediately fails startup) |
+| `event/backend-changed` | worker → main → UI | `from`, `to`, `reason` | Backend fallback flip: when the sherpa-onnx dependency is missing, the worker falls back to the openvino backend and emits this event; the main process surfaces it as a transient loading status (issue #15) |
+| `event/metrics` | worker → main (log-only) | `trigger`, `metrics`, `errors`, `requests` snapshots | Operator-facing observability envelope, throttled by the worker to one per 30 s (periodic `ping` path); the final `shutdown` emission is sent directly, bypassing the throttle (issue #15) |
+
+Unknown event kinds are dropped by the main process with a warning, and
+malformed envelopes are dropped by the protocol layer (`onDropped`), so a bad
+event can never stall startup.
+
+---
+
 ## Audio Processing
 
 ### Chunk Interval: 8 Seconds
@@ -302,9 +324,9 @@ logger.info('Vocabulary cache and regex cache invalidated')
 
 ### OpenVINO Cache
 
-**Location:**
-- Windows: `%APPDATA%\radiology-electron\ov_cache`
-- macOS/Linux: `~/.config/radiology-electron/ov_cache`
+**Location:** inside the Electron-managed userData directory:
+- Windows: `%APPDATA%\OMSAT-C\hf_cache\ov_cache`
+- Legacy fallback tier (pre-Electron-env installs): `%APPDATA%\radiology-electron\hf_cache\ov_cache`
 
 **Purpose:**
 - Stores compiled OpenVINO kernels
@@ -463,10 +485,10 @@ Monitor stdout/stderr for PROGRESS messages:
 
 ### System Information
 
-Worker logs detailed system info at startup:
+Worker logs detailed system info at startup. Illustrative example (Python/OpenVINO values reflect the shipped bundle — Python 3.11 per RUNTIME_MANIFEST.md, OpenVINO 2025.4 per python/requirements.txt):
 
 ```
-[INFO] System — OS: Windows-10-10.0.22631 | Python: 3.13.0 | CPUs: 4 | OpenVINO: 2024.0.0 | OMP_NUM_THREADS: 2 | TBB_NUM_THREADS: 2
+[INFO] System — OS: Windows-10-10.0.22631 | Python: 3.11.x | CPUs: 4 | OpenVINO: 2025.4.0 | OMP_NUM_THREADS: 2 | TBB_NUM_THREADS: 2
 ```
 
 ### Common Issues
@@ -475,7 +497,7 @@ Worker logs detailed system info at startup:
 |-------|-------|----------|
 | Slow first run | JIT compilation | Wait for warmup to complete (10-35 min) |
 | High CPU usage | First-run compilation | Let the process complete, subsequent runs are faster |
-| Cache errors | Corrupted cache | Delete `userData/ov_cache/` and restart |
+| Cache errors | Corrupted cache | Delete `userData/hf_cache/ov_cache/` and restart |
 | Worker timeout | Insufficient hardware | Close and reopen after first run |
 | Warmup skipped incorrectly | Model update | Delete `userData/warmup-complete` and restart |
 

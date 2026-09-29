@@ -1,6 +1,6 @@
 # Code Signing & Security Plan
 
-## Current Status (v1.0.15)
+## Current Status (v1.0.23)
 
 **Code signing is NOT implemented** in the current release. This document outlines:
 - Why signing was deferred
@@ -58,7 +58,7 @@ For deployment without code signing:
 ```powershell
 # 1. Verify installer checksum before installation
 $expectedHash = "abcd1234..."  # From INSTALLER_MANIFEST.md
-$actualHash = (Get-FileHash OMSAT-C-1.0.15-setup.exe -Algorithm SHA256).Hash
+$actualHash = (Get-FileHash OMSAT-C-1.0.23-setup.exe -Algorithm SHA256).Hash
 
 if ($actualHash -eq $expectedHash) {
     Write-Host "Installer verified - safe to proceed"
@@ -68,10 +68,10 @@ if ($actualHash -eq $expectedHash) {
 }
 
 # 2. Install
-.\OMSAT-C-1.0.15-setup.exe /S
+.\OMSAT-C-1.0.23-setup.exe /S
 
 # 3. Verify installation
-.\scripts\test_install.ps1 -InstallerPath ".\OMSAT-C-1.0.15-setup.exe"
+.\scripts\test_install.ps1 -InstallerPath ".\OMSAT-C-1.0.23-setup.exe"
 ```
 
 ## Future Code Signing Implementation
@@ -208,7 +208,7 @@ jobs:
 
 ```powershell
 # Verify signature after build
-$signature = Get-AuthenticodeSignature -FilePath ".\OMSAT-C-1.0.15-setup.exe"
+$signature = Get-AuthenticodeSignature -FilePath ".\OMSAT-C-1.0.23-setup.exe"
 
 if ($signature.Status -eq "Valid") {
     Write-Host "✓ Signature valid"

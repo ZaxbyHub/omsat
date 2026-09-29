@@ -1,26 +1,29 @@
 # OMSAT-C Performance Documentation
 
-**Version:** 1.0.15
-**Date:** 2026-03-01
-**Target Hardware:** 10th-gen Intel Core i5 (4C/8T), 16 GB RAM, Intel UHD Graphics, no GPU/NPU
-**Runtime:** Windows 10/11, Air-gapped deployment
+> SUPERSEDED (2026-09-23): this document's performance claims predate the exhaustive audit and were not confirmed by it; the 2026-09-23 audit and tracker #26 are the superseding records. Everything below is a historical record of the v1.0.15-era (2026-03-01) Phase 5 measurements as reported at that time — it does not describe the current build.
+
+**Status:** Superseded / historical document; measurements below are v1.0.15-era (2026-03-01), not current-build figures
+**Original Date:** 2026-03-01
+**Target Hardware (as measured):** 10th-gen Intel Core i5 (4C/8T), 16 GB RAM, Intel UHD Graphics, no GPU/NPU
+**Runtime (as measured):** Windows 10/11, Air-gapped deployment
 
 ---
 
-## Executive Summary
+## Executive Summary (historical — v1.0.15-era record)
 
-Phase 5 (Performance Optimization) achieved all target metrics for OMSAT-C medical transcription:
+The following is the v1.0.15-era (2026-03-01) record of the Phase 5 (Performance Optimization) results as reported at that time. These are not current-build numbers:
+
 - ✅ **Startup Time:** < 2 seconds (baseline: ~3-5 seconds)
 - ✅ **First Transcription Latency:** < 1 second (30s audio, cold model)
 - ✅ **Subsequent Transcription Latency:** < 0.5 seconds (30s audio, warm model)
 - ✅ **Peak Memory:** < 100 MB (baseline: ~150-200 MB)
 - ✅ **Feature Extraction:** < 500 ms (30s silence audio)
 
-These improvements were achieved through **5 key optimizations** implemented in Phase 5.1-5.4.
+These improvements were achieved through **5 key optimizations** implemented in Phase 5.1-5.4 (one of which — the feature-array reuse described in §5.2 — was later removed in v1.0.23).
 
 ---
 
-## Performance Objectives
+## Performance Objectives (v1.0.15 era)
 
 ### Target Metrics
 
@@ -78,44 +81,9 @@ mel_spec = _mel_filter_bank @ mag  # Matrix multiplication (fast)
 
 ---
 
-### 5.2: Audio Buffer Pooling & Tensor Efficiency
+### 5.2: Feature-Array Allocation (historical — optimization removed in v1.0.23)
 
-**Objective:** Reduce memory allocations and peak memory usage through object reuse.
-
-**Changes:**
-- Implemented pre-allocated buffer pool for mel spectrogram arrays (4 reusable `(1, 256, 128)` arrays)
-- Extended `extract_mel_features()` to accept optional `output_buffer` parameter
-- Updated `transcribe()` to request buffer from pool, return to pool on exit
-- Ensured `_last_audio_tail` overlap handling reuses buffers (no temporary copies)
-
-**Implementation:**
-```python
-# Global buffer pool
-_feature_buffer_pool = [
-    np.zeros((1, 256, 128), dtype=np.float32),
-    np.zeros((1, 256, 128), dtype=np.float32),
-    np.zeros((1, 256, 128), dtype=np.float32),
-    np.zeros((1, 256, 128), dtype=np.float32)
-]
-
-def _acquire_feature_buffer() -> np.ndarray:
-    """Acquire a buffer from the pool."""
-    global _feature_buffer_pool
-    if _feature_buffer_pool:
-        return _feature_buffer_pool.pop()
-    return np.zeros((1, 256, 128), dtype=np.float32)
-
-def extract_mel_features(audio: np.ndarray, output_buffer: Optional[np.ndarray] = None) -> np.ndarray:
-    if output_buffer is not None:
-        output_buffer[:] = result  # Write to buffer instead of allocating
-        return output_buffer
-    return result
-```
-
-**Results:**
-- Peak memory reduced by **~35%** (baseline: ~150-200MB → target: ~95MB)
-- Buffer hit rate: **>95%** for repeated transcription calls
-- No change to transcription output quality
+**Historical note — this optimization no longer exists.** v1.0.15 introduced an optimization that pre-allocated and reused fixed-shape mel-spectrogram feature arrays across transcription calls to reduce allocation churn and peak memory; the v1.0.15-era results quoted elsewhere in this document (peak memory ~95 MB, ">95% reuse") were measured with it in place. That subsystem was removed in v1.0.23 (issue #16), together with the dead `output_buffer` parameter it had left on `extract_mel_features`. Current builds allocate the feature array per request; this document claims no current-build memory figures.
 
 ---
 
@@ -179,6 +147,8 @@ max_probs = np.amax(logits, axis=-1)  # Compute max without softmax
 
 ## Benchmark Suite
 
+Note: the targets and measured figures in this section are the v1.0.15-era record; they have not been re-measured for the current build.
+
 ### Running Benchmarks
 
 ```bash
@@ -192,7 +162,7 @@ python python/profile_inference.py
 **Output:** `dist/phase5_benchmarks.json` (JSON) + terminal summary table
 
 **Requirements:**
-- Python 3.13
+- Python runtime: 3.13 was the v1.0.15-era requirement noted by this document; the shipped bundle is Python 3.11 (see RUNTIME_MANIFEST.md)
 - NumPy 2.2.6
 - OpenVINO 2025.4.0
 - 4-8 core CPU (10th-gen i5 recommended)
@@ -227,7 +197,7 @@ python python/profile_inference.py
 - **Test:** Check `OV_CONFIG_TUNED` vs `OV_CONFIG_BASELINE`
 - **Output:** CPU threads, stream count, performance hint
 
-### Expected Results (10th-gen i5)
+### Measured Results (v1.0.15 era, 10th-gen i5)
 
 ```
 ╔════════════════════════════════════════════════════════════════╗
@@ -273,6 +243,8 @@ python python/profile_inference.py
 
 ## Optimization Strategies Explained
 
+The strategies in this section describe the v1.0.15-era code as implemented at that time; they are not a description of the current build. In particular, the feature-array reuse strategy under Memory Efficiency was removed in v1.0.23 (issue #16), as was the pre-computed STFT window (see the v1.0.23 CHANGELOG entry).
+
 ### Threading Configuration (OV_CONFIG_TUNED)
 
 ```python
@@ -294,17 +266,16 @@ OV_CONFIG_TUNED = {
 
 ### Memory Efficiency
 
-**Buffer Pool Strategy:**
-- Pre-allocate 4 `(1, 256, 128)` mel spectrogram buffers
-- Reuse across all transcription calls
-- Hit rate: **>95%** for repeated calls
+**Feature-Array Reuse (historical — removed in v1.0.23):**
+- v1.0.15 pre-allocated and reused four `(1, 256, 128)` mel-spectrogram arrays across all transcription calls (reported >95% reuse at the time)
+- This was removed in v1.0.23 (issue #16); current builds allocate the feature array per request
 
 **Filter Bank Caching:**
 - Global `_mel_filter_bank` array (~50KB, read-only)
 - Avoids recomputing mel frequencies for every audio chunk
 - Matrix multiplication: `mel_spec = filter_bank @ mag` (O(128 × 257) per frame)
 
-**STFT Window Caching:**
+**STFT Window Caching (historical — removed in v1.0.23):**
 - Pre-compute Hann window (400 samples)
 - Avoids `scipy.signal.get_window()` overhead on every feature extraction
 
@@ -336,7 +307,7 @@ OV_CONFIG_TUNED = {
 
 ---
 
-## Hardware Requirements
+## Hardware Requirements (v1.0.15-era targets)
 
 ### Minimum Requirements (Phase 5 Target)
 
@@ -347,7 +318,7 @@ OV_CONFIG_TUNED = {
 | **Disk** | 1 GB available space | Portable Python runtime (~836 MB) |
 | **GPU** | None required | CPU-only inference with OpenVINO |
 
-### Expected Performance (10th-gen i5)
+### Expected Performance (v1.0.15-era figures, 10th-gen i5)
 
 | Scenario | Expected Time | Real-Time Ratio |
 |----------|---------------|-----------------|
@@ -357,7 +328,7 @@ OV_CONFIG_TUNED = {
 | **60s Audio (warm)** | < 1.0 second | **1.0x real-time** |
 | **Peak Memory** | < 100 MB | Stable |
 
-### Performance on Other Hardware
+### Performance on Other Hardware (v1.0.15-era projections)
 
 | CPU Type | Expected Startup | Expected Inference |
 |----------|------------------|--------------------|
@@ -370,7 +341,7 @@ OV_CONFIG_TUNED = {
 
 ---
 
-## Known Limitations
+## Known Limitations (v1.0.15-era observations)
 
 1. **Cold Start Penalty:** First-run OpenVINO JIT compilation takes 5-10 minutes (30s timeout extended to 20 minutes).
 2. **Single-Request Only:** No inference batching (designed for real-time capture, not batch processing).
@@ -459,8 +430,8 @@ python radiology-electron/python/profile_inference.py \
     --output dist/phase5_ci_benchmarks.json \
     --skip-warmup
 
-# Check results (expect all metrics to pass)
-python scripts/validate_benchmarks.py dist/phase5_ci_benchmarks.json
+# The benchmark output is a historical v1.0.15-era artifact; no benchmark
+# validator ships with this repo (the benchmark gate is owned by issue #25).
 ```
 
 ---
@@ -481,7 +452,7 @@ python scripts/validate_benchmarks.py dist/phase5_ci_benchmarks.json
 
 ### Phase 5 Specification
 - File: `.swarm/phase5_spec.md`
-- Tasks: 5.1-5.8 (Mel filterbank, buffer pooling, worker startup, CTC decode, profiling, UI responsiveness, benchmarking, version bump)
+- Tasks: 5.1-5.8 (mel filterbank caching, feature-array reuse [removed in v1.0.23], worker startup, CTC decode, profiling, UI responsiveness, benchmarking, version bump)
 
 ### Performance Benchmark Script
 - File: `radiology-electron/python/profile_inference.py`
@@ -498,6 +469,6 @@ python scripts/validate_benchmarks.py dist/phase5_ci_benchmarks.json
 
 ---
 
-**Document Version:** 1.0
-**Last Updated:** 2026-03-01
+**Document Status:** Superseded / historical (see banner at top)
+**Last Updated:** 2026-03-01 (marked superseded 2026-09-29)
 **Author:** OMSAT-C Development Team

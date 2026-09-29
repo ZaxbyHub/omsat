@@ -25,7 +25,7 @@
 
 **Subsequent Launches:**
 - Startup time: <60 seconds
-- Previous settings are remembered
+- Previous settings are remembered (audio device, high-pass filter cutoff, window pin)
 
 ### System Requirements
 
@@ -39,27 +39,30 @@
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
-│  OMSAT-C v1.0.15                                    [─][□][×] │
+│  OMSAT-C v1.0.23 · CLINICAL DICTATION        [pin] [?] [⚙]  │
 ├─────────────────────────────────────────────────────────────┤
 │                                                             │
 │  ┌───────────────────────────────────────────────────────┐  │
+│  │  Transcript                                    [Copy] │  │
 │  │                                                       │  │
-│  │              Transcript Display Area                  │  │
+│  │    "Patient presents with acute chest pain..."        │  │
 │  │                                                       │  │
-│  │    "Patient presents with acute chest pain..."       │  │
-│  │                                                       │  │
+│  │    Words: 8 · Chars: 47                              │  │
 │  └───────────────────────────────────────────────────────┘  │
+│                                             [New Session]   │
 │                                                             │
-│  Status: [READY]  Confidence: 94%  Latency: 420ms          │
+│         ~~~~~~~~~~~ audio level visualizer ~~~~~~~~~~~      │
+│                          ( ⏺ )                              │
 │                                                             │
-│  ┌─────────────────┐  ┌─────────────────┐  ┌────────────┐  │
-│  │   🎙️ RECORD    │  │   ⏹️ STOP      │  │  📋 COPY   │  │
-│  └─────────────────┘  └─────────────────┘  └────────────┘  │
-│                                                             │
-│  [Settings] [Vocabulary] [Help]                            │
-│                                                             │
+│  onnxruntime · MedASR                             ● Ready   │
 └─────────────────────────────────────────────────────────────┘
 ```
+
+- **Header:** OMSAT-C title, always-on-top pin toggle, keyboard help (`?`), and Settings buttons
+- **Transcript panel:** Editable transcript text with a Copy button, word/character counts, and a New Session button
+- **Record button:** Floating round button at the bottom center — a microphone icon when idle, a stop icon with an elapsed timer while recording
+- **Audio visualizer:** Live input-level strip just above the record button
+- **Status bar:** Runtime and model names on the left, Ready/Initializing indicator on the right
 
 ### Status Indicators
 
@@ -76,170 +79,112 @@
 
 ### Starting a Recording
 
-1. Click the **🎙️ RECORD** button (or press `Ctrl+R`)
-2. Wait for the status to change to "RECORDING"
+1. Click the round **⏺ RECORD** button at the bottom of the window (or press `Space`)
+2. The button changes to a stop icon and an elapsed timer appears under it
 3. Speak clearly into your microphone
-4. The audio waveform will display in real-time
+4. The audio level visualizer above the button shows your input in real-time
 
 ### Audio Quality Tips
 
 - **Distance:** Keep microphone 6-12 inches from mouth
-- **Environment:** Minimize background noise
+- **Environment:** Minimize background noise (you can also raise the high-pass filter cutoff in Settings)
 - **Speaking:** Use normal conversational pace
 - **Pauses:** Brief pauses (<2 seconds) are fine
 
 ### Stopping a Recording
 
-1. Click the **⏹️ STOP** button (or press `Ctrl+S` or `Space`)
-2. Transcription will begin automatically
-3. Results appear in the transcript area
+1. Click the **⏹ STOP** button (the same round button), or press `Space` or `Esc`
+2. Any remaining audio is processed automatically
+3. Final text appears in the transcript area
 
-### Recording Modes
+### How Recording Works
 
-**Continuous Mode (Default):**
-- Records until you click STOP
-- Best for: Dictation, long-form notes
-
-**Chunked Mode:**
-- Automatically processes 8-second segments
-- Best for: Real-time transcription, live patient encounters
+- Recording runs continuously until you stop it — well suited to dictation and long-form notes
+- While you speak, audio is transcribed in 8-second segments, so text appears in the transcript live as you go (a "Processing..." indicator shows while a segment is being decoded)
+- Audio is captured at a fixed 16 kHz sample rate, as required by the MedASR model — there is no sample-rate setting
 
 ## Transcription
 
 ### Viewing Results
 
-Transcribed text appears in the main display area with:
-- **Confidence score:** Percentage (90%+ is excellent)
-- **Latency:** Processing time in milliseconds
-- **Medical terms:** Automatically highlighted
+Transcribed text appears in the main display area:
+- **Live updates:** Text is appended as each 8-second segment is processed
+- **Editable transcript:** The transcript is a text field — fix typos directly at any time
+- **Counts:** Word and character counts are shown at the bottom of the transcript panel
+- **Notices:** Recording errors and lifecycle messages appear as inline text below the transcript
 
 ### Copying Transcripts
 
-**Method 1:** Click **📋 COPY** button to copy all text  
-**Method 2:** Select text with mouse, then `Ctrl+C`  
-**Method 3:** Right-click transcript → Copy
+**Method 1:** Click the **Copy** button (top-right of the transcript panel) to copy the full transcript to the clipboard  
+**Method 2:** Select text in the transcript field and copy with `Ctrl+C` (standard text-editing key)
 
-### Saving Transcripts
+### Transcript Persistence
 
-1. Click **File → Save Transcript** (or `Ctrl+Shift+S`)
-2. Choose location and filename
-3. Formats available:
-   - `.txt` - Plain text
-   - `.json` - Full transcript with metadata
-   - `.rtf` - Rich text (preserves formatting)
-
-### Confidence Indicators
-
-| Confidence | Color | Interpretation |
-|------------|-------|----------------|
-| 95-100% | Green | Highly reliable |
-| 85-94% | Yellow | Good, review recommended |
-| 70-84% | Orange | Fair, definitely review |
-| <70% | Red | Poor, manual transcription advised |
+OMSAT-C keeps the transcript for the current session only — there is no save or export dialog:
+- The transcript stays while you use the application, but is cleared by **New Session** (or `Esc` when idle, confirmed within 3 seconds) and is not written to disk when the application closes
+- To keep a transcript, copy it (see above) and paste it into your EMR, notes, or any document before closing
+- Vocabulary corrections made in Training Mode *are* persisted (see [Medical Vocabulary](#medical-vocabulary))
 
 ## Medical Vocabulary
 
-### Built-in Vocabularies
+### Built-in Post-Processing
 
-OMSAT-C includes medical terminology databases:
-- **RADLEX** - Radiology Lexicon (default)
-- **Abbreviations** - Common medical abbreviations
+Every transcription passes through built-in post-processing automatically:
+- **VAD filtering** — silence and non-speech segments are removed
+- **Abbreviation expansion** — common medical abbreviations are expanded to full terms
+- **Clinical spell correction** — recognized clinical terms are corrected automatically
 
-### Adding Custom Vocabulary
+These steps always run; there is nothing to enable or configure.
 
-1. Click **Vocabulary → Manage**
-2. Click **Add New**
-3. Enter:
-   - **Term:** Word or phrase to recognize
-   - **Expansion:** Full text (for abbreviations)
-   - **Category:** Medical specialty
-4. Click **Save**
+### Teaching OMSAT-C New Words (Training Mode)
 
-### Importing Vocabulary Files
+Custom corrections are added by correcting the transcript itself:
 
-1. Prepare a JSON file:
-```json
-{
-  "terms": [
-    {"term": "CTPA", "expansion": "CT Pulmonary Angiography"},
-    {"term": "PE", "expansion": "Pulmonary Embolism"}
-  ]
-}
-```
+1. Enable Training Mode: press `F2`, or open Settings → Training & Vocabulary → **Enable Training Mode**
+2. Words in the transcript become clickable (words that already have a correction are underlined)
+3. Click a misrecognized word
+4. Type the correct spelling in the correction box and click **Save**
+5. The word is replaced in the transcript and the correction is remembered for future sessions
 
-2. Click **Vocabulary → Import**
-3. Select your JSON file
-4. Review imported terms
-5. Click **Confirm**
+Corrections are listed in the **Vocabulary Corrections** panel on the right, where each one can be removed with its × button. The panel also has a Manual Edit box for the full transcript.
 
 ### Vocabulary Best Practices
 
-- Add specialty-specific terms before use
+- Correct terms in Training Mode as they come up — corrections apply to future transcriptions
 - Use consistent abbreviations
-- Review and update regularly
-- Back up custom vocabularies (`%APPDATA%\OMSAT-C\vocabularies`)
+- Review corrections regularly and remove wrong ones
+- Corrections are stored in `%APPDATA%\OMSAT-C\user_vocab.json` — back up this file to keep them safe
 
 ## Settings
 
-### Audio Settings
+Open Settings with the gear button in the header or press `Ctrl + ,`. The panel has five sections.
 
-**Microphone Selection:**
-- Settings → Audio → Input Device
-- Select from available microphones
-- Test with "Test Microphone" button
+### Audio Device
 
-**Sample Rate:**
-- Default: 16 kHz (recommended)
-- Options: 8 kHz, 16 kHz, 22 kHz, 44.1 kHz
+- Pick the input microphone from the dropdown, or leave **Default Device**
+- Applies to the next recording (a recording already in progress keeps its current device)
 
-**Chunk Size:**
-- Default: 8 seconds
-- Smaller: Lower latency, more overhead
-- Larger: Higher latency, more efficient
+### Audio Input Processing
 
-### Display Settings
+- **High-pass filter cutoff (Hz):** 50-500 Hz, default 100 Hz
+- Removes low-frequency rumble (HVAC, handling noise) before transcription
+- Applies to the next recording
 
-**Font Size:**
-- Small, Medium (default), Large, Extra Large
+Capture always runs at a fixed 16 kHz; there is no sample-rate setting.
 
-**Theme:**
-- Light mode
-- Dark mode (default)
-- High contrast
+### Decoding (read-only)
 
-**Confidence Display:**
-- Show confidence percentages: On/Off
-- Highlight low confidence: On/Off
+- Decoding is greedy CTC, fixed for the MedASR model (the fastest option)
+- Post-processing includes VAD filtering, abbreviation expansion, and clinical spell correction
 
-### Transcription Settings
+### Training & Vocabulary
 
-**Auto-Copy:**
-- Copy to clipboard after each transcription: On/Off
+- **Enable Training Mode** toggle — equivalent to pressing `F2`
+- See [Medical Vocabulary](#medical-vocabulary) for how corrections work
 
-**Auto-Save:**
-- Save transcripts automatically: On/Off
-- Location: Choose directory
+### Backend Information (read-only)
 
-**Post-Processing:**
-- Auto-capitalize sentences: On
-- Add punctuation: On
-- Expand abbreviations: On
-
-### Advanced Settings
-
-**Inference Threads:**
-- Auto (recommended)
-- Manual: 1-8 threads
-
-**Cache Location:**
-- Default: `%APPDATA%\OMSAT-C\cache`
-- Custom: Select alternative location
-
-**Log Level:**
-- Error (minimal logging)
-- Warning
-- Info (default)
-- Debug (verbose, for troubleshooting)
+- Shows the runtime, device, and model in use (for example onnxruntime, CPU, MedASR)
 
 ## Troubleshooting
 
@@ -258,17 +203,17 @@ OMSAT-C includes medical terminology databases:
 **Solutions:**
 1. First launch requires 5-10 minutes - be patient
 2. Check Task Manager - python.exe should be using CPU
-3. If stuck >20 minutes, restart and try again
-4. Clear cache: Delete `%APPDATA%\OMSAT-C\cache`
+3. If stuck >20 minutes, restart and try again (a failed start also offers a **Retry** button)
+4. Check the logs for errors: `%APPDATA%\OMSAT-C\logs\main.log` and `%APPDATA%\OMSAT-C\worker.log`
 
 ### Poor Transcription Quality
 
-**Symptom:** Many errors, low confidence scores  
+**Symptom:** Many errors in the transcript  
 **Solutions:**
 1. Check microphone quality and positioning
 2. Reduce background noise
 3. Speak more clearly and slowly
-4. Add custom vocabulary for your specialty
+4. Correct specialty terms in Training Mode to build your custom vocabulary
 5. Check audio input levels in Windows settings
 
 ### Microphone Not Detected
@@ -285,7 +230,7 @@ OMSAT-C includes medical terminology databases:
 **Symptom:** Audio waveform shows gaps  
 **Solutions:**
 1. Close other applications
-2. Increase buffer size in Audio settings
+2. Try a different audio device in Settings → Audio Device
 3. Check CPU usage (should be <80%)
 4. Try different USB port
 
@@ -295,65 +240,71 @@ OMSAT-C includes medical terminology databases:
 **Solutions:**
 1. Restart OMSAT-C
 2. Check antivirus isn't blocking python.exe
-3. Reinstall if problem persists
+3. Check `%APPDATA%\OMSAT-C\worker.log` for details
+4. Reinstall if problem persists
 
-### Low Confidence for Medical Terms
+### Medical Terms Not Recognized
 
-**Symptom:** Medical words not recognized  
+**Symptom:** Medical words come out wrong  
 **Solutions:**
-1. Add terms to custom vocabulary
-2. Ensure RADLEX vocabulary is enabled
-3. Speak terms clearly
-4. Update to latest version
+1. Correct the term in Training Mode to add it to your vocabulary
+2. Speak terms clearly
+3. Check the logs if recognition suddenly degrades
+4. Reinstall the application if the problem persists
 
 ## Keyboard Shortcuts
 
-### Recording
+OMSAT-C defines five application shortcuts. They are disabled while you are typing in a text field (such as the transcript), and when a button has focus, `Space` activates that button instead of toggling recording.
+
+### Application Shortcuts
 
 | Shortcut | Action |
 |----------|--------|
-| `Ctrl + R` | Start recording |
-| `Ctrl + S` | Stop recording |
 | `Space` | Toggle record/stop |
-| `Esc` | Stop recording; when idle, arms the New Session confirm (press again within 3s to clear) |
+| `Esc` | Stop recording; when idle, arm the New Session confirm (press again within 3 seconds to clear the transcript). Also closes the Settings panel and the help overlay. |
+| `F2` | Toggle Training Mode (vocabulary correction) |
+| `Ctrl + ,` | Open/close Settings |
+| `?` (Shift + /) | Show/hide the keyboard help overlay |
 
-### Navigation
+### Window Keys (Electron default menu)
 
-| Shortcut | Action |
-|----------|--------|
-| `Ctrl + N` | New session |
-| `Ctrl + O` | Open saved transcript |
-| `Ctrl + Shift + S` | Save transcript |
-| `Ctrl + C` | Copy selected text |
-| `Ctrl + A` | Select all text |
-| `Ctrl + F` | Find in transcript |
-
-### Interface
+OMSAT-C keeps Electron's default menu, hidden by default — press `Alt` to reveal the menu bar. The following keys come from that Electron default menu, not from OMSAT-C itself:
 
 | Shortcut | Action |
 |----------|--------|
-| `Ctrl + ,` | Open settings |
-| `Ctrl + V` | Open vocabulary |
-| `Ctrl + H` | Open help |
-| `F11` | Toggle fullscreen |
-| `Ctrl + =` | Increase font size |
-| `Ctrl + -` | Decrease font size |
+| `Ctrl + R` | Reload the window (Electron default menu) |
+| `F11` | Toggle fullscreen (Electron default menu) |
+| `Ctrl + =` | Zoom in (Electron default menu) |
+| `Ctrl + -` | Zoom out (Electron default menu) |
+| `F12` | Open developer tools (development builds only; Electron default View menu) |
+
+### Text Editing (standard keys)
+
+The following standard Chromium text-editing keys work inside text fields such as the transcript:
+
+| Shortcut | Action |
+|----------|--------|
+| `Ctrl + C` | Copy selected text (standard text-editing key) |
+| `Ctrl + X` | Cut selected text (standard text-editing key) |
+| `Ctrl + V` | Paste (standard text-editing key) |
+| `Ctrl + A` | Select all text (standard text-editing key) |
+| `Ctrl + Z` | Undo (standard text-editing key) |
 
 ### Accessibility
 
 | Shortcut | Action |
 |----------|--------|
-| `Tab` | Navigate between controls |
-| `Space` or `Enter` | Activate selected control |
-| `Alt + F4` | Close application |
+| `Tab` | Move focus between controls |
+| `Space` / `Enter` | Activate the focused button |
+| `Alt + F4` | Close application (Windows standard) |
 
 ## Tips for Best Results
 
 ### Before Your Session
 
-1. ✅ Test microphone audio levels
+1. ✅ Test microphone audio levels in Windows Sound settings
 2. ✅ Minimize background noise
-3. ✅ Add specialty vocabulary
+3. ✅ Correct specialty terms in Training Mode
 4. ✅ Close unnecessary applications
 5. ✅ Verify "READY" status
 
@@ -363,23 +314,23 @@ OMSAT-C includes medical terminology databases:
 2. 🎯 Enunciate medical terms clearly
 3. 🎯 Use consistent terminology
 4. 🎯 Pause briefly between major sections
-5. 🎯 Monitor confidence scores
+5. 🎯 Watch the live transcript and correct mistakes as you go
 
 ### After Your Session
 
 1. 📋 Review transcript for errors
 2. 📋 Copy and paste into EMR/chart
-3. 📋 Save transcript for records
-4. 📋 Export vocabulary additions
+3. 📋 Copy any transcript you need before closing — OMSAT-C keeps transcripts for the current session only
+4. 📋 Review vocabulary corrections (saved automatically to `user_vocab.json`)
 5. 📋 Close application properly
 
 ## Getting Help
 
 ### In-Application Help
 
-- **Help Menu:** Click Help → Documentation
+- **Keyboard Help:** Click the **?** button in the header (or press `?`) for the shortcut reference
 - **Tooltips:** Hover over buttons for descriptions
-- **Status Messages:** Read status bar messages
+- **Status Messages:** Read the status bar and the inline notices below the transcript
 
 ### Documentation
 
@@ -393,7 +344,7 @@ OMSAT-C includes medical terminology databases:
 For technical support:
 1. Check this user guide
 2. Review troubleshooting steps
-3. Check logs: `%APPDATA%\OMSAT-C\logs`
+3. Check logs: `%APPDATA%\OMSAT-C\logs\main.log` (main process) and `%APPDATA%\OMSAT-C\worker.log` (Python worker)
 4. Contact your IT department
 5. File issue with logs attached
 
@@ -404,18 +355,31 @@ For technical support:
 - ✅ All processing occurs locally on your machine
 - ✅ No audio sent to cloud services
 - ✅ No internet connection required
-- ✅ Transcripts stored locally only
+- ✅ Transcripts are held in memory for the current session only
 - ✅ No telemetry or analytics collected
+
+### Data Locations
+
+Application data lives under `%APPDATA%\OMSAT-C`:
+
+| Item | Path | Purpose |
+|------|------|---------|
+| Vocabulary corrections | `user_vocab.json` | Your Training Mode corrections |
+| Model cache | `hf_cache` | Model files used by the inference worker (includes the `ov_cache` subfolder for OpenVINO kernels) |
+| Main log | `logs\main.log` | Electron main-process log |
+| Worker log | `worker.log` | Python inference worker log |
+
+Do not delete the model cache — the application is designed to run offline and cannot re-fetch model files.
 
 ### HIPAA Considerations
 
 - OMSAT-C processes PHI entirely locally
 - No data leaves the workstation
 - Suitable for air-gapped clinical environments
-- Regular security updates recommended
+- Keep your installation up to date through your IT department
 
 ---
 
-**Version:** 1.0.15  
-**Last Updated:** 2026-03-01  
+**Version:** 1.0.23  
+**Last Updated:** 2026-09-29  
 **Document:** docs/USER_GUIDE.md

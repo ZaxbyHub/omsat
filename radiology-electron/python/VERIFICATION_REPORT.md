@@ -1,5 +1,7 @@
 # Verification Report: ctc_greedy_decode Bug Fix
 
+> SUPERSEDED (2026-09-23): this report's quality claims predate the exhaustive audit and contradict it; the 2026-09-23 audit and tracker #26 are the superseding records.
+
 ## Issue Fixed
 **Problem**: `ValueError: The truth value of an empty array is ambiguous` in `ctc_greedy_decode` function when processing empty or zero-shaped arrays.
 

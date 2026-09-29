@@ -6,7 +6,7 @@ This guide covers installing OMSAT-C for clinical use.
 
 ### For End Users
 
-1. Download `OMSAT-C-1.0.15-setup.exe`
+1. Download `OMSAT-C-1.0.23-setup.exe`
 2. Double-click to run
 3. Follow installation wizard
 4. Wait for completion (5-15 minutes)
@@ -16,7 +16,7 @@ This guide covers installing OMSAT-C for clinical use.
 
 ```powershell
 # Silent installation
-.\OMSAT-C-1.0.15-setup.exe /S
+.\OMSAT-C-1.0.23-setup.exe /S
 
 # Verify installation
 Test-Path "$env:LOCALAPPDATA\Programs\OMSAT-C\OMSAT-C.exe"
@@ -62,8 +62,8 @@ See [Air-Gapped Deployment](AIR_GAPPED_DEPLOYMENT.md) for enterprise deployment.
 
 Obtain the installer from your organization's software repository or authorized distributor.
 
-**File:** `OMSAT-C-1.0.15-setup.exe`  
-**Size:** ~1.5 GB  
+**File:** `OMSAT-C-1.0.23-setup.exe`  
+**Contents:** Bundles the Python 3.11 runtime, the MedASR model assets, and the Electron app — see `RUNTIME_MANIFEST.md` and `models/MODEL_MANIFEST.md`  
 **SHA256:** See `INSTALLER_MANIFEST.md`
 
 ### Verify Download
@@ -73,7 +73,7 @@ Before installing, verify the file integrity:
 **PowerShell:**
 ```powershell
 $expectedHash = "YOUR_SHA256_HASH_HERE"
-$actualHash = (Get-FileHash OMSAT-C-1.0.15-setup.exe -Algorithm SHA256).Hash
+$actualHash = (Get-FileHash OMSAT-C-1.0.23-setup.exe -Algorithm SHA256).Hash
 
 if ($actualHash -eq $expectedHash) {
     Write-Host "✓ File verified" -ForegroundColor Green
@@ -84,7 +84,7 @@ if ($actualHash -eq $expectedHash) {
 
 **Command Prompt:**
 ```cmd
-certutil -hashfile OMSAT-C-1.0.15-setup.exe SHA256
+certutil -hashfile OMSAT-C-1.0.23-setup.exe SHA256
 ```
 
 ## Installation Methods
@@ -92,7 +92,7 @@ certutil -hashfile OMSAT-C-1.0.15-setup.exe SHA256
 ### Method 1: Interactive Installation (Recommended for Individuals)
 
 1. **Launch Installer**
-   - Double-click `OMSAT-C-1.0.15-setup.exe`
+   - Double-click `OMSAT-C-1.0.23-setup.exe`
    - If Windows SmartScreen appears, click "More info" → "Run anyway"
 
 2. **License Agreement**
@@ -123,16 +123,16 @@ certutil -hashfile OMSAT-C-1.0.15-setup.exe SHA256
 
 **Command:**
 ```powershell
-OMSAT-C-1.0.15-setup.exe /S
+OMSAT-C-1.0.23-setup.exe /S
 ```
 
 **Options:**
 ```powershell
 # Silent install with custom directory
-OMSAT-C-1.0.15-setup.exe /S /D=C:\Custom\Path
+OMSAT-C-1.0.23-setup.exe /S /D=C:\Custom\Path
 
 # Silent install and create log
-OMSAT-C-1.0.15-setup.exe /S /LOG="C:\install.log"
+OMSAT-C-1.0.23-setup.exe /S /LOG="C:\install.log"
 ```
 
 **Verification:**
@@ -148,11 +148,12 @@ if (Test-Path "$env:LOCALAPPDATA\Programs\OMSAT-C\OMSAT-C.exe") {
 **Group Policy / SCCM:**
 
 ```powershell
-# Detection method script
+# Detection method script (version range comparison: matches 1.0.23 or later)
 $installPath = "$env:LOCALAPPDATA\Programs\OMSAT-C\OMSAT-C.exe"
 if (Test-Path $installPath) {
-    $version = (Get-Item $installPath).VersionInfo.FileVersion
-    if ($version -eq "1.0.15") {
+    $version = [version](Get-Item $installPath).VersionInfo.FileVersion
+    $required = [version]"1.0.23"
+    if ($version -ge $required) {
         exit 0  # Installed
     }
 }
@@ -161,7 +162,7 @@ exit 1  # Not installed
 
 **Installation command:**
 ```
-OMSAT-C-1.0.15-setup.exe /S
+OMSAT-C-1.0.23-setup.exe /S
 ```
 
 ## Post-Installation
@@ -170,7 +171,7 @@ OMSAT-C-1.0.15-setup.exe /S
 
 1. **Initial Startup** (5-10 minutes on first run)
    - Application initializes Python runtime
-   - OpenVINO compiles the AI model
+   - The default sherpa-onnx MedASR backend loads (with `INFERENCE_BACKEND=openvino`, the OpenVINO fallback model compiles instead)
    - Progress shown in status bar
    - Wait for "READY" status
 
@@ -194,19 +195,19 @@ OMSAT-C-1.0.15-setup.exe /S
 Test-Path "$env:LOCALAPPDATA\Programs\OMSAT-C\OMSAT-C.exe"
 
 # Check Python runtime
-Test-Path "$env:LOCALAPPDATA\Programs\OMSAT-C\resources\app\python-runtime\python.exe"
+Test-Path "$env:LOCALAPPDATA\Programs\OMSAT-C\resources\python-runtime\Scripts\python.exe"
 
 # Check AI model
-Test-Path "$env:LOCALAPPDATA\Programs\OMSAT-C\resources\app\data\models\medasr-openvino\openvino_model.xml"
+Test-Path "$env:LOCALAPPDATA\Programs\OMSAT-C\resources\data\models\medasr-openvino\openvino_model.xml"
 
 # Check vocabulary
-Test-Path "$env:LOCALAPPDATA\Programs\OMSAT-C\resources\app\data\vocabulary\radlex-core.json"
+Test-Path "$env:LOCALAPPDATA\Programs\OMSAT-C\resources\data\vocabulary\radlex-core.json"
 ```
 
 **Run automated test:**
 ```powershell
 # From project root (for IT validation)
-.\scripts\test_install.ps1 -InstallerPath ".\OMSAT-C-1.0.15-setup.exe" -SkipLaunchTest
+.\scripts\test_install.ps1 -InstallerPath ".\OMSAT-C-1.0.23-setup.exe" -SkipLaunchTest
 ```
 
 ## Uninstallation
@@ -252,9 +253,10 @@ User data is stored separately and optionally preserved:
 
 | Data Type | Location | Preserved by Default |
 |-----------|----------|---------------------|
-| Settings | `%APPDATA%\OMSAT-C\config.json` | ✅ Yes |
-| Vocabularies | `%APPDATA%\OMSAT-C\vocabularies\` | ✅ Yes |
-| Cache | `%APPDATA%\OMSAT-C\cache\` | ✅ Yes |
+| Settings | Renderer localStorage (`omsat-c-storage`) in the profile under `%APPDATA%\OMSAT-C` | ✅ Yes |
+| User Vocabulary | `%APPDATA%\OMSAT-C\user_vocab.json` | ✅ Yes |
+| Logs | `%APPDATA%\OMSAT-C\logs\main.log` and `%APPDATA%\OMSAT-C\worker.log` | ✅ Yes |
+| Model Cache | `%APPDATA%\OMSAT-C\hf_cache\` | ✅ Yes |
 | Transcripts | User-defined location | ✅ Yes |
 
 To preserve during uninstall: **Uncheck** "Also delete all user data and settings"
@@ -287,10 +289,15 @@ To preserve during uninstall: **Uncheck** "Also delete all user data and setting
 4. No conflicting installations
 
 **Logs:**
+
+`scripts/test_install.ps1` (the installer smoke-test script) writes:
 ```
 %TEMP%\omsat-install-log.txt
 %TEMP%\omsat-install-error.txt
 ```
+
+The installed application itself logs to `%APPDATA%\OMSAT-C\logs\main.log`
+(main process) and `%APPDATA%\OMSAT-C\worker.log` (Python inference worker).
 
 ### Post-Install: Application Won't Start
 
@@ -314,7 +321,7 @@ Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=(Get-Date).AddM
 **Silent:** Use `/D` parameter (must be last parameter)
 
 ```powershell
-OMSAT-C-1.0.15-setup.exe /S /D=C:\OMSAT
+OMSAT-C-1.0.23-setup.exe /S /D=C:\OMSAT
 ```
 
 ### Registry Entries
@@ -348,7 +355,7 @@ If antivirus interferes:
 
 1. Check documentation
 2. Review troubleshooting section
-3. Check logs: `%APPDATA%\OMSAT-C\logs\`
+3. Check logs: `%APPDATA%\OMSAT-C\logs\main.log` (main process) and `%APPDATA%\OMSAT-C\worker.log` (inference worker)
 4. Contact IT support with logs
 
 ## Version History
@@ -357,6 +364,6 @@ See `CHANGELOG.md` for detailed version history.
 
 ---
 
-**Version:** 1.0.15  
-**Last Updated:** 2026-03-01  
+**Version:** 1.0.23  
+**Last Updated:** 2026-09-29  
 **Document:** docs/INSTALLATION.md

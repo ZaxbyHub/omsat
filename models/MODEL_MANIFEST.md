@@ -28,8 +28,9 @@ This document describes the model files included in RadiologyApp and provides ve
 **Files Required**:
 - `abbreviations.json` - Medical abbreviation mapping
 - `radlex-core.json` - RADLEX medical terminology database
-- `hotwords.txt` - Generated single-word hotword list (SymSpell biasing;
-  regenerate with `node scripts/generate-hotwords.js`, do not hand-edit)
+- `hotwords.txt` - Generated single-word hotword list (SymSpell biasing; its
+  only input is `radlex-core.json` — regenerate with
+  `node scripts/generate-hotwords.js`, do not hand-edit)
 
 ## File Verification
 
@@ -109,23 +110,25 @@ To verify file integrity after transfer in air-gapped environment:
 
 ## Troubleshooting
 
+The installed application is offline by construction (`TRANSFORMERS_OFFLINE=1`, `HF_HUB_OFFLINE=1`): it cannot download or restore model files at runtime, and a missing model file raises a RuntimeError in the worker. All restoration below happens on the **build machine**, or by reinstalling the application.
+
 ### Missing Files
 
 If any files are missing:
-- Re-download from official sources
-- Verify network connection if files were downloaded
+- Restore them at build time on the build machine: `npm run fetch-assets` (SHA256-verified; air-gapped `--from <provisioned-dir>` or dev-time `--url` mode), or copy them from the provisioned asset directory and verify with `python scripts/verify_models.py`
+- For an installed application, reinstall the application — the installed app cannot fetch models
 - Check file permissions
 
 ### Corrupted Files
 
 If any files are corrupted:
-- Re-download the affected file
+- Restore the affected file at build time via `npm run fetch-assets` on the build machine (hash-enforced), or reinstall the application
 - Verify file size matches expected value
-- Check SHA256 hash
+- Check SHA256 hash against the table above
 
 ### JSON Validation Errors
 
 If JSON files fail validation:
-- Re-download the affected file
+- Restore the affected file at build time via `npm run fetch-assets` on the build machine, or reinstall the application
 - Ensure file was not truncated during transfer
 - Verify file encoding is UTF-8

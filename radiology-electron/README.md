@@ -2,21 +2,21 @@
 
 **Operational Medicine Speech and Transcription - Clinical**
 
-An offline-capable, secure medical transcription application built with Electron and Python (Whisper + OpenVINO), designed for clinical environments where privacy, security, and reliability are paramount.
+An offline-capable, secure medical transcription application built with Electron and Python (sherpa-onnx MedASR inference by default, OpenVINO as the secondary backend), designed for clinical environments where privacy, security, and reliability are paramount.
 
 ## Features
 
 - **Offline-First Architecture**: Full transcription capabilities without internet connectivity
-- **OpenVINO-Optimized Whisper**: Intel-optimized inference for efficient CPU/GPU usage
+- **sherpa-onnx MedASR Inference (default backend)**: INT8 ONNX CTC speech recognition with an OpenVINO backend as secondary/automatic fallback (`INFERENCE_BACKEND`)
 - **Real-Time Audio Processing**: Live transcription with streaming audio capture
 - **User Vocabulary Management**: Custom medical terminology and abbreviation expansion
 - **Secure Data Handling**: Local-only processing with no cloud data transmission
-- **Cross-Platform Support**: Windows, macOS, and Linux builds available
+- **Platform Support**: Windows 10/11 x64 is the supported platform; macOS and Linux are unsupported (broken-by-construction at this release — see audit F-119)
 
 ## Architecture
 
 ### Frontend
-- **Electron 34**: Desktop application framework
+- **Electron 35**: Desktop application framework
 - **React 18**: UI component library with hooks
 - **Vite 6**: Fast build tool and dev server
 - **Zustand 5**: Lightweight state management with persistence
@@ -25,12 +25,31 @@ An offline-capable, secure medical transcription application built with Electron
 
 ### Backend
 - **Python Worker Process**: Isolated inference backend
-- **OpenVINO 2024.0**: Intel's inference runtime
-- **Optimum-Intel**: OpenVINO optimization library
-- **Whisper Model**: OpenAI's speech recognition model (OpenVINO-optimized)
+- **sherpa-onnx MedASR (default backend)**: INT8 ONNX CTC model loaded via sherpa-onnx from `data/models/medasr-onnx/`
+- **OpenVINO 2024.0 (secondary backend)**: Intel's inference runtime for the LASR-CTC path under `data/models/medasr-openvino/`, selected with `INFERENCE_BACKEND=openvino`
+- **Optimum-Intel**: OpenVINO optimization library (secondary backend path)
 - **SoundFile**: Audio I/O handling
 - **SciPy**: Signal processing and resampling
 - **Unbuffered I/O**: `-u` flag for real-time progress streaming
+
+### Inference Backend
+
+- **Default: sherpa-onnx MedASR.** The worker starts on the sherpa-onnx INT8 CTC
+  path (`INFERENCE_BACKEND=sherpa`, the default) using
+  `data/models/medasr-onnx/` (`model.int8.onnx`, `tokens.txt`).
+- **Secondary: OpenVINO LASR-CTC.** Set `INFERENCE_BACKEND=openvino` in the
+  worker environment to select the OpenVINO path
+  (`data/models/medasr-openvino/`).
+- **Automatic fallback**: if the sherpa-onnx dependency is missing at worker
+  startup, the worker falls back to the openvino backend automatically and
+  emits the `backend-changed` status event (worker → main → UI), so the flip
+  is visible instead of silent.
+- **Missing model files are a hard error, never a download**: the installed
+  app is offline by construction (`TRANSFORMERS_OFFLINE=1`, `HF_HUB_OFFLINE=1`)
+  and cannot download models at runtime; a missing or unreadable model raises
+  a RuntimeError. Repair is build-time — restore the assets with
+  `npm run fetch-assets` on the build machine (SHA256-verified) — or reinstall
+  the application.
 
 ### IPC Communication
 - **Secure contextBridge**: Namespaced channel isolation (`omsat:` prefix)
@@ -199,15 +218,13 @@ Use the ping action in the worker:
 ```
 
 **Force Model Reload:**
-Delete the warmup completion flag from the unified directory:
+Delete the warmup completion flag from the unified userData directory:
 ```bash
 # Development (same path for both modes)
 rm userData/warmup-complete
 
-# Production (located in app data directory)
-# Windows: %APPDATA%/radiology-electron/warmup-complete
-# Linux: ~/.config/radiology-electron/warmup-complete
-# macOS: ~/Library/Application Support/radiology-electron/warmup-complete
+# Installed app: Electron-managed userData directory
+# Windows (the supported platform): %APPDATA%/OMSAT-C/warmup-complete
 ```
 
 Then restart the application to trigger complete model warmup.
@@ -218,15 +235,11 @@ The warmup flag is stored in the unified app data directory:
 # Development
 cat userData/warmup-complete
 
-# Production
-# Windows
+# Installed app (Windows userData)
+cat %APPDATA%/OMSAT-C/warmup-complete
+
+# Legacy fallback tier (pre-Electron-env installs, Windows only)
 cat %APPDATA%/radiology-electron/warmup-complete
-
-# Linux
-cat ~/.config/radiology-electron/warmup-complete
-
-# macOS
-cat ~/Library/Application\ Support/radiology-electron/warmup-complete
 ```
 
 ### Project Configuration
@@ -241,38 +254,37 @@ cat ~/Library/Application\ Support/radiology-electron/warmup-complete
 The application uses Winston for logging with configurable levels. Set the `LOG_LEVEL` environment variable:
 
 ```bash
-# Windows (PowerShell)
+# PowerShell
 $env:LOG_LEVEL="debug"
 
-# Linux/macOS
+# Git Bash (dev shell on the supported Windows platform)
 export LOG_LEVEL=debug
 ```
 
 ## Building
 
-### Windows
+### Windows (supported platform)
 
 ```bash
 npm run build:win
 ```
 
-Output: `release/1.0.0/OMSAT-C-Windows-1.0.0-Setup.exe`
+Output: `release/1.0.23/OMSAT-C-1.0.23-setup.exe` — the real artifact name is
+`OMSAT-C-<version>-setup.exe`, from the electron-builder `artifactName`
+template `${productName}-${version}-setup.${ext}` (shown here with version
+1.0.23 as the example).
 
-### macOS
+### macOS — unsupported (broken-by-construction at this release; see audit F-119)
 
-```bash
-npm run build:mac
-```
+`npm run build:mac` exists, but macOS is unsupported at this release: the
+packaging chain is broken-by-construction for macOS and no macOS artifact is
+produced or tested (audit F-119).
 
-Output: `release/1.0.0/OMSAT-C-Mac-1.0.0-Installer.dmg`
+### Linux — unsupported (broken-by-construction at this release; see audit F-119)
 
-### Linux
-
-```bash
-npm run build:linux
-```
-
-Output: `release/1.0.0/OMSAT-C-Linux-1.0.0.AppImage`
+`npm run build:linux` exists, but Linux is unsupported at this release: the
+packaging chain is broken-by-construction for Linux and no Linux artifact is
+produced or tested (audit F-119).
 
 ### Build Configuration
 
@@ -339,7 +351,7 @@ The application has been enhanced with comprehensive worker process management a
 - **Process Tree Cleanup**: The worker process kills not just the parent Python process but also all child OpenVINO JIT processes, ensuring complete cleanup.
 - **Cross-Session Orphan Cleanup**: Automatically detects and terminates any orphaned worker processes from previous sessions using PID tracking in `userData/worker.pid`.
 - **Unified Startup State**: Electron and Python share a single warmup flag directory for packaged builds, determined by validated `ELECTRON_USER_DATA_PATH` environment variable.
-- **Phase 1 Migration**: Automatic migration from legacy fallback paths (`%APPDATA%/radiology-electron` or `~/.config/radiology-electron`) to unified directory. Legacy warmup flags are preserved (not deleted) for rollback safety.
+- **Phase 1 Migration**: Automatic migration from the legacy fallback tier (pre-Electron-env installs: `%APPDATA%/radiology-electron` on Windows) to the unified Electron userData directory (`%APPDATA%/OMSAT-C` on Windows). Legacy warmup flags are preserved (not deleted) for rollback safety.
 - **First-Run Detection**: Validates warmup flag freshness using three checks:
   1. Flag must exist
   2. Flag must have non-empty content (protects against partial/corrupted writes)
@@ -405,7 +417,7 @@ Tests cover:
 ### OpenVINO Cache Management
 
 - **Automatic Cache Validation**: Detects and removes corrupted cache files (zero-byte files, unreadable files) before each launch
-- **Cache Location**: User-writable directory (`%APPDATA%/radiology-electron/ov_cache` or `~/.config/radiology-electron/ov_cache`)
+- **Cache Location**: Electron-managed userData directory — `userData/hf_cache/ov_cache` (`%APPDATA%/OMSAT-C/hf_cache/ov_cache` on Windows); legacy fallback tier for pre-Electron-env installs: `%APPDATA%/radiology-electron/hf_cache/ov_cache`
 - **Cleanup Benefits**: First run takes 5-15 minutes; subsequent runs are 10-30x faster after cache is established
 
 ### Audio Processing Improvements
@@ -493,7 +505,7 @@ Access the **Settings Panel** to:
 
 - `Space` - Toggle recording
 - `Escape` - Stop recording; when idle, arms the New Session confirm (press again within 3s to clear — issue #18)
-- `Ctrl+,` (Win/Linux) / `Cmd+,` (Mac) - Open settings
+- `Ctrl+,` - Open settings
 
 ## API Documentation
 
@@ -648,19 +660,11 @@ cat userData/worker.log
 
 ### Audio Not Capturing
 
-Verify microphone permissions in your OS settings. The app requires microphone access for audio capture.
+Verify microphone permissions in your OS settings. The app requires microphone access for audio capture. Windows is the supported platform.
 
 **Windows:**
 - Settings → Privacy → Microphone
 - Ensure "Allow apps to access your microphone" is ON
-
-**macOS:**
-- System Settings → Privacy & Security → Microphone
-- Ensure OMSAT-C has microphone permission
-
-**Linux:**
-- System settings → Privacy → Microphone
-- Ensure application has microphone access
 
 ### Model Loading Errors
 
@@ -668,7 +672,8 @@ Ensure the MedASR model files are in the correct location:
 - Primary backend (sherpa-onnx): `data/models/medasr-onnx/` (`model.int8.onnx`, `tokens.txt`)
 - Fallback backend (OpenVINO): `data/models/medasr-openvino/` (`openvino_model.xml`, `openvino_model.bin`)
 
-**Provision missing model binaries:**
+A missing model in an installed app is a repair/reinstall situation: the installed app is offline by construction and never downloads models. Restore missing model binaries on the build machine (or reinstall the application):
+
 ```bash
 npm run fetch-assets -- --from <provisioned-dir>
 ```
@@ -684,11 +689,11 @@ npm run fetch-assets -- --from <provisioned-dir>
 - Restart the application to force complete model reload
 
 **OpenVINO Cache Issues:**
-- Check if cache is writable: `userData/ov_cache/`
+- Check if cache is writable: `userData/hf_cache/ov_cache/` (`%APPDATA%/OMSAT-C/hf_cache/ov_cache` in the installed app)
 - Application automatically cleans corrupted cache files
 - Delete cache directory manually if persistent issues:
   ```bash
-  rm -rf userData/ov_cache/
+  rm -rf userData/hf_cache/ov_cache/
   ```
 
 ## Testing
@@ -727,7 +732,7 @@ For issues, questions, or contributions:
 
 ## Recent Changes
 
-### v1.0.11 (Current)
+### v1.0.11
 **Packaged Startup Reliability**
 - ✨ Unified startup-state directory for warmup flags (Electron and Python share single location)
 - ✨ Phase 1: Automatic migration from legacy startup state to unified directory (rollback-safe)
@@ -768,6 +773,7 @@ For issues, questions, or contributions:
 The Python worker respects these environment variables:
 
 - `LOG_LEVEL` - Logging verbosity (default: INFO)
+- `INFERENCE_BACKEND` - Inference backend selection: `sherpa` (default; sherpa-onnx MedASR) or `openvino` (OpenVINO LASR-CTC secondary; the worker also falls back to it automatically when sherpa-onnx is missing, emitting `backend-changed`)
 - `OMP_NUM_THREADS` - OpenMP thread pool size (default: 2)
 - `MKL_NUM_THREADS` - Intel MKL thread pool size (default: 2)
 - `TBB_NUM_THREADS` - Intel TBB thread pool size (default: 2)

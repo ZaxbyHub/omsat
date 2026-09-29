@@ -137,3 +137,18 @@ jobs:
         with:
           name: protocol-e2e-results
           path: radiology-electron/test-results/
+
+  docs-truth:
+    name: docs truth gate
+    # Issue #23: doc claims must keep agreeing with the shipped tree
+    # (version halo, detection snippets, userData truth, offline model
+    # story, superseded reports). Cheap grep/node gates, no install.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Docs-truth gates
+        run: bash scripts/check-doc-truth.sh

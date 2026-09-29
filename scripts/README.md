@@ -6,7 +6,7 @@ Portable Python runtime bundle verification script.
 
 ### Purpose
 
-Verifies that a portable Python 3.13 runtime bundle is properly configured and contains all required files and dependencies for air-gapped deployment.
+Verifies that a portable Python 3.11 runtime bundle is properly configured and contains all required files and dependencies for air-gapped deployment.
 
 ### Usage
 
@@ -21,18 +21,18 @@ python scripts/verify_runtime.py --verbose
 ### What It Checks
 
 1. **Directory Structure**
-   - Python executables exist (python313.exe, python313.dll, python3.dll)
+   - Python executables exist (versioned `python3xx.exe` names or `python.exe` in the runtime directory; the produced bundle's interpreter entry point is `Scripts\python.exe` — see [RUNTIME_MANIFEST.md](../RUNTIME_MANIFEST.md))
    - DLL dependencies exist (vcruntime140.dll, vcruntime140_1.dll)
    - Standard library directories exist (Lib/, Lib/site-packages/)
 
 2. **Python Executable**
-   - Checks if python313.exe exists
-   - Runs `python313.exe --version` to verify it works
+   - Checks for a Python executable (versioned `python3xx.exe` names, then the generic `python.exe`)
+   - Runs the found interpreter with `--version` to verify it works
 
 3. **DLL Dependencies**
    - Verifies vcruntime140.dll exists
    - Verifies vcruntime140_1.dll exists
-   - For Windows: verifies python313.dll and python3.dll
+   - For Windows: verifies the detected python3xx.dll (python311.dll for the bundled 3.11 runtime) and python3.dll
 
 4. **Python Packages**
    - Checks for required packages in Lib/site-packages/:
@@ -66,11 +66,11 @@ python scripts/verify_runtime.py --verbose
 Portable Python Runtime Verification
 Runtime directory: C:\opencode\RadiologyApp\python-runtime
 Platform: Windows AMD64
-Python: 3.13.x
+Python: 3.11.x
 ============================================================
 
 Checking directory structure...
-  ✓ python313.exe
+  ✓ python.exe
   ✓ Lib/
   ✓ Lib/site-packages/
   ✓ Lib/encodings/
@@ -83,13 +83,13 @@ Checking directory structure...
   ✓ Lib/__init__.py
 
 Checking Python executable...
-  ✓ Found: python313.exe
-  ✓ Version: Python 3.13.x
+  ✓ Found: python.exe
+  ✓ Version: Python 3.11.x
 
 Checking DLL dependencies...
   ✓ Found: vcruntime140.dll
   ✓ Found: vcruntime140_1.dll
-  ✓ Found: python313.dll
+  ✓ Found: python311.dll
   ✓ Found: python3.dll
 
 Checking Python packages...
@@ -126,7 +126,7 @@ Total size: 150,000,000 bytes
 
 ### Requirements
 
-- Python 3.13 (for running the verification script itself)
+- Python 3.11 (for running the verification script itself)
 - Windows 7 SP1 or later
 - Access to `python-runtime/` directory
 
