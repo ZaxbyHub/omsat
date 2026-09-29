@@ -29,15 +29,17 @@ bad=$(grep -rhoE 'OMSAT-C-[0-9]+\.[0-9]+\.[0-9]+-setup\.exe' docs RELEASE_NOTES.
   | grep -v "OMSAT-C-$V-setup.exe" | sort -u)
 [ -z "$bad" ] || v "installer filename versions disagree with package.json $V: $bad"
 
-# P4: shipped-product docs do not brand Whisper (bannered files exempt)
+# P4: shipped-product docs do not brand Whisper (banners citing the audit exempt)
 for f in radiology-electron/README.md radiology-electron/PHASE7_2_IMPLEMENTATION_SUMMARY.md; do
-  head -10 "$f" 2>/dev/null | grep -q 'SUPERSEDED' && continue
+  head -10 "$f" 2>/dev/null | grep -E 'SUPERSEDED.*(2026-09-23|#26|tracker)' >/dev/null 2>&1 && continue
   grep -qin 'whisper' "$f" 2>/dev/null && v "$f still brands Whisper"
 done
 
 # P5: no runtime-download promises outside README's build-time fetch-assets section
+# (PRR-001: extended vocabulary per the approved plan; targeted phrases avoid the
+# build-time fetch-assets collision; RELIABILITY.md documents runtime behavior)
 scan=$(mktemp)
-grep -rn -iE 'will be (re-)?downloaded|downloads the model|model is downloaded|is re-downloaded' docs models radiology-electron/README.md PERFORMANCE.md RELEASE_NOTES.md --include='*.md' 2>/dev/null > "$scan"
+grep -rn -iE 'will be (re-)?downloaded|downloads the model|model is downloaded|is re-downloaded|fetch(es)? the (missing )?model|check(s)? for updates|phone.home' docs models radiology-electron/README.md radiology-electron/RELIABILITY.md PERFORMANCE.md RELEASE_NOTES.md --include='*.md' 2>/dev/null > "$scan"
 hits=$(wc -l < "$scan")
 [ "$hits" -eq 0 ] || v "runtime-download phrasing remains ($hits lines): $(head -1 "$scan")"
 rm -f "$scan"
@@ -79,29 +81,34 @@ done
 grep -qinE 'buffer.pool|feature_buffer' PERFORMANCE.md 2>/dev/null && v "PERFORMANCE.md documents the removed feature-array subsystem"
 
 # P11: superseded banners survive on the QA-era reports
+# (PRR-006: the banner must cite the audit — a content-free "SUPERSEDED" line is not a banner)
+banner_ok() { head -10 "$f" 2>/dev/null | grep -E 'SUPERSEDED.*(2026-09-23|#26|tracker)' >/dev/null 2>&1; }
 for f in PROJECT_RETROSPECTIVE.md REMEDIATION_REPORT.md radiology-electron/python/VERIFICATION_REPORT.md radiology-electron/PHASE7_2_IMPLEMENTATION_SUMMARY.md; do
-  head -10 "$f" 2>/dev/null | grep -q 'SUPERSEDED' || v "$f lost its SUPERSEDED banner"
+  banner_ok || v "$f lost its SUPERSEDED banner (must cite the 2026-09-23 audit / tracker #26)"
 done
 for f in qa-final-pass-report.md indentation_verification_report.md; do
   [ -e "$f" ] && v "removed report re-appeared: $f"
 done
 
 # P12: USER_GUIDE matches the real shortcut surface
+# (PRR-004: spacing-tolerant — the docs canonically write "Ctrl + X")
 grep -q 'F2' docs/USER_GUIDE.md 2>/dev/null || v "USER_GUIDE does not document F2"
-hits=$(grep -cE 'Ctrl[+]S|Ctrl[+]N|Ctrl[+]O|Ctrl[+]Shift[+]S|Ctrl[+]H' docs/USER_GUIDE.md 2>/dev/null); hits=${hits:-0}
+hits=$(grep -cE 'Ctrl[ ]*[+][ ]*(S|N|O|H)|Ctrl[ ]*[+][ ]*Shift[ ]*[+][ ]*S' docs/USER_GUIDE.md 2>/dev/null); hits=${hits:-0}
 [ "$hits" -eq 0 ] || v "USER_GUIDE offers unbound shortcuts ($hits hits)"
-hits=$(grep -cE '8 kHz|22 kHz|44[.]1 kHz' docs/USER_GUIDE.md 2>/dev/null); hits=${hits:-0}
+hits=$(grep -cE '8[ ]*kHz|22[ ]*kHz|44[.]1[ ]*kHz' docs/USER_GUIDE.md 2>/dev/null); hits=${hits:-0}
 [ "$hits" -eq 0 ] || v "USER_GUIDE documents a sample-rate selector ($hits hits)"
 
 # P13: floors keep matching the tested (locked) versions
+# (PRR-005: versions pass as ARGV, never interpolated into the JS source)
 TS=$(node -p "require('./radiology-electron/package-lock.json').packages['node_modules/typescript'].version")
 ZD=$(node -p "require('./radiology-electron/package-lock.json').packages['node_modules/zod'].version")
 TN=$(node -p "require('./radiology-electron/package-lock.json').packages['node_modules/@types/node'].version")
 node -e "
-const p=require('./radiology-electron/package.json').devDependencies;
-const want={typescript:'^$TS',zod:'^$ZD','@types/node':'^$TN'};
-const bad=Object.entries(want).filter(([k,v])=>p[k]!==v);
-if(bad.length){console.error('floors drift: '+JSON.stringify(bad));process.exit(1);}" 2>/dev/null \
+const [ts, zd, tn] = process.argv.slice(1);
+const p = require('./radiology-electron/package.json').devDependencies;
+const want = { typescript: '^' + ts, zod: '^' + zd, '@types/node': '^' + tn };
+const bad = Object.entries(want).filter(([k, v]) => p[k] !== v);
+if (bad.length) { console.error('floors drift: ' + JSON.stringify(bad)); process.exit(1); }" "$TS" "$ZD" "$TN" 2>/dev/null \
   || v "package.json dependency floors no longer match the tested lockfile versions"
 
 # P14: every script path a doc tells the reader to run must exist
@@ -131,6 +138,15 @@ scan=$(mktemp)
 grep -rn 'resources[\\/]app[\\/]' docs RELEASE_NOTES.md PERFORMANCE.md PROJECT_RETROSPECTIVE.md REMEDIATION_REPORT.md RUNTIME_MANIFEST.md radiology-electron/*.md 2>/dev/null > "$scan"
 hits=$(wc -l < "$scan")
 [ "$hits" -eq 0 ] || v "docs carry the impossible resources-app install prefix ($hits lines): $(head -1 "$scan")"
+rm -f "$scan"
+
+# P16: the forward-looking [Unreleased] CHANGELOG block gets the core
+# doc-truth predicates (PRR-007: dated history is exempt; [Unreleased] ships)
+scan=$(mktemp)
+sed -n '/^## \[Unreleased\]/,/^## /p' CHANGELOG.md 2>/dev/null | sed '$d' > "$scan"
+if [ -s "$scan" ] && grep -inE '"1\.0\.15"|will be (re-)?downloaded|downloads the model|python 3\.13|config\.json|[\\/]vocabularies([\\/ "]|$)|[\\/]cache([\\/ "]|$)' "$scan" >/dev/null 2>&1; then
+  v "forward-looking [Unreleased] CHANGELOG block contains doc-truth violation patterns (quoted 1.0.15 / download promise / python 3.13 / phantom userData paths)"
+fi
 rm -f "$scan"
 
 if [ "$fail" -eq 0 ]; then

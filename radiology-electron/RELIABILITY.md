@@ -211,7 +211,7 @@ forwards state to the renderer over the `backend-status` and
 | `event/progress` | worker → main → UI | `percent`, `message` | Startup progress milestones (forwarded as `backend-progress`) |
 | `event/backend-status` | worker → main → UI | `status`, `message`, optional `error` | Loading/warming/error transitions (forwarded as `backend-status`; an `error` status immediately fails startup) |
 | `event/backend-changed` | worker → main → UI | `from`, `to`, `reason` | Backend fallback flip: when the sherpa-onnx dependency is missing, the worker falls back to the openvino backend and emits this event; the main process surfaces it as a transient loading status (issue #15) |
-| `event/metrics` | worker → main (log-only) | `metrics`, `errors`, `requests` snapshots | Operator-facing observability envelope, throttled by the worker to one per 30 s (issue #15) |
+| `event/metrics` | worker → main (log-only) | `trigger`, `metrics`, `errors`, `requests` snapshots | Operator-facing observability envelope, throttled by the worker to one per 30 s (periodic `ping` path); the final `shutdown` emission is sent directly, bypassing the throttle (issue #15) |
 
 Unknown event kinds are dropped by the main process with a warning, and
 malformed envelopes are dropped by the protocol layer (`onDropped`), so a bad
@@ -485,10 +485,10 @@ Monitor stdout/stderr for PROGRESS messages:
 
 ### System Information
 
-Worker logs detailed system info at startup:
+Worker logs detailed system info at startup. Illustrative example (Python/OpenVINO values reflect the shipped bundle — Python 3.11 per RUNTIME_MANIFEST.md, OpenVINO 2025.4 per python/requirements.txt):
 
 ```
-[INFO] System — OS: Windows-10-10.0.22631 | Python: 3.13.0 | CPUs: 4 | OpenVINO: 2024.0.0 | OMP_NUM_THREADS: 2 | TBB_NUM_THREADS: 2
+[INFO] System — OS: Windows-10-10.0.22631 | Python: 3.11.x | CPUs: 4 | OpenVINO: 2025.4.0 | OMP_NUM_THREADS: 2 | TBB_NUM_THREADS: 2
 ```
 
 ### Common Issues

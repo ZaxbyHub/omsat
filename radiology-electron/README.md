@@ -16,7 +16,7 @@ An offline-capable, secure medical transcription application built with Electron
 ## Architecture
 
 ### Frontend
-- **Electron 34**: Desktop application framework
+- **Electron 35**: Desktop application framework
 - **React 18**: UI component library with hooks
 - **Vite 6**: Fast build tool and dev server
 - **Zustand 5**: Lightweight state management with persistence

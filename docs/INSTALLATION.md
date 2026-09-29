@@ -171,7 +171,7 @@ OMSAT-C-1.0.23-setup.exe /S
 
 1. **Initial Startup** (5-10 minutes on first run)
    - Application initializes Python runtime
-   - OpenVINO compiles the AI model
+   - The default sherpa-onnx MedASR backend loads (with `INFERENCE_BACKEND=openvino`, the OpenVINO fallback model compiles instead)
    - Progress shown in status bar
    - Wait for "READY" status
 

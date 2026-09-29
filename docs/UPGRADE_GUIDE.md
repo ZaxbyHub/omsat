@@ -267,7 +267,7 @@ If upgrade causes issues:
 
 | Feature | 1.0.12 | 1.0.13 | 1.0.14 | 1.0.15 | 1.0.23 |
 |---------|--------|--------|--------|--------|--------|
-| OpenVINO MedASR (secondary backend) | ✅ | ✅ | ✅ | ✅ | ✅ |
+| OpenVINO MedASR (LASR-CTC) | ❌ | ✅ | ✅ | ✅ | ✅ |
 | sherpa-onnx MedASR (default backend) | ❌ | ❌ | ❌ | ❌ | ✅ |
 | Vocabulary file (user_vocab.json) | ✅ | ✅ | ✅ | ✅ | ✅ |
 
