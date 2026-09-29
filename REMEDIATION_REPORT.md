@@ -1,4 +1,7 @@
 # QA Remediation Completion Report
+
+> SUPERSEDED (2026-09-23): this report's quality claims predate the exhaustive audit and contradict it; the 2026-09-23 audit and tracker #26 are the superseding records.
+
 Generated: 2026-03-27
 
 ## Executive Summary

@@ -5,13 +5,13 @@ This guide covers deploying OMSAT-C in air-gapped (offline) clinical environment
 ## Overview
 
 OMSAT-C is designed for air-gapped deployment. The installer bundles all required components:
-- Portable Python 3.13 runtime (~836 MB)
+- Python 3.11 runtime
 - OpenVINO inference engine
-- MedASR-CTC medical speech model (~101 MB)
+- MedASR medical speech model assets
 - Vocabulary files and post-processing data
 - Electron application
 
-**Total installer size:** ~1.5 GB  
+**Installer contents:** the Python 3.11 runtime, the MedASR model assets, and the Electron app. `RUNTIME_MANIFEST.md` is the authority for the bundled runtime; `models/MODEL_MANIFEST.md` for the model assets; `INSTALLER_MANIFEST.md` for the build and checksums.  
 **Installation time:** 5-15 minutes depending on hardware
 
 ## Prerequisites
@@ -30,7 +30,7 @@ OMSAT-C is designed for air-gapped deployment. The installer bundles all require
 
 - [ ] Verify system meets minimum requirements
 - [ ] Ensure 2 GB free disk space
-- [ ] Obtain the installer file: `OMSAT-C-1.0.15-setup.exe`
+- [ ] Obtain the installer file: `OMSAT-C-1.0.23-setup.exe`
 - [ ] Verify installer integrity (SHA256 checksum)
 - [ ] Ensure user has administrator privileges (for installation)
 
@@ -42,12 +42,12 @@ Before installing, verify the installer hasn't been corrupted during transfer:
 
 **PowerShell:**
 ```powershell
-Get-FileHash OMSAT-C-1.0.15-setup.exe -Algorithm SHA256
+Get-FileHash OMSAT-C-1.0.23-setup.exe -Algorithm SHA256
 ```
 
 **Command Prompt:**
 ```cmd
-certutil -hashfile OMSAT-C-1.0.15-setup.exe SHA256
+certutil -hashfile OMSAT-C-1.0.23-setup.exe SHA256
 ```
 
 Compare the output with the SHA256 value in `INSTALLER_MANIFEST.md`.
@@ -56,12 +56,12 @@ Compare the output with the SHA256 value in `INSTALLER_MANIFEST.md`.
 
 **Interactive Installation (GUI):**
 ```powershell
-.\OMSAT-C-1.0.15-setup.exe
+.\OMSAT-C-1.0.23-setup.exe
 ```
 
 **Silent Installation (Command Line):**
 ```powershell
-.\OMSAT-C-1.0.15-setup.exe /S
+.\OMSAT-C-1.0.23-setup.exe /S
 ```
 
 The silent installation:
@@ -72,7 +72,7 @@ The silent installation:
 
 ### Step 3: Wait for Installation
 
-**Important:** The installation includes ~1.5 GB of AI/ML components. Do not:
+**Important:** The installation extracts the bundled AI/ML components (Python runtime, model assets, application files). Do not:
 - Close the installer window
 - Shut down the computer
 - Cancel the installation
@@ -99,7 +99,7 @@ Use the provided PowerShell test script:
 
 ```powershell
 # From project root
-.\scripts\test_install.ps1 -InstallerPath ".\radiology-electron\release\1.0.15\OMSAT-C-1.0.15-setup.exe"
+.\scripts\test_install.ps1 -InstallerPath ".\radiology-electron\release\1.0.23\OMSAT-C-1.0.23-setup.exe"
 ```
 
 **Test options:**
@@ -134,10 +134,11 @@ The first launch will:
 
 ### User Data Location
 
-User data is stored separately from the application:
-- Settings: `%APPDATA%\OMSAT-C`
-- Cache: `%LOCALAPPDATA%\OMSAT-C`
-- User vocabularies: `%APPDATA%\OMSAT-C\vocabularies`
+User data is stored separately from the application, under `%APPDATA%\OMSAT-C` (the Electron `userData` directory):
+- Settings: renderer localStorage (`omsat-c-storage`) in the browser profile — there is no settings file
+- User vocabulary: `%APPDATA%\OMSAT-C\user_vocab.json`
+- Model/HF cache: `%APPDATA%\OMSAT-C\hf_cache\` (OpenVINO compiled kernels under `hf_cache\ov_cache\`)
+- Logs: `%APPDATA%\OMSAT-C\logs\main.log` (main process) and `%APPDATA%\OMSAT-C\worker.log` (worker)
 
 ### Verifying Air-Gapped Operation
 
@@ -181,15 +182,15 @@ The application should function normally with no network requests.
 **Solution:**
 - Ensure CPU meets minimum requirements
 - Close other CPU-intensive applications
-- Check OpenVINO cache is being used (%APPDATA%\OMSAT-C\cache)
+- Check OpenVINO cache is being used (%APPDATA%\OMSAT-C\hf_cache\ov_cache)
 
 ### Application Won't Start
 
 **Symptom:** Nothing happens when launching OMSAT-C  
 **Solution:**
 - Check Event Viewer (Windows Logs → Application)
-- Verify python.exe exists in `resources\app\python-runtime\`
-- Check %APPDATA%\OMSAT-C\logs for error logs
+- Verify the bundled interpreter exists at `resources\app\python-runtime\Scripts\python.exe`
+- Check `%APPDATA%\OMSAT-C\logs\main.log` (main process) and `%APPDATA%\OMSAT-C\worker.log` (worker) for error logs
 
 ## Uninstallation
 
@@ -216,13 +217,13 @@ The uninstaller will ask if you want to delete user data. To preserve:
 - **Delete everything:** Check the box
 
 User data location (if keeping):
-- `%APPDATA%\OMSAT-C` - Settings and cache
+- `%APPDATA%\OMSAT-C` - settings profile, user vocabulary (`user_vocab.json`), logs, and model cache (`hf_cache\`)
 
 ## Security Considerations
 
 ### Code Signing
 
-The current installer (v1.0.15) is **not code-signed**. Windows may show:
+The current installer (v1.0.23) is **not code-signed**. Windows may show:
 - "Windows protected your PC" SmartScreen warning
 - "Unknown publisher" warning
 
@@ -251,4 +252,5 @@ For deployment assistance:
 
 | Version | Date | Notes |
 |---------|------|-------|
+| 1.0.23 | 2026-09-29 | Docs aligned to the real bundle: Python 3.11 runtime, real userData paths, version-range detection |
 | 1.0.15 | 2026-03-01 | Air-gapped deployment guide, automated test script |

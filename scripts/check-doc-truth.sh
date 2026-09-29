@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+# Docs-truth gate (issue #23, G-1): doc claims vs tree reality.
+# Encodes the acceptance predicates from the G-1 trace so a future
+# version cut or feature change cannot silently re-introduce a doc
+# that contradicts the shipped tree. Derived values come from
+# radiology-electron/package.json — never hardcoded.
+set -u
+cd "$(dirname "$0")/.." || exit 1
+fail=0
+v() { printf 'DOCS-TRUTH-VIOLATION: %s\n' "$1" | tr -d '\\'; fail=1; }
+
+V=$(node -p "require('./radiology-electron/package.json').version" 2>/dev/null)
+[ -n "$V" ] || { v "cannot read radiology-electron/package.json version"; exit 1; }
+
+# P1: no exact-string version equality against an old release in user docs
+hits=$(grep -rn '"1\.0\.15"' docs --include='*.md' 2>/dev/null | wc -l)
+[ "$hits" -eq 0 ] || v "quoted 1.0.15 exact-match still present in docs/ ($hits hits)"
+
+# P2: no string-equality detection snippets; range snippets present in the 3 guides
+hits=$(grep -rnE '\-eq +"[0-9]+\.[0-9.]+"' docs --include='*.md' 2>/dev/null | wc -l)
+[ "$hits" -eq 0 ] || v "string-equality version detection remains ($hits hits)"
+for f in docs/UPGRADE_GUIDE.md docs/ADMIN_GUIDE.md docs/INSTALLATION.md; do
+  grep -qE '\-ge +(\$required|\[version\])' "$f" 2>/dev/null || grep -q '\[version\]' "$f" 2>/dev/null \
+    || v "$f has no range-comparison detection snippet"
+done
+
+# P3: installer filenames agree with package.json across the doc surface
+bad=$(grep -rhoE 'OMSAT-C-[0-9]+\.[0-9]+\.[0-9]+-setup\.exe' docs RELEASE_NOTES.md PERFORMANCE.md radiology-electron/*.md 2>/dev/null \
+  | grep -v "OMSAT-C-$V-setup.exe" | sort -u)
+[ -z "$bad" ] || v "installer filename versions disagree with package.json $V: $bad"
+
+# P4: shipped-product docs do not brand Whisper (bannered files exempt)
+for f in radiology-electron/README.md radiology-electron/PHASE7_2_IMPLEMENTATION_SUMMARY.md; do
+  head -10 "$f" 2>/dev/null | grep -q 'SUPERSEDED' && continue
+  grep -qin 'whisper' "$f" 2>/dev/null && v "$f still brands Whisper"
+done
+
+# P5: no runtime-download promises outside README's build-time fetch-assets section
+scan=$(mktemp)
+grep -rn -iE 'will be (re-)?downloaded|downloads the model|model is downloaded|is re-downloaded' docs models radiology-electron/README.md PERFORMANCE.md RELEASE_NOTES.md --include='*.md' 2>/dev/null > "$scan"
+hits=$(wc -l < "$scan")
+[ "$hits" -eq 0 ] || v "runtime-download phrasing remains ($hits lines): $(head -1 "$scan")"
+rm -f "$scan"
+
+# P6: phantom userData paths (order-independent; hf_cache/ov_cache are real)
+scan=$(mktemp)
+grep -rnE 'OMSAT-C' docs radiology-electron/README.md RELEASE_NOTES.md --include='*.md' 2>/dev/null \
+  | grep -E 'config\.json|[\\/]vocabularies([\\/ "]|$)|[\\/]cache([\\/ "]|$)' > "$scan"
+hits=$(wc -l < "$scan")
+[ "$hits" -eq 0 ] || v "phantom OMSAT-C userData paths remain ($hits lines): $(head -1 "$scan")"
+rm -f "$scan"
+
+# P7: every documented worker event exists in the sources
+# (sources emit the bare name — _emit_event("ready"), "backend-status" — so
+# match the NAME after the documented event/ prefix, same as the trace driver)
+while IFS= read -r ev; do
+  name=${ev#event/}
+  grep -rqF "$name" radiology-electron/src/main radiology-electron/python/inference_worker.py 2>/dev/null \
+    || v "RELIABILITY.md documents nonexistent event $ev"
+done < <(grep -hoE 'event/[a-z-]+' radiology-electron/RELIABILITY.md 2>/dev/null | sort -u)
+grep -q 'backend-changed' radiology-electron/RELIABILITY.md 2>/dev/null || v "RELIABILITY.md does not document event/backend-changed"
+
+# P8: no Python 3.13 claims (the bundle is 3.11); CHANGELOG and bannered
+# historical files may mention the past claim as history
+hits=0
+while IFS= read -r f; do
+  head -10 "$f" 2>/dev/null | grep -q 'SUPERSEDED' && continue
+  c=$(grep -cin 'python 3\.13' "$f" 2>/dev/null); c=${c:-0}
+  hits=$((hits + c))
+done < <(find docs scripts -name '*.md' 2>/dev/null; ls *.md 2>/dev/null | grep -v '^CHANGELOG.md$')
+[ "$hits" -eq 0 ] || v "Python 3.13 claims remain outside historical records ($hits hits)"
+
+# P9: tracked strays stay out
+for s in test_indentation_fix.py test_results_task23.txt; do
+  git ls-files --error-unmatch "$s" >/dev/null 2>&1 && v "tracked stray re-added: $s"
+done
+
+# P10: PERFORMANCE.md carries no removed-subsystem tokens
+grep -qinE 'buffer.pool|feature_buffer' PERFORMANCE.md 2>/dev/null && v "PERFORMANCE.md documents the removed feature-array subsystem"
+
+# P11: superseded banners survive on the QA-era reports
+for f in PROJECT_RETROSPECTIVE.md REMEDIATION_REPORT.md radiology-electron/python/VERIFICATION_REPORT.md radiology-electron/PHASE7_2_IMPLEMENTATION_SUMMARY.md; do
+  head -10 "$f" 2>/dev/null | grep -q 'SUPERSEDED' || v "$f lost its SUPERSEDED banner"
+done
+for f in qa-final-pass-report.md indentation_verification_report.md; do
+  [ -e "$f" ] && v "removed report re-appeared: $f"
+done
+
+# P12: USER_GUIDE matches the real shortcut surface
+grep -q 'F2' docs/USER_GUIDE.md 2>/dev/null || v "USER_GUIDE does not document F2"
+hits=$(grep -cE 'Ctrl[+]S|Ctrl[+]N|Ctrl[+]O|Ctrl[+]Shift[+]S|Ctrl[+]H' docs/USER_GUIDE.md 2>/dev/null); hits=${hits:-0}
+[ "$hits" -eq 0 ] || v "USER_GUIDE offers unbound shortcuts ($hits hits)"
+hits=$(grep -cE '8 kHz|22 kHz|44[.]1 kHz' docs/USER_GUIDE.md 2>/dev/null); hits=${hits:-0}
+[ "$hits" -eq 0 ] || v "USER_GUIDE documents a sample-rate selector ($hits hits)"
+
+# P13: floors keep matching the tested (locked) versions
+TS=$(node -p "require('./radiology-electron/package-lock.json').packages['node_modules/typescript'].version")
+ZD=$(node -p "require('./radiology-electron/package-lock.json').packages['node_modules/zod'].version")
+TN=$(node -p "require('./radiology-electron/package-lock.json').packages['node_modules/@types/node'].version")
+node -e "
+const p=require('./radiology-electron/package.json').devDependencies;
+const want={typescript:'^$TS',zod:'^$ZD','@types/node':'^$TN'};
+const bad=Object.entries(want).filter(([k,v])=>p[k]!==v);
+if(bad.length){console.error('floors drift: '+JSON.stringify(bad));process.exit(1);}" 2>/dev/null \
+  || v "package.json dependency floors no longer match the tested lockfile versions"
+
+if [ "$fail" -eq 0 ]; then
+  echo "docs-truth: OK (version $V)"
+fi
+exit "$fail"

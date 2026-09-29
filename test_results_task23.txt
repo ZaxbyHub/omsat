@@ -1,4 +1,0 @@
-VERDICT: PASS
-TESTS: 10 tests, 10 passed, 0 failed
-FAILURES: None
-COVERAGE: Happy path, edge cases, errors, and adversarial cases all covered

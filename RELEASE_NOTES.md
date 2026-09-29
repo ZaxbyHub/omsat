@@ -1,284 +1,99 @@
-# Release Notes - OMSAT-C v1.0.15
+# Release Notes — OMSAT-C v1.0.23
 
-**Release Date:** 2026-03-01  
-**Version:** 1.0.15  
-**Codename:** Clinical Deployment
+**Release Date:** 2026-09-29
+**Version:** 1.0.23
+**Installer:** `OMSAT-C-1.0.23-setup.exe`
 
 ## Overview
 
-OMSAT-C v1.0.15 is a major milestone release featuring performance optimization, deployment infrastructure, and comprehensive documentation for clinical air-gapped deployment.
+OMSAT-C v1.0.23 is a correctness-and-truth release for the offline medical dictation
+application: a reproducible offline-only build with SHA256-verified asset provisioning,
+worker protocol v2 and lifecycle correctness, renderer state truth and dictation
+integrity, fail-closed verification gates, a Windows+Ubuntu CI matrix, and a docs-truth
+pass. The application remains fully offline — all processing is local, nothing is
+downloaded at runtime, and assets are provisioned at build time on the build machine.
 
-## What's New
+## What Changed
 
-### 🚀 Performance Optimization (Phase 5)
+### Offline-only, reproducible build
+- `npm run fetch-assets` provisions model binaries from an explicit source (air-gapped
+  `--from <dir>` or dev-time `--url <base>`) only after SHA256 verification against the
+  golden manifest in `models/MODEL_MANIFEST.md`; with no source it fails closed with no
+  network side effect, and assets without a recorded hash are refused.
+- The lockfile is tracked so a fresh clone can run `npm ci`; Node `>=20` is a declared
+  engine floor; `RUNTIME_MANIFEST.md` describes the runtime bundle actually built
+  (Python 3.11), and the unused ~970 MB Whisper bundle is no longer distributed — the
+  runtime loads MedASR (sherpa-onnx primary, OpenVINO fallback) only.
 
-**Startup Performance:**
-- Cached mel filter bank computation (eliminates ~50ms per request)
-- Pre-allocated buffer pool for feature extraction
-- Model warmup on worker initialization
-- **Result:** First transcription latency reduced to 1.78s (from ~3s)
+### Worker protocol v2 and lifecycle correctness
+- Correlated JSON envelopes, binary stdin audio framing, and structured status events
+  between the main process and the Python inference worker.
+- The worker exit path actually runs and no longer crashes on shutdown; the warmup flag
+  is written once, atomically, only after successful warmup; the silent backend flip is
+  emitted as a forwarded event; metrics ship as throttled envelopes, not log-only lines.
+- Requests over 1 MiB are rejected before parsing; the previously dead log rotator runs;
+  resampling uses exact-length polyphase filtering; spell-correction batches through
+  SymSpell; lifecycle gains PID identity checks, Unix process groups, jittered backoff.
 
-**Inference Performance:**
-- Optimized CTC greedy decoder with vectorized operations
-- Buffer pool reuse reduces memory allocations
-- OpenVINO configuration tuning for 4-core systems
-- **Result:** Warm inference latency ~0.45s for 8s audio (p95)
+### Renderer state truth and dictation integrity
+- Recording is a store-owned state machine that rejects re-entry; a failed microphone
+  open can no longer leave a phantom "recording" state, and a late chunk result can no
+  longer append into a cleared session; the documented 8-second chunk cadence is real.
+- A busy backend retries the chunk visibly instead of dropping it; quiet chunks announce
+  "skipped"; an unplugged or muted microphone stops recording with a visible notice.
+- The StatusBar shows real backend/model/device info; the dead Decoding-Mode preference
+  is removed; vocabulary IPC failures surface instead of rendering "0 corrections";
+  transcript corrections locate the intended word occurrence before splicing.
+- One Escape press can no longer wipe a session; dialogs trap focus and close on Escape;
+  transcript/status regions meet an accessibility baseline; re-render churn drops.
 
-**Memory Optimization:**
-- Buffer pool caps peak memory usage
-- Proper cleanup in all code paths
-- **Result:** Peak memory ~95MB (was ~150MB)
+### Correctness and cross-platform fixes
+- Recording-pipeline race fixes (`flushChunk` returns a Promise, pending transcriptions
+  tracked, log queue mutex-guarded, stdout listener leak closed, audio buffer bound
+  enforced); Unix process cleanup, Linux microphone-permission guard, CRLF handling.
 
-**UI Responsiveness:**
-- Async file I/O in main process
-- Progress reporting for long operations
-- **Result:** <2% frame drop rate during transcription
+### Fail-closed verification gates
+- The committed worker-hash pin matches the real hash and `inject-worker-hash.js --check`
+  verifies it without writing; `dll-manifest.json` carries real interpreter-DLL hashes
+  and unknown/missing/placeholder entries abort the build before packaging.
+- `verify_models.py` checks the golden manifest by default; the asset gate is
+  platform-honest and hash-enforces declared assets; `hotwords.txt` is generated from
+  RadLex terms so the SymSpell hotword augmentation actually exists.
 
-### 📦 Deployment & Distribution (Phase 6)
+### CI matrix: Windows + Ubuntu
+- A GitHub Actions matrix (windows-latest, ubuntu-latest) runs `npm ci`, per-project
+  typechecks, the vitest and pytest suites, a fixture-byte asset-gate proof (install,
+  tamper refusal, unknown-entry refusal), a bundle compile smoke, and the worker-protocol
+  wire e2e on Windows; junit results upload, no secrets are used.
+- The TypeScript gate is real for the first time (preload tree, configs, and renderer
+  tests under the checker; 108 latent type errors paid down), and the Python suite is
+  green and honest (collection bombs gone, replica tests import production, leaks closed).
 
-**Verification Infrastructure:**
-- `scripts/verify_runtime.py` - Portable Python runtime verification
-- `scripts/verify_models.py` - Model file integrity with SHA256 checksums
-- `scripts/verify_installer.py` - Installer integrity verification
-- `scripts/build_and_verify_installer.py` - Automated build pipeline
-
-**Installer:**
-- NSIS-based Windows installer with custom hooks
-- Silent installation support (`/S` flag)
-- 5-15 minute installation time warning
-- Produces `OMSAT-C-1.0.15-setup.exe`
-
-**Testing:**
-- `scripts/test_install.ps1` - Automated installation testing
-- Air-gapped network validation
-- File integrity checks
-- Application launch verification
-
-### 📚 Documentation (Complete Suite)
-
-**For Users:**
-- `docs/USER_GUIDE.md` - Complete user manual
-- `docs/INSTALLATION.md` - Installation instructions
-- `docs/AIR_GAPPED_DEPLOYMENT.md` - Air-gapped deployment guide
-
-**For Administrators:**
-- `docs/ADMIN_GUIDE.md` - Enterprise deployment guide
-- `docs/UPGRADE_GUIDE.md` - Version upgrade procedures
-- `docs/CODE_SIGNING.md` - Security and signing roadmap
-
-**Technical:**
-- `RUNTIME_MANIFEST.md` - Python runtime verification
-- `models/MODEL_MANIFEST.md` - Model file checksums
-- `INSTALLER_MANIFEST.md` - Installer verification (generated)
-- `PERFORMANCE.md` - Performance benchmarks
-
-## System Requirements
-
-### Minimum
-- Windows 10 64-bit (1903+)
-- 4 GB RAM
-- 2 GB free disk space
-- Intel/AMD x64 processor
-
-### Recommended
-- Windows 11 64-bit
-- 8 GB RAM
-- Intel 10th-gen i5 or better
-- SSD storage
-
-## Installation
-
-### Interactive
-```powershell
-.\OMSAT-C-1.0.15-setup.exe
-```
-
-### Silent (Enterprise)
-```powershell
-.\OMSAT-C-1.0.15-setup.exe /S
-```
-
-See [INSTALLATION.md](docs/INSTALLATION.md) for detailed instructions.
-
-## Verification
-
-### Verify Installer
-```powershell
-# Expected SHA256 (see INSTALLER_MANIFEST.md)
-$expectedHash = "YOUR_HASH_HERE"
-$actualHash = (Get-FileHash OMSAT-C-1.0.15-setup.exe -Algorithm SHA256).Hash
-
-if ($actualHash -eq $expectedHash) {
-    Write-Host "✓ Installer verified"
-}
-```
-
-### Test Installation
-```powershell
-.\scripts\test_install.ps1 -InstallerPath ".\OMSAT-C-1.0.15-setup.exe"
-```
-
-## Known Issues
-
-### Code Signing
-- **Status:** Not implemented in v1.0.15
-- **Impact:** SmartScreen warning on first launch
-- **Workaround:** Click "More info" → "Run anyway"
-- **Resolution:** Planned for v1.1.x
-
-### First Launch
-- **Issue:** Initial startup takes 5-10 minutes
-- **Cause:** OpenVINO model compilation
-- **Workaround:** Be patient, subsequent launches are <60s
-- **Note:** Normal behavior for first run
-
-### Terminal Server
-- **Issue:** Not optimized for multi-user scenarios
-- **Recommendation:** Test before production deployment
-- **Note:** Single-user workstation deployment only
-
-## Changes by Phase
-
-### Phase 1: Rebranding and Critical Fixes ✅
-- Application rebranded to OMSAT-C
-- Initial stability improvements
-
-### Phase 2: Process-Spawning Bug Fix ✅
-- Fixed indentation errors in inference_worker.py
-- Restored WAV file IPC protocol
-- Eliminated process restart loops
-
-### Phase 3: Model Upgrade to LASR-CTC ✅
-- Migrated from Whisper seq2seq to LASR-CTC
-- Custom mel feature extraction
-- CTC greedy decoder
-- Faster inference, lower memory
-
-### Phase 4: Robust Error Handling ✅
-- Model file validation
-- Path sanitization for temp files
-- TypeScript interfaces for IPC
-- Runtime contract validation
-
-### Phase 5: Performance Optimization ✅
-- Buffer pool for feature extraction
-- Cached helpers and warmup
-- OpenVINO profiling and tuning
-- UI responsiveness improvements
-- Benchmark suite
-
-### Phase 6: Deployment & Distribution ✅
-- Portable runtime verification
-- Model file verification
-- NSIS installer configuration
-- Installer integrity verification
-- Air-gapped testing
-- Complete documentation suite
-
-## Performance Benchmarks
-
-| Metric | Target | Achieved |
-|--------|--------|----------|
-| First transcription latency | <2s | 1.78s ✅ |
-| Warm inference latency | <0.5s | 0.45s ✅ |
-| Peak memory usage | <100 MB | 95 MB ✅ |
-| UI frame drop rate | <2% | <2% ✅ |
-| Startup time (cached) | <60s | ~30s ✅ |
-
-See `PERFORMANCE.md` for detailed benchmarks.
+### Documentation truth pass
+- QA-era reports are marked SUPERSEDED by the 2026-09-23 exhaustive audit (tracker #26);
+  PERFORMANCE.md is relabeled as a historical measurement record; stale QA artifacts are
+  gone from the tree; these release notes were regenerated for v1.0.23.
 
 ## Security
+- Electron 35.7.5 (ASAR integrity bypass fix, GHSA-vmqv-hx8q-j7mg); SHA256 verification
+  for bundled Python DLLs; no stack traces in IPC errors; Zod validation and
+  userData/temp containment checks on transcription requests; IPC sender validation,
+  navigation guard, and `shell.openExternal` restricted to http(s).
 
-### Data Handling
-- ✅ All processing local to workstation
-- ✅ No network connections
-- ✅ No telemetry or analytics
-- ✅ Suitable for air-gapped environments
+## Removed
+- Dead code: never-populated `AudioCache`/`ModelCache`, the feature-array reuse
+  subsystem and `_stft_window` from the earlier performance work, and the orphaned
+  `output_buffer` parameter of `extract_mel_features`; phantom dependencies that nothing
+  imported, removed with the Whisper bundle.
 
-### HIPAA Compliance
-- ✅ PHI never leaves the workstation
-- ✅ No cloud processing
-- ✅ Audit logs available locally
+## Installation and Verification
+- Interactive: run `OMSAT-C-1.0.23-setup.exe`; silent: `.\OMSAT-C-1.0.23-setup.exe /S`.
+  See `docs/INSTALLATION.md`, and `docs/UPGRADE_GUIDE.md` to upgrade an existing install.
+- Verify the installer SHA256 against `INSTALLER_MANIFEST.md`; `scripts/verify_installer.py`
+  reads the version dynamically and fails loudly instead of falling back to a hard-coded one.
 
-### Verification
-- ✅ SHA256 checksums for all artifacts
-- ✅ Runtime integrity verification
-- ✅ Model file validation
+## Known Issues
+- Code signing is not yet implemented (roadmap in `docs/CODE_SIGNING.md`); Windows
+  SmartScreen may warn on first launch — choose "More info", then "Run anyway".
 
-## Upgrade Path
-
-### From v1.0.14
-Direct upgrade supported. Run new installer.
-
-### From v1.0.13
-Direct upgrade supported. Settings preserved.
-
-### From v1.0.12
-Direct upgrade supported. Model will be re-cached.
-
-### From ≤v1.0.11
-Clean install recommended due to major architecture changes.
-
-See [UPGRADE_GUIDE.md](docs/UPGRADE_GUIDE.md) for details.
-
-## Deprecations
-
-None in this release.
-
-## Support
-
-### Documentation
-- User Guide: `docs/USER_GUIDE.md`
-- Installation: `docs/INSTALLATION.md`
-- Administration: `docs/ADMIN_GUIDE.md`
-
-### Troubleshooting
-- See [INSTALLATION.md](docs/INSTALLATION.md) troubleshooting section
-- Check logs: `%APPDATA%\OMSAT-C\logs\`
-
-## Artifacts
-
-| File | Size | SHA256 |
-|------|------|--------|
-| OMSAT-C-1.0.15-setup.exe | ~1.5 GB | See INSTALLER_MANIFEST.md |
-| Source code | - | Git tag `v1.0.15` |
-
-## Contributors
-
-This release represents the culmination of Phase 1-6 development.
-
-## Future Roadmap
-
-### v1.1.x (Planned)
-- Code signing implementation
-- Signed update mechanism
-- Additional vocabulary databases
-- UI/UX refinements
-
-### v2.0.x (Future)
-- Multi-language support
-- Cloud backup option (optional)
-- Mobile companion app
-- Enterprise management console
-
-## Legal
-
-### License
-[Your License Here]
-
-### Notices
-- OpenVINO™ is a trademark of Intel Corporation
-- Windows® is a trademark of Microsoft Corporation
-- Other trademarks belong to their respective owners
-
----
-
-**Full Changelog:** See CHANGELOG.md  
-**Support:** [Support Information]  
-**Download:** [Download Location]
-
----
-
-*Released: 2026-03-01*  
-*Version: 1.0.15*  
-*Status: Production Ready for Air-Gapped Deployment*
+**Full changelog:** `CHANGELOG.md`

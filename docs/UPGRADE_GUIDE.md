@@ -6,26 +6,25 @@ This guide covers upgrading OMSAT-C from previous versions while preserving user
 
 | From Version | To Version | Method | Notes |
 |--------------|------------|--------|-------|
-| 1.0.14 | 1.0.15 | Direct install | Full compatibility |
-| 1.0.13 | 1.0.15 | Direct install | Full compatibility |
-| 1.0.12 | 1.0.15 | Direct install | Model format changed (Whisper → LASR-CTC) |
-| ≤1.0.11 | 1.0.15 | Clean install recommended | Major architecture changes |
+| 1.0.22 | 1.0.23 | Direct install | Default backend changed (OpenVINO LASR-CTC → sherpa-onnx MedASR); model binaries are re-provisioned at build time, not downloaded |
+| 1.0.14 | 1.0.23 | Direct install | Full compatibility |
+| 1.0.13 | 1.0.23 | Direct install | Full compatibility |
+| 1.0.12 | 1.0.23 | Direct install | Model format changed (Whisper → LASR-CTC, historical) |
+| ≤1.0.11 | 1.0.23 | Clean install recommended | Major architecture changes |
 
 ## Standard Upgrade Process
 
 ### Before Upgrading
 
-1. **Export your custom vocabularies:**
+1. **Back up your custom vocabulary:**
    ```powershell
-   $source = "$env:APPDATA\OMSAT-C\vocabularies"
+   $source = "$env:APPDATA\OMSAT-C\user_vocab.json"
    $dest = "$env:USERPROFILE\Desktop\omsat-vocab-backup"
-   Copy-Item -Path $source -Destination $dest -Recurse -Force
+   New-Item -ItemType Directory -Path $dest -Force | Out-Null
+   Copy-Item -Path $source -Destination $dest -Force
    ```
 
-2. **Note your settings:**
-   - Custom vocabulary paths
-   - Audio device preferences
-   - Display settings
+2. **Note your settings:** the app persists only your selected audio device, always-on-top preference, and high-pass filter cutoff (renderer profile store); vocabulary corrections live in user_vocab.json and survive upgrades.
 
 3. **Close the application:**
    - Exit OMSAT-C completely
@@ -36,7 +35,7 @@ This guide covers upgrading OMSAT-C from previous versions while preserving user
 
 **Method 1: Interactive Upgrade (Recommended)**
 
-1. Download `OMSAT-C-1.0.15-setup.exe`
+1. Download `OMSAT-C-1.0.23-setup.exe`
 2. Run the installer
 3. The installer will detect the existing installation
 4. Choose "Yes" to upgrade
@@ -47,7 +46,7 @@ This guide covers upgrading OMSAT-C from previous versions while preserving user
 
 ```powershell
 # Run silent upgrade
-.\OMSAT-C-1.0.15-setup.exe /S
+.\OMSAT-C-1.0.23-setup.exe /S
 
 # Wait for completion (check Task Manager)
 # Then verify
@@ -56,10 +55,10 @@ Get-Process OMSAT-C -ErrorAction SilentlyContinue
 
 ### After Upgrading
 
-1. **Verify settings preserved:**
-   - Check custom vocabularies are still available
+1. **Verify your data:** check that your vocabulary corrections (user_vocab.json in the OMSAT-C data folder) are present and your audio device/high-pass settings reopened as expected:
+   - Check your vocabulary corrections are still available
    - Verify audio device selection
-   - Confirm display preferences
+   - Confirm the always-on-top and high-pass filter settings
 
 2. **Test transcription:**
    - Record a short test clip
@@ -88,7 +87,7 @@ Get-Process OMSAT-C -ErrorAction SilentlyContinue
 
 - **Changes:** Model upgrade (Whisper seq2seq → LASR-CTC)
 - **User impact:** Faster inference, lower memory usage
-- **Action:** Direct upgrade supported, but model will be re-downloaded/re-cached
+- **Action:** Direct upgrade supported; the model binaries ship with the build, so nothing is downloaded — if the model assets are missing after an upgrade, the app reports a startup error and the build machine must re-provision them (see the asset-verification section)
 
 ### Upgrading from ≤1.0.11
 
@@ -107,13 +106,17 @@ A clean install is recommended when:
 
 1. **Backup user data:**
    ```powershell
-   # Backup vocabularies
+   # Backup the real user-data files (userData = %APPDATA%\OMSAT-C)
    $backupDir = "$env:USERPROFILE\Desktop\omsat-backup-$(Get-Date -Format 'yyyyMMdd')"
    New-Item -ItemType Directory -Path $backupDir -Force
-   
-   Copy-Item "$env:APPDATA\OMSAT-C\vocabularies" "$backupDir\vocabularies" -Recurse -ErrorAction SilentlyContinue
-   Copy-Item "$env:APPDATA\OMSAT-C\config.json" "$backupDir\" -ErrorAction SilentlyContinue
+
+   Copy-Item "$env:APPDATA\OMSAT-C\user_vocab.json" "$backupDir\" -ErrorAction SilentlyContinue
+   # Optional: warmup flag and logs
+   Copy-Item "$env:APPDATA\OMSAT-C\warmup-complete" "$backupDir\" -ErrorAction SilentlyContinue
+   Copy-Item "$env:APPDATA\OMSAT-C\logs" "$backupDir\logs" -Recurse -ErrorAction SilentlyContinue
+   Copy-Item "$env:APPDATA\OMSAT-C\worker.log" "$backupDir\" -ErrorAction SilentlyContinue
    ```
+   In-session settings (audio device, always-on-top, high-pass cutoff) live in the renderer profile store and are not file-provisioned.
 
 2. **Uninstall old version:**
    ```powershell
@@ -132,13 +135,13 @@ A clean install is recommended when:
 
 5. **Install new version:**
    ```powershell
-   .\OMSAT-C-1.0.15-setup.exe /S
+   .\OMSAT-C-1.0.23-setup.exe /S
    ```
 
 6. **Restore user data:**
    ```powershell
-   # Restore vocabularies
-   Copy-Item "$backupDir\vocabularies" "$env:APPDATA\OMSAT-C\" -Recurse -Force
+   # Restore vocabulary corrections
+   Copy-Item "$backupDir\user_vocab.json" "$env:APPDATA\OMSAT-C\" -Force
    ```
 
 ## Troubleshooting Upgrades
@@ -155,17 +158,16 @@ A clean install is recommended when:
 **Cause:** Cache invalidation or permission issues  
 **Solution:**
 ```powershell
-# Clear and recreate cache
-Remove-Item "$env:APPDATA\OMSAT-C\cache" -Recurse -Force
-New-Item -ItemType Directory -Path "$env:APPDATA\OMSAT-C\cache" -Force
+# Clear the model caches (the app recreates them on next start)
+Remove-Item "$env:APPDATA\OMSAT-C\hf_cache" -Recurse -Force
 ```
 
 ### Issue: Custom vocabularies missing
 
-**Cause:** Vocabulary directory not preserved  
+**Cause:** user_vocab.json was not preserved (the OMSAT-C data folder was removed during a clean install)  
 **Solution:**
-- Restore from backup
-- Or re-import vocabulary files
+- Restore user_vocab.json from your backup into %APPDATA%\OMSAT-C\
+- Or retrain the corrections via Training Mode (F2)
 
 ### Issue: Application won't start after upgrade
 
@@ -196,7 +198,8 @@ For mass deployment in clinical environments:
 $installPath = "$env:LOCALAPPDATA\Programs\OMSAT-C\OMSAT-C.exe"
 $version = (Get-Item $installPath -ErrorAction SilentlyContinue).VersionInfo.FileVersion
 
-if ($version -eq "1.0.15") {
+$required = [version]"1.0.23"
+if ($version -ge $required) {
     Write-Host "Installed"
     exit 0
 } else {
@@ -209,7 +212,7 @@ if ($version -eq "1.0.15") {
 ```powershell
 # Deploy-OMSAT.ps1
 param(
-    [string]$InstallerPath = "\\server\share\OMSAT-C-1.0.15-setup.exe",
+    [string]$InstallerPath = "\\server\share\OMSAT-C-1.0.23-setup.exe",
     [switch]$Silent
 )
 
@@ -221,7 +224,7 @@ Get-Process python -ErrorAction SilentlyContinue |
 
 # Backup
 $backup = "$env:TEMP\omsat-backup-$(Get-Random)"
-Copy-Item "$env:APPDATA\OMSAT-C\vocabularies" $backup -Recurse -ErrorAction SilentlyContinue
+Copy-Item "$env:APPDATA\OMSAT-C\user_vocab.json" $backup -ErrorAction SilentlyContinue
 
 # Install
 if ($Silent) {
@@ -262,12 +265,27 @@ If upgrade causes issues:
 
 ## Version Compatibility Matrix
 
-| Feature | 1.0.12 | 1.0.13 | 1.0.14 | 1.0.15 |
-|---------|--------|--------|--------|--------|
-| Whisper Model | ✅ | ✅ | ✅ | ❌ |
-| LASR-CTC Model | ❌ | ❌ | ❌ | ✅ |
-| Vocabulary Format | v1 | v1 | v1 | v1 |
-| Settings Format | v1 | v1 | v2 | v2 |
-| Cache Format | v1 | v1 | v1 | v2 |
+| Feature | 1.0.12 | 1.0.13 | 1.0.14 | 1.0.15 | 1.0.23 |
+|---------|--------|--------|--------|--------|--------|
+| OpenVINO MedASR (secondary backend) | ✅ | ✅ | ✅ | ✅ | ✅ |
+| sherpa-onnx MedASR (default backend) | ❌ | ❌ | ❌ | ❌ | ✅ |
+| Vocabulary file (user_vocab.json) | ✅ | ✅ | ✅ | ✅ | ✅ |
 
-All versions can share vocabularies. Settings are automatically migrated when possible.
+Vocabulary corrections in user_vocab.json are shared across these versions. Settings are not migrated by an upgrade: the app persists your selected audio device, always-on-top preference, and high-pass filter cutoff in its renderer profile store, and warmup-flag state is migrated once on first launch of the new worker; no other settings import exists.
+
+## User Data Files (Truth Table)
+
+All user-writable state lives under the app data folder `%APPDATA%\OMSAT-C` (the Electron userData directory):
+
+| File | Written by | Location |
+|---|---|---|
+| user_vocab.json | Main process (vocabulary corrections) | `%APPDATA%\OMSAT-C\user_vocab.json` |
+| worker.pid | Main process (running-worker pid) | `%APPDATA%\OMSAT-C\worker.pid` |
+| warmup-complete | Worker (warmup completion flag) | `%APPDATA%\OMSAT-C\warmup-complete` |
+| logs\main.log | Main process | `%APPDATA%\OMSAT-C\logs\main.log` |
+| worker.log | Worker process | `%APPDATA%\OMSAT-C\worker.log` |
+| hf_cache\ | Worker (model download cache root, offline build-time provisioned) | `%APPDATA%\OMSAT-C\hf_cache\` |
+| hf_cache\ov_cache\ | Worker (OpenVINO cache) | `%APPDATA%\OMSAT-C\hf_cache\ov_cache\` |
+| temp_audio\ | Worker (per-request audio temp) | `%APPDATA%\OMSAT-C\temp_audio\` |
+
+Note (standalone worker runs): with the Electron-provided data path absent, the worker falls back to `%APPDATA%\radiology-electron`, then `%LOCALAPPDATA%\radiology-electron`, then the home directory; the legacy-migration helper checks `%APPDATA%\radiology-electron` and the home config directory only. In normal installs the Electron-provided path is always present.

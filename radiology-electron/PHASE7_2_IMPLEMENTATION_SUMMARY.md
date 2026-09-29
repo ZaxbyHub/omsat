@@ -1,3 +1,5 @@
+> SUPERSEDED (2026-09-23): this Phase-7.2 summary predates the exhaustive audit; its artifact claims (including the removed whisper-small-medical3-ov bundle and the "6 OpenVINO model artifacts" totals) are superseded by the 2026-09-23 audit and tracker #26.
+
 # Phase 7.2 Implementation Summary
 
 ## Task

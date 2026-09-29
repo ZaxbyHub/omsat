@@ -577,7 +577,7 @@ class LogRotator:
 
             # Create new empty log file
             cls._log_file_path.parent.mkdir(parents=True, exist_ok=True)
-            open(cls._log_file_path, "w").close()
+            open(cls._log_file_path, "w", encoding="utf-8").close()
 
             logger.info(f"[LOGROTATE] Rotated log file: {reason}")
             logger.info(f"[LOGROTATE] Backup created: {backup_name}")
@@ -594,7 +594,7 @@ class LogRotator:
             # append starts from the (now empty) end of file.
             try:
                 if cls._log_file_path and cls._log_file_path.exists():
-                    with open(cls._log_file_path, "w"):
+                    with open(cls._log_file_path, "w", encoding="utf-8"):
                         pass
                     logger.warning(
                         f"[LOGROTATE] Rename failed ({e}); truncated live log in place"
