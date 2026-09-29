@@ -195,13 +195,13 @@ OMSAT-C-1.0.23-setup.exe /S
 Test-Path "$env:LOCALAPPDATA\Programs\OMSAT-C\OMSAT-C.exe"
 
 # Check Python runtime
-Test-Path "$env:LOCALAPPDATA\Programs\OMSAT-C\resources\app\python-runtime\Scripts\python.exe"
+Test-Path "$env:LOCALAPPDATA\Programs\OMSAT-C\resources\python-runtime\Scripts\python.exe"
 
 # Check AI model
-Test-Path "$env:LOCALAPPDATA\Programs\OMSAT-C\resources\app\data\models\medasr-openvino\openvino_model.xml"
+Test-Path "$env:LOCALAPPDATA\Programs\OMSAT-C\resources\data\models\medasr-openvino\openvino_model.xml"
 
 # Check vocabulary
-Test-Path "$env:LOCALAPPDATA\Programs\OMSAT-C\resources\app\data\vocabulary\radlex-core.json"
+Test-Path "$env:LOCALAPPDATA\Programs\OMSAT-C\resources\data\vocabulary\radlex-core.json"
 ```
 
 **Run automated test:**

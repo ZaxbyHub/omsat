@@ -124,6 +124,15 @@ while IFS= read -r sp; do
 done < "$scan"
 rm -f "$scan"
 
+# P15: the shipped app is asar-packaged — extraResources land at the
+# resources ROOT (resources\python-runtime\, resources\data\); no
+# resources\app\ directory exists in any install (final-critic finding)
+scan=$(mktemp)
+grep -rn 'resources[\\/]app[\\/]' docs RELEASE_NOTES.md PERFORMANCE.md PROJECT_RETROSPECTIVE.md REMEDIATION_REPORT.md RUNTIME_MANIFEST.md radiology-electron/*.md 2>/dev/null > "$scan"
+hits=$(wc -l < "$scan")
+[ "$hits" -eq 0 ] || v "docs carry the impossible resources-app install prefix ($hits lines): $(head -1 "$scan")"
+rm -f "$scan"
+
 if [ "$fail" -eq 0 ]; then
   echo "docs-truth: OK (version $V)"
 fi

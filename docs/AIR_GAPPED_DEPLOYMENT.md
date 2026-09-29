@@ -189,7 +189,7 @@ The application should function normally with no network requests.
 **Symptom:** Nothing happens when launching OMSAT-C  
 **Solution:**
 - Check Event Viewer (Windows Logs → Application)
-- Verify the bundled interpreter exists at `resources\app\python-runtime\Scripts\python.exe`
+- Verify the bundled interpreter exists at `resources\python-runtime\Scripts\python.exe`
 - Check `%APPDATA%\OMSAT-C\logs\main.log` (main process) and `%APPDATA%\OMSAT-C\worker.log` (worker) for error logs
 
 ## Uninstallation

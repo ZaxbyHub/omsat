@@ -237,9 +237,9 @@ if (-not (Test-Path $testPath)) {
 # Verify installation on target machine
 $tests = @{
     "Executable" = "$env:LOCALAPPDATA\Programs\OMSAT-C\OMSAT-C.exe"
-    "Python Runtime" = "$env:LOCALAPPDATA\Programs\OMSAT-C\resources\app\python-runtime\Scripts\python.exe"
-    "AI Model" = "$env:LOCALAPPDATA\Programs\OMSAT-C\resources\app\data\models\medasr-openvino\openvino_model.xml"
-    "Vocabulary" = "$env:LOCALAPPDATA\Programs\OMSAT-C\resources\app\data\vocabulary\radlex-core.json"
+    "Python Runtime" = "$env:LOCALAPPDATA\Programs\OMSAT-C\resources\python-runtime\Scripts\python.exe"
+    "AI Model" = "$env:LOCALAPPDATA\Programs\OMSAT-C\resources\data\models\medasr-openvino\openvino_model.xml"
+    "Vocabulary" = "$env:LOCALAPPDATA\Programs\OMSAT-C\resources\data\vocabulary\radlex-core.json"
 }
 
 $allPassed = $true
