@@ -69,3 +69,6 @@ if (process.contextIsolated) {
   // @ts-ignore (define in d.ts)
   window.electronAPI = api
 }
+
+// DELIBERATE TYPE ERROR (issue #22 preload-coverage proof) - branch is throwaway
+const __preloadTypecheckCanary: number = 'this-is-not-a-number';
