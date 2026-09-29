@@ -50,6 +50,14 @@ function pruneEmptyDirs(dir) {
 }
 
 function main() {
+if (fs.existsSync(INSTALL_TARGET)) {
+	console.error(
+		`[make-asset-fixtures] refusing to run: ${INSTALL_TARGET} already exists.\n` +
+		'The positive-install leg writes fixture bytes to that path, which would clobber a provisioned real model.\n' +
+		'Move it aside (or run in a clean checkout) and re-run.'
+	);
+	process.exit(2);
+}
 	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'asset-fixtures-'));
 	const provision = path.join(tmp, 'provision');
 	fs.mkdirSync(provision, { recursive: true });

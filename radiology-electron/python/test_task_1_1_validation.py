@@ -4,7 +4,6 @@ Test Task 1.1: ELECTRON_USER_DATA_PATH Environment Variable Validation
 Tests for the _validate_user_data_path() function in inference_worker.py
 """
 
-import unittest
 import pytest
 import os
 import sys
@@ -361,7 +360,7 @@ class TestValidateUserDataPath:
     # Root-path rejection is Windows-drive semantics; on POSIX the validator's
     # parent-exists rule accepts "/" (flagged in PR #48 for the packaging workstream),
     # so the property is exercised only where the contract holds.
-    @unittest.skipUnless(os.name == "nt", "root-path rejection is Windows-drive semantics; on POSIX the validator accepts / (see PR #48)")
+    @pytest.mark.skipif(os.name != "nt", reason="root-path rejection is Windows-drive semantics; on POSIX the validator accepts / (see PR #48)")
     def test_root_path_only(self):
         """Test root path only."""
         result = _validate_user_data_path("/")

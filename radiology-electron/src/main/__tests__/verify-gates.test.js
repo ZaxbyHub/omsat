@@ -136,9 +136,13 @@ describe('asset gate (F-107, F-119)', () => {
       const chain = pkg.scripts[script];
       expect(chain, `${script} must exist`).toBeTruthy();
       const iHash = chain.indexOf('inject-worker-hash');
+      const iVerify = chain.indexOf('verify-assets');
       const iBuild = chain.indexOf('npm run build');
       expect(iHash, `${script} must restamp the pin explicitly`).toBeGreaterThanOrEqual(0);
-      expect(iBuild, `${script} must build only after the restamp`).toBeGreaterThan(iHash);
+      // PRR-A4: the asset gate itself is part of the restamp-then-verify
+      // contract — every chain must verify assets between restamp and build.
+      expect(iVerify, `${script} must verify assets explicitly`).toBeGreaterThan(iHash);
+      expect(iBuild, `${script} must build only after verification`).toBeGreaterThan(iVerify);
     }
     // The bare build script is the CI compile smoke (issue #22): no prebuild
     // hook may gate it (verify-assets cannot pass on a fresh clone), and it

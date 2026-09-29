@@ -100,6 +100,15 @@ jobs:
       # Node stdlib only — no install needed for the fixture driver.
       - name: Asset-gate mechanism proof (positive, tamper, unknown-entry)
         run: node scripts/make-asset-fixtures.js
+      - name: Assert zero tree delta (fixture cleanup left nothing behind)
+        run: |
+          status="$(git status --porcelain --ignored --untracked-files=all)"
+          if [ -n "$status" ]; then
+            echo "::error::fixture driver left tree changes:"
+            echo "$status"
+            exit 1
+          fi
+          echo "tree clean after fixture driver"
 
   protocol-e2e:
     name: protocol e2e smoke (windows)
