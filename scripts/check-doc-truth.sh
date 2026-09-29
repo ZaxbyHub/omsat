@@ -104,6 +104,26 @@ const bad=Object.entries(want).filter(([k,v])=>p[k]!==v);
 if(bad.length){console.error('floors drift: '+JSON.stringify(bad));process.exit(1);}" 2>/dev/null \
   || v "package.json dependency floors no longer match the tested lockfile versions"
 
+# P14: every script path a doc tells the reader to run must exist
+# (round-1 review finding: PERFORMANCE.md documented scripts/validate_benchmarks.py,
+# which never existed; CHANGELOG is exempt as history)
+scan=$(mktemp)
+grep -rhoE '(scripts|tools)/[A-Za-z0-9_./-]+\.(py|ps1|sh|js)' \
+  docs RELEASE_NOTES.md PERFORMANCE.md PROJECT_RETROSPECTIVE.md REMEDIATION_REPORT.md RUNTIME_MANIFEST.md OMSAT_C_Implementation_Plan.md radiology-electron/*.md 2>/dev/null \
+  | sort -u > "$scan"
+while IFS= read -r sp; do
+  if [ -f "$sp" ] || [ -f "radiology-electron/$sp" ]; then
+    continue
+  fi
+  # POSIX ERE has no lookahead: a ".json" path is extracted as its ".js"
+  # prefix, so a flagged .js with an existing .json twin is that artifact.
+  case "$sp" in
+    *.js) [ -f "${sp%.js}.json" ] || [ -f "radiology-electron/${sp%.js}.json" ] || v "doc references nonexistent script $sp" ;;
+    *) v "doc references nonexistent script $sp" ;;
+  esac
+done < "$scan"
+rm -f "$scan"
+
 if [ "$fail" -eq 0 ]; then
   echo "docs-truth: OK (version $V)"
 fi

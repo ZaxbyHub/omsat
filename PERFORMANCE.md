@@ -430,8 +430,8 @@ python radiology-electron/python/profile_inference.py \
     --output dist/phase5_ci_benchmarks.json \
     --skip-warmup
 
-# Check results (expect all metrics to pass)
-python scripts/validate_benchmarks.py dist/phase5_ci_benchmarks.json
+# The benchmark output is a historical v1.0.15-era artifact; no benchmark
+# validator ships with this repo (the benchmark gate is owned by issue #25).
 ```
 
 ---
