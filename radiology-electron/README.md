@@ -16,9 +16,9 @@ An offline-capable, secure medical transcription application built with Electron
 ## Architecture
 
 ### Frontend
-- **Electron 35**: Desktop application framework
+- **Electron 44**: Desktop application framework (ASAR integrity binding via electron-builder `electronFuses`, sandboxed renderer)
 - **React 18**: UI component library with hooks
-- **Vite 6**: Fast build tool and dev server
+- **Vite 7**: Fast build tool and dev server
 - **Zustand 5**: Lightweight state management with persistence
 - **Tailwind CSS**: Utility-first CSS framework
 - **TypeScript**: Type-safe development
@@ -292,6 +292,9 @@ Build settings are defined in `electron-builder.yml`:
 - **App ID**: `com.omsat.clinical`
 - **Product Name**: `OMSAT-C`
 - **ASAR**: Enabled (archives application code)
+- **Electron Fuses**: ASAR integrity binding (`onlyLoadAppFromAsar` + `enableEmbeddedAsarIntegrityValidation`), capability disables (`runAsNode`, `enableNodeCliInspectArguments`, `enableNodeOptionsEnvironmentVariable`, `grantFileProtocolExtraPrivileges`), cookie encryption
+- **Renderer Sandbox**: Enabled (`sandbox: true` in the main window factory)
+- **Signing Readiness**: `afterSign` hook (`build/afterSign.js`, env-driven no-op; see `docs/CODE_SIGNING.md`)
 - **Output Directory**: `release/${version}/`
 - **Extra Resources**: Python worker and data files bundled automatically
 

@@ -1,12 +1,32 @@
 # Code Signing & Security Plan
 
-## Current Status (v1.0.23)
+## Current Status (v1.0.23 + issue #24 readiness)
 
-**Code signing is NOT implemented** in the current release. This document outlines:
-- Why signing was deferred
-- Security implications
-- Future implementation plan
-- Certificate requirements
+**Code signing is NOT yet applied** to installers — the certificate is a
+maintainer procurement decision (remediation tracker #26). What IS shipped
+since the Electron 44 readiness work (issue #24, audit F-160 / #6 C7-partial):
+
+- **Signing-readiness config**: `radiology-electron/build/afterSign.js` is
+  wired as electron-builder's `afterSign` hook. It is a silent no-op unless
+  signing environment variables are set, so unsigned local and CI builds are
+  byte-for-byte unaffected. When a certificate is configured it logs the
+  signed-artifact verification hook-point.
+- **Env-driven signing**: electron-builder reads `CSC_LINK` +
+  `CSC_KEY_PASSWORD` natively from the environment — no config keys are
+  needed, and none are pre-wired (pre-wiring a custom signer would override
+  builder-native signing).
+- **Binary hardening while unsigned**: `electronFuses` bind the app to its
+  ASAR (`onlyLoadAppFromAsar` + `enableEmbeddedAsarIntegrityValidation`),
+  disable unused capability surfaces (`runAsNode`,
+  `enableNodeCliInspectArguments`, `enableNodeOptionsEnvironmentVariable`,
+  `grantFileProtocolExtraPrivileges`), and enable cookie encryption; the
+  renderer runs sandboxed.
+- `mac.notarize` is explicitly `false` (notarization is impossible without a
+  signing identity and is out of scope until procurement lands).
+
+This document outlines: why signing was deferred, the protections that hold
+without it, the env-driven flow to activate signing, and the certificate
+requirements.
 
 ## Why Signing Was Deferred
 
@@ -38,16 +58,32 @@
 
 ### Current Protections
 
-1. **Installer Integrity:**
+1. **ASAR integrity binding (electronFuses, issue #24):**
+   - The packaged executable refuses to load application code from anywhere
+     but the packed ASAR (`onlyLoadAppFromAsar`) and validates the ASAR
+     against the integrity data embedded at package time
+     (`enableEmbeddedAsarIntegrityValidation`) — tampering with the archive
+     breaks the boot instead of executing attacker code.
+   - Unused Electron capability surfaces are fused off: `runAsNode`,
+     `enableNodeCliInspectArguments`, `enableNodeOptionsEnvironmentVariable`,
+     `grantFileProtocolExtraPrivileges`.
+   - The Chromium cookie store is encrypted on disk
+     (`enableCookieEncryption`).
+
+2. **Sandboxed renderer (issue #24):** the BrowserWindow runs with
+   `sandbox: true`; the preload uses only the sandbox-compatible
+   `contextBridge`/`ipcRenderer` subset.
+
+3. **Installer Integrity:**
    - SHA256 checksums published in `INSTALLER_MANIFEST.md`
    - Verification script: `scripts/verify_installer.py`
    - Users can verify installer before execution
 
-2. **Runtime Verification:**
+4. **Runtime Verification:**
    - `scripts/verify_runtime.py` checks Python runtime integrity
    - `scripts/verify_models.py` validates model file checksums
 
-3. **Air-Gapped Distribution:**
+5. **Air-Gapped Distribution:**
    - Physical media or secure internal network transfer
    - Checksum verification at deployment time
 
@@ -126,39 +162,42 @@ if ($actualHash -eq $expectedHash) {
 5. Install certificate on build machine
 ```
 
-#### Step 2: Build Integration
+#### Step 2: Build Integration (env-driven, ready since issue #24)
 
-**electron-builder Configuration:**
-
-```yaml
-# electron-builder.yml additions
-win:
-  target:
-    - nsis
-  signingHashAlgorithms:
-    - sha256
-  certificateFile: ${env.WIN_CSC_LINK}  # Path to .pfx
-  certificatePassword: ${env.WIN_CSC_KEY_PASSWORD}  # Secure password
-  publisherName: "Your Organization Name"
-  verifyUpdateCodeSignature: true
-```
-
-**Environment Variables:**
+**electron-builder reads the signing identity from the environment — no
+config keys are required and none are pre-wired** (pre-wiring a custom
+signer would override builder-native signing for every build that sets the
+env):
 
 ```powershell
-# On build machine
-$env:WIN_CSC_LINK = "C:\certs\code-signing.pfx"
-$env:WIN_CSC_KEY_PASSWORD = "secure-password-here"  # Use Azure Key Vault or similar
+# On the build machine (Windows)
+$env:CSC_LINK = "C:\certs\code-signing.pfx"        # path/URL to PFX/P12
+$env:CSC_KEY_PASSWORD = "secure-password-here"     # use a secret store
+npm run build:installer                            # signs as part of packaging
 ```
 
-**Azure Key Vault Integration (Recommended):**
+With the env unset, builds behave exactly as before: the `afterSign` hook
+(`radiology-electron/build/afterSign.js`) is a silent no-op and the
+installers ship unsigned with the checksum-verification flow above.
 
-```yaml
-# electron-builder.yml for Azure Key Vault
-win:
-  certificateSubjectName: "Your Organization Name"
-  # Certificate pulled from Azure Key Vault during build
-```
+**afterSign hook:** `build/afterSign.js` runs after pack+sign, before
+distributable packaging, and is the plug-in point for installer fingerprint
+checks once the certificate exists. Its body only executes when a signing
+step actually occurred.
+
+**HSM / EV certificates (hardware token):** set
+`win.signtoolOptions.certificateSubjectName` (or `certificateSha1`) in
+`electron-builder.yml` at procurement time so signing targets the token's
+certificate store entry instead of a PFX file; keep using `CSC_KEY_PASSWORD`
+for the token PIN where the provider requires it.
+
+**Cloud signing (Azure):** `win.azureSignOptions` (Azure Trusted Signing) is
+the supported cloud path in electron-builder 26; configure it at procurement
+time, driven by the same env-secret pattern in CI.
+
+**macOS:** `mac.notarize` is explicitly `false` today. After a Developer ID
+identity is procured, flip it per electron-builder's notarization docs (it
+requires signing credentials to exist first).
 
 #### Step 3: CI/CD Pipeline
 
@@ -247,7 +286,10 @@ if ($signature.Status -eq "Valid") {
 - ✅ SHA256 checksums for all artifacts
 - ✅ Air-gapped deployment support
 - ✅ Runtime integrity verification
-- ⬜ Code signing (deferred)
+- ✅ ASAR integrity binding + capability fuses (electronFuses, issue #24)
+- ✅ Sandboxed renderer (issue #24)
+- ✅ Env-driven signing readiness (afterSign hook + CSC env flow, issue #24)
+- ⬜ Code signing certificate (maintainer procurement, tracker #26)
 
 ### v1.1.x (Planned)
 - ⬜ Code signing implementation
@@ -301,6 +343,7 @@ Set-AuthenticodeSignature -FilePath OMSAT-C.exe -Certificate $cert -TimestampSer
 | 2026-03-01 | Defer code signing to v1.1.x | Timeline constraints, air-gapped use case | Yes |
 | 2026-03-01 | Use SHA256 checksums as interim solution | Provides integrity verification | N/A |
 | 2026-03-01 | Standard (not EV) certificate for future | Sufficient for application needs | Yes |
+| 2026-09-30 | Ship env-driven signing readiness + ASAR-binding fuses + sandbox ahead of the certificate (issue #24, audit F-160) | Hardening must not wait on procurement; readiness config with zero behavior change when env unset | Yes |
 
 ## Contact
 

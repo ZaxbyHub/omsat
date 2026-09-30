@@ -1873,7 +1873,10 @@ function createWindow(): void {
 		...(process.platform === "linux" ? { icon } : {}),
 		webPreferences: {
 			preload: join(__dirname, "../preload/index.js"),
-			sandbox: false,
+			// Sandboxed since the Electron 44 bump (issue #24): the preload
+			// imports only contextBridge/ipcRenderer, which is the documented
+			// sandbox-compatible subset.
+			sandbox: true,
 			contextIsolation: true,
 		},
 	});

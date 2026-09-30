@@ -2,6 +2,16 @@
   "$schema": "https://raw.githubusercontent.com/electron-userland/electron-builder/master/packages/app-builder-lib/scheme.json",
   "appId": "com.omsat.clinical",
   "asar": true,
+  "electronFuses": {
+    "runAsNode": false,
+    "enableNodeCliInspectArguments": false,
+    "enableNodeOptionsEnvironmentVariable": false,
+    "grantFileProtocolExtraPrivileges": false,
+    "onlyLoadAppFromAsar": true,
+    "enableEmbeddedAsarIntegrityValidation": true,
+    "enableCookieEncryption": true
+  },
+  "afterSign": "build/afterSign.js",
   "productName": "OMSAT-C",
   "directories": {
     "output": "release/${version}"
@@ -48,6 +58,7 @@
     }
   ],
   "mac": {
+    "notarize": false,
     "target": [
       "dmg"
     ],
