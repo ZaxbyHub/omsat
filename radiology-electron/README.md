@@ -16,9 +16,9 @@ An offline-capable, secure medical transcription application built with Electron
 ## Architecture
 
 ### Frontend
-- **Electron 35**: Desktop application framework
+- **Electron 44**: Desktop application framework (ASAR integrity binding via electron-builder `electronFuses`, sandboxed renderer)
 - **React 18**: UI component library with hooks
-- **Vite 6**: Fast build tool and dev server
+- **Vite 7**: Fast build tool and dev server
 - **Zustand 5**: Lightweight state management with persistence
 - **Tailwind CSS**: Utility-first CSS framework
 - **TypeScript**: Type-safe development
@@ -26,7 +26,7 @@ An offline-capable, secure medical transcription application built with Electron
 ### Backend
 - **Python Worker Process**: Isolated inference backend
 - **sherpa-onnx MedASR (default backend)**: INT8 ONNX CTC model loaded via sherpa-onnx from `data/models/medasr-onnx/`
-- **OpenVINO 2024.0 (secondary backend)**: Intel's inference runtime for the LASR-CTC path under `data/models/medasr-openvino/`, selected with `INFERENCE_BACKEND=openvino`
+- **OpenVINO 2025.4 (secondary backend)**: Intel's inference runtime for the LASR-CTC path under `data/models/medasr-openvino/`, selected with `INFERENCE_BACKEND=openvino`
 - **Optimum-Intel**: OpenVINO optimization library (secondary backend path)
 - **SoundFile**: Audio I/O handling
 - **SciPy**: Signal processing and resampling
@@ -155,7 +155,7 @@ pip install -r requirements.txt
 **Key Python Dependencies:**
 - `optimum-intel[openvino]==1.17.0` - OpenVINO optimization for Transformers
 - `transformers==4.40.0` - Hugging Face Transformers library
-- `openvino==2024.0` - Intel OpenVINO inference runtime
+- `openvino==2025.4.0` - Intel OpenVINO inference runtime
 - `librosa==0.10.0` - Audio processing library
 - `numpy==1.24.0` - Numerical computing
 - `soundfile==0.12.0` - Audio file I/O
@@ -292,10 +292,16 @@ Build settings are defined in `electron-builder.yml`:
 - **App ID**: `com.omsat.clinical`
 - **Product Name**: `OMSAT-C`
 - **ASAR**: Enabled (archives application code)
+- **Electron Fuses**: ASAR integrity binding (`onlyLoadAppFromAsar` + `enableEmbeddedAsarIntegrityValidation`), capability disables (`runAsNode`, `enableNodeCliInspectArguments`, `enableNodeOptionsEnvironmentVariable`), cookie encryption; `grantFileProtocolExtraPrivileges` stays enabled because the renderer is served via file:// (disabling it blanks the packaged window — proven during the issue-24 review)
+- **Renderer Sandbox**: Enabled (`sandbox: true` in the main window factory)
+- **Signing Readiness**: `afterSign` hook (`build/afterSign.js`, env-driven no-op; see `docs/CODE_SIGNING.md`)
 - **Output Directory**: `release/${version}/`
 - **Extra Resources**: Python worker and data files bundled automatically
 
 ## Security Features
+
+### 0. Binary Hardening (electronFuses + sandboxed renderer)
+The packaged executable binds itself to its ASAR archive and disables unused Electron capability surfaces; the renderer runs sandboxed. See [Build Configuration](#build-configuration) for the full fuse list and `docs/CODE_SIGNING.md` for the env-driven signing-readiness flow.
 
 ### 1. Offline-Only Model Loading
 - Models are loaded from local filesystem only
