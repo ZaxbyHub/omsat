@@ -26,7 +26,7 @@ An offline-capable, secure medical transcription application built with Electron
 ### Backend
 - **Python Worker Process**: Isolated inference backend
 - **sherpa-onnx MedASR (default backend)**: INT8 ONNX CTC model loaded via sherpa-onnx from `data/models/medasr-onnx/`
-- **OpenVINO 2024.0 (secondary backend)**: Intel's inference runtime for the LASR-CTC path under `data/models/medasr-openvino/`, selected with `INFERENCE_BACKEND=openvino`
+- **OpenVINO 2025.4 (secondary backend)**: Intel's inference runtime for the LASR-CTC path under `data/models/medasr-openvino/`, selected with `INFERENCE_BACKEND=openvino`
 - **Optimum-Intel**: OpenVINO optimization library (secondary backend path)
 - **SoundFile**: Audio I/O handling
 - **SciPy**: Signal processing and resampling
@@ -299,6 +299,9 @@ Build settings are defined in `electron-builder.yml`:
 - **Extra Resources**: Python worker and data files bundled automatically
 
 ## Security Features
+
+### 0. Binary Hardening (electronFuses + sandboxed renderer)
+The packaged executable binds itself to its ASAR archive and disables unused Electron capability surfaces; the renderer runs sandboxed. See [Build Configuration](#build-configuration) for the full fuse list and `docs/CODE_SIGNING.md` for the env-driven signing-readiness flow.
 
 ### 1. Offline-Only Model Loading
 - Models are loaded from local filesystem only

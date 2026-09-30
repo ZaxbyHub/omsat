@@ -5,13 +5,13 @@
  * build-artifact-agnostic test suite cannot see drift (version support
  * band, fuse flips, sandbox default, signing-readiness hook, offline
  * invariant). These assertions pin every surface the class names so a
- * regression fails in CI, not only at the frozen issue-tracer replay.
+ * regression fails in CI, not only in the pre-merge packaged verification.
  *
- * Config parsing is a deliberate line-scan (same approach as the frozen
- * drivers): electron-builder.yml is JSON-shaped, and no YAML dependency is
- * imported from the test tree.
+ * Config parsing is a deliberate line-scan (matching the pre-merge
+ * verification drivers): electron-builder.yml is JSON-shaped, and no YAML
+ * dependency is imported from the test tree.
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -71,7 +71,7 @@ function readFuseBlock(text: string): FuseEntry[] {
     if (trimmed.startsWith('}')) break;
     const ind = (line.match(/^\s*/) ?? [''])[0].length;
     if (depth === 0 && ind <= baseIndent) break;
-    const entry = trimmed.match(/^"([A-Za-z]+)"\s*:\s*(true|false|"[^"]*")/);
+    const entry = trimmed.match(/^"([A-Za-z0-9]+)"\s*:\s*(true|false|"[^"]*")/);
     if (entry) entries.push({ key: entry[1], value: entry[2] });
   }
   return entries;
@@ -87,12 +87,18 @@ function stripLineComments(text: string): string {
     .join('\n');
 }
 
-function listSourceFiles(dir: string): string[] {
+function listSourceFiles(dir: string, seen: Set<string> = new Set()): string[] {
+  // Cycle guard: statSync follows symlinks/junctions, so anchor on the
+  // resolved path and refuse to revisit a directory (latent on this tree,
+  // which has no links — enforced so a future junction cannot hang CI).
+  const real = fs.realpathSync(dir);
+  if (seen.has(real)) return [];
+  seen.add(real);
   const out: string[] = [];
   for (const name of fs.readdirSync(dir)) {
     const full = path.join(dir, name);
     if (fs.statSync(full).isDirectory()) {
-      out.push(...listSourceFiles(full));
+      out.push(...listSourceFiles(full, seen));
     } else if (/\.tsx?$/.test(name)) {
       out.push(full);
     }
@@ -144,14 +150,47 @@ describe('security-config guardrail (issue #24, audit F-160)', () => {
   it('wires the env-driven signing readiness hook', () => {
     expect(builderYml).toMatch(/"afterSign"\s*:\s*"build\/afterSign\.js"/);
     expect(fs.existsSync(path.join(APP_DIR, 'build', 'afterSign.js'))).toBe(true);
-    expect(builderYml).toMatch(/"notarize"\s*:\s*false/);
+    // Anchored inside the mac block: a stray "notarize": false elsewhere
+    // must not satisfy this.
+    expect(builderYml).toMatch(/"mac"\s*:\s*\{[^{}]*"notarize"\s*:\s*false/);
+  });
+
+  it('exercises the afterSign hook in both env states (no-op without CSC env, log-only with)', () => {
+    const hook = require(path.join(APP_DIR, 'build', 'afterSign.js')) as (ctx?: unknown) => void;
+    expect(typeof hook).toBe('function');
+    // env-unset branch: the pre-fix regression shape (a hook that throws or
+    // logs when unsigned) must fail here, in CI, not only in the packaged
+    // verification replay.
+    const prev = { CSC_LINK: process.env.CSC_LINK, WIN_CSC_LINK: process.env.WIN_CSC_LINK, CSC_NAME: process.env.CSC_NAME };
+    delete process.env.CSC_LINK;
+    delete process.env.WIN_CSC_LINK;
+    delete process.env.CSC_NAME;
+    try {
+      const errSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      expect(() => hook(undefined)).not.toThrow();
+      expect(errSpy).not.toHaveBeenCalled();
+      expect(warnSpy).not.toHaveBeenCalled();
+      // env-set branch: log-only seam — must not throw on a stub context.
+      process.env.CSC_LINK = 'C:\\certs\\fixture.pfx';
+      expect(() => hook({ packager: { appInfo: { productFilename: 'OMSAT-C' } } })).not.toThrow();
+      expect(errSpy).toHaveBeenCalled();
+      errSpy.mockRestore();
+      warnSpy.mockRestore();
+    } finally {
+      for (const [k, v] of Object.entries(prev)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
   });
 
   it('keeps the security-posture docs consistent with the shipped fuse state', () => {
     // Defect-class pin (implementation review round 2): the prose must not
     // drift back to listing grantFileProtocolExtraPrivileges among the
     // fused-off capabilities — the fuse is deliberately ENABLED because the
-    // renderer is served via file:// into the ASAR.
+    // renderer is served via file:// into the ASAR. (The pre-merge
+    // verification replay catches the doc-revert shape end to end.)
     const codeSigning = fs
       .readFileSync(path.join(APP_DIR, '..', 'docs', 'CODE_SIGNING.md'), 'utf8')
       .replace(/\s+/g, ' ');
