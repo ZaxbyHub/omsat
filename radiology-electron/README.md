@@ -292,7 +292,7 @@ Build settings are defined in `electron-builder.yml`:
 - **App ID**: `com.omsat.clinical`
 - **Product Name**: `OMSAT-C`
 - **ASAR**: Enabled (archives application code)
-- **Electron Fuses**: ASAR integrity binding (`onlyLoadAppFromAsar` + `enableEmbeddedAsarIntegrityValidation`), capability disables (`runAsNode`, `enableNodeCliInspectArguments`, `enableNodeOptionsEnvironmentVariable`, `grantFileProtocolExtraPrivileges`), cookie encryption
+- **Electron Fuses**: ASAR integrity binding (`onlyLoadAppFromAsar` + `enableEmbeddedAsarIntegrityValidation`), capability disables (`runAsNode`, `enableNodeCliInspectArguments`, `enableNodeOptionsEnvironmentVariable`), cookie encryption; `grantFileProtocolExtraPrivileges` stays enabled because the renderer is served via file:// (disabling it blanks the packaged window — proven during the issue-24 review)
 - **Renderer Sandbox**: Enabled (`sandbox: true` in the main window factory)
 - **Signing Readiness**: `afterSign` hook (`build/afterSign.js`, env-driven no-op; see `docs/CODE_SIGNING.md`)
 - **Output Directory**: `release/${version}/`

@@ -23,13 +23,15 @@ if (!fs.existsSync(path.join(APP_DIR, 'electron-builder.yml'))) {
 const pkg = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'package.json'), 'utf8'));
 const lockfile = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'package-lock.json'), 'utf8'));
 const builderYml = fs.readFileSync(path.join(APP_DIR, 'electron-builder.yml'), 'utf8');
-const mainIndex = fs.readFileSync(path.join(APP_DIR, 'src', 'main', 'index.ts'), 'utf8');
 
 const REQUIRED_FUSE_FLIPS: Record<string, boolean> = {
   runAsNode: false,
   enableNodeCliInspectArguments: false,
   enableNodeOptionsEnvironmentVariable: false,
-  grantFileProtocolExtraPrivileges: false,
+  // Stays ENABLED: the renderer is served via file:// loadFile into
+  // app.asar; disabling this fuse blanks the packaged document load
+  // (empirically proven during the issue-24 implementation review).
+  grantFileProtocolExtraPrivileges: true,
   onlyLoadAppFromAsar: true,
   enableEmbeddedAsarIntegrityValidation: true,
   enableCookieEncryption: true,
@@ -75,6 +77,29 @@ function readFuseBlock(text: string): FuseEntry[] {
   return entries;
 }
 
+function stripLineComments(text: string): string {
+  // Strip // line comments so a comment quoting "sandbox: true" cannot
+  // satisfy (or defeat) the flag assertions; block comments are not used
+  // around these flags in this codebase.
+  return text
+    .split(/\r?\n/)
+    .map((l) => l.replace(/(^|[^:"'])\/\/.*$/, '$1'))
+    .join('\n');
+}
+
+function listSourceFiles(dir: string): string[] {
+  const out: string[] = [];
+  for (const name of fs.readdirSync(dir)) {
+    const full = path.join(dir, name);
+    if (fs.statSync(full).isDirectory()) {
+      out.push(...listSourceFiles(full));
+    } else if (/\.tsx?$/.test(name)) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
 describe('security-config guardrail (issue #24, audit F-160)', () => {
   it('pins Electron inside the supported band in package.json AND the lockfile', () => {
     expect(pkg.devDependencies.electron).toMatch(/^\^44\./);
@@ -95,9 +120,25 @@ describe('security-config guardrail (issue #24, audit F-160)', () => {
     }
   });
 
-  it('runs the renderer sandboxed (sandbox: true, no sandbox: false)', () => {
-    expect(mainIndex).toMatch(/sandbox:\s*true/);
-    expect(mainIndex).not.toMatch(/sandbox:\s*false/);
+  it('runs every renderer sandboxed (sandbox: true in every window-creation site)', () => {
+    // Walk ALL of src (not just index.ts) so a future BrowserWindow factory
+    // one file over cannot reintroduce an unsandboxed window unnoticed.
+    const srcRoot = path.join(APP_DIR, 'src');
+    const sourceFiles = listSourceFiles(srcRoot).filter(
+      (f) => !f.endsWith('security-config.test.ts'),
+    );
+    const windowFiles = sourceFiles.filter((f) =>
+      /new\s+BrowserWindow/.test(fs.readFileSync(f, 'utf8')),
+    );
+    expect(windowFiles.length, 'no BrowserWindow construction site found').toBeGreaterThan(0);
+    for (const file of windowFiles) {
+      const code = stripLineComments(fs.readFileSync(file, 'utf8'));
+      const rel = path.relative(APP_DIR, file);
+      expect(code, `${rel} must not disable the sandbox`).not.toMatch(/sandbox:\s*false/);
+      expect(code, `${rel} must set sandbox: true`).toMatch(/sandbox:\s*true/);
+      expect(code, `${rel} must keep contextIsolation on`).toMatch(/contextIsolation:\s*true/);
+      expect(code, `${rel} must not re-enable nodeIntegration`).not.toMatch(/nodeIntegration:\s*true/);
+    }
   });
 
   it('wires the env-driven signing readiness hook', () => {

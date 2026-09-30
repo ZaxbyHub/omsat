@@ -65,8 +65,12 @@ requirements.
      (`enableEmbeddedAsarIntegrityValidation`) — tampering with the archive
      breaks the boot instead of executing attacker code.
    - Unused Electron capability surfaces are fused off: `runAsNode`,
-     `enableNodeCliInspectArguments`, `enableNodeOptionsEnvironmentVariable`,
-     `grantFileProtocolExtraPrivileges`.
+     `enableNodeCliInspectArguments`,
+     `enableNodeOptionsEnvironmentVariable`.
+     `grantFileProtocolExtraPrivileges` deliberately stays ENABLED: the app
+     serves its renderer via file:// into the ASAR, and disabling the fuse
+     blanks the packaged document load (empirically proven during the
+     issue-24 review).
    - The Chromium cookie store is encrypted on disk
      (`enableCookieEncryption`).
 

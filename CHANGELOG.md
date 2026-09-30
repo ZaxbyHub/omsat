@@ -8,7 +8,7 @@ All notable changes to this project will be documented in this file.
 - Upgraded to Electron 44 (from 35.7.5) with electron-vite 5, vite 7 and electron-builder 26 alignment — the runtime moves back inside the supported security-backport band (latest three majors), closing audit finding F-160 (issue #24)
 
 ### Security
-- Electron 44 runtime with electronFuses enabled (ASAR binding: onlyLoadAppFromAsar + enableEmbeddedAsarIntegrityValidation; capability disables runAsNode, enableNodeCliInspectArguments, enableNodeOptionsEnvironmentVariable, grantFileProtocolExtraPrivileges; cookie encryption), renderer sandbox enabled, and env-driven code-signing readiness added (build/afterSign.js + docs/CODE_SIGNING.md) — certificate procurement remains the open maintainer item (audit #6 C7-partial; tracker #26) (issue #24)
+- Electron 44 runtime with electronFuses enabled (ASAR binding: onlyLoadAppFromAsar + enableEmbeddedAsarIntegrityValidation; capability disables runAsNode, enableNodeCliInspectArguments, enableNodeOptionsEnvironmentVariable; cookie encryption; grantFileProtocolExtraPrivileges stays enabled because the renderer loads via file://), renderer sandbox enabled, and env-driven code-signing readiness added (build/afterSign.js + docs/CODE_SIGNING.md) — certificate procurement remains the open maintainer item (audit #6 C7-partial; tracker #26) (issue #24)
 
 ## [1.0.23] - 2026-09-29
 
