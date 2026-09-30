@@ -155,9 +155,14 @@ describe('security-config guardrail (issue #24, audit F-160)', () => {
     const codeSigning = fs
       .readFileSync(path.join(APP_DIR, '..', 'docs', 'CODE_SIGNING.md'), 'utf8')
       .replace(/\s+/g, ' ');
-    // The harmful drift shape: grant listed INSIDE the fused-off enumeration.
+    // Harmful drift shapes (implementation review R3 probe R3-1): grant
+    // listed inside a fused-off/disabled capability enumeration — including
+    // the exact c07c679 wording that started this finding.
     expect(codeSigning).not.toMatch(
       /fused off: `?runAsNode`?, `?enableNodeCliInspectArguments`?, `?enableNodeOptionsEnvironmentVariable`?, `?grantFileProtocolExtraPrivileges`?/i,
+    );
+    expect(codeSigning).not.toMatch(
+      /disable unused capability surfaces\s*\([^)]*grantFileProtocolExtraPrivileges/i,
     );
     // The affirmative pin: the doc must state the stays-enabled decision.
     expect(codeSigning).toMatch(/grantFileProtocolExtraPrivileges[^.]*deliberately stays ENABLED/i);
