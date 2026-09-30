@@ -147,6 +147,23 @@ describe('security-config guardrail (issue #24, audit F-160)', () => {
     expect(builderYml).toMatch(/"notarize"\s*:\s*false/);
   });
 
+  it('keeps the security-posture docs consistent with the shipped fuse state', () => {
+    // Defect-class pin (implementation review round 2): the prose must not
+    // drift back to listing grantFileProtocolExtraPrivileges among the
+    // fused-off capabilities — the fuse is deliberately ENABLED because the
+    // renderer is served via file:// into the ASAR.
+    const codeSigning = fs
+      .readFileSync(path.join(APP_DIR, '..', 'docs', 'CODE_SIGNING.md'), 'utf8')
+      .replace(/\s+/g, ' ');
+    // The harmful drift shape: grant listed INSIDE the fused-off enumeration.
+    expect(codeSigning).not.toMatch(
+      /fused off: `?runAsNode`?, `?enableNodeCliInspectArguments`?, `?enableNodeOptionsEnvironmentVariable`?, `?grantFileProtocolExtraPrivileges`?/i,
+    );
+    // The affirmative pin: the doc must state the stays-enabled decision.
+    expect(codeSigning).toMatch(/grantFileProtocolExtraPrivileges[^.]*deliberately stays ENABLED/i);
+    expect(builderYml).toMatch(/"grantFileProtocolExtraPrivileges"\s*:\s*true/);
+  });
+
   it('keeps the offline invariant: no electron-updater anywhere (E-2)', () => {
     expect(JSON.stringify(lockfile)).not.toContain('electron-updater');
     expect(pkg.dependencies['electron-updater']).toBeUndefined();

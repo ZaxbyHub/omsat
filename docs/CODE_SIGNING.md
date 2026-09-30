@@ -18,9 +18,11 @@ since the Electron 44 readiness work (issue #24, audit F-160 / #6 C7-partial):
 - **Binary hardening while unsigned**: `electronFuses` bind the app to its
   ASAR (`onlyLoadAppFromAsar` + `enableEmbeddedAsarIntegrityValidation`),
   disable unused capability surfaces (`runAsNode`,
-  `enableNodeCliInspectArguments`, `enableNodeOptionsEnvironmentVariable`,
-  `grantFileProtocolExtraPrivileges`), and enable cookie encryption; the
-  renderer runs sandboxed.
+  `enableNodeCliInspectArguments`,
+  `enableNodeOptionsEnvironmentVariable` — NOT
+  `grantFileProtocolExtraPrivileges`, which stays enabled because the
+  renderer is served via file:// into the ASAR), and enable cookie
+  encryption; the renderer runs sandboxed.
 - `mac.notarize` is explicitly `false` (notarization is impossible without a
   signing identity and is out of scope until procurement lands).
 
