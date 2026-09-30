@@ -168,15 +168,18 @@ describe('security-config guardrail (issue #24, audit F-160)', () => {
     try {
       const errSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
       const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
-      expect(() => hook(undefined)).not.toThrow();
-      expect(errSpy).not.toHaveBeenCalled();
-      expect(warnSpy).not.toHaveBeenCalled();
-      // env-set branch: log-only seam — must not throw on a stub context.
-      process.env.CSC_LINK = 'C:\\certs\\fixture.pfx';
-      expect(() => hook({ packager: { appInfo: { productFilename: 'OMSAT-C' } } })).not.toThrow();
-      expect(errSpy).toHaveBeenCalled();
-      errSpy.mockRestore();
-      warnSpy.mockRestore();
+      try {
+        expect(() => hook(undefined)).not.toThrow();
+        expect(errSpy).not.toHaveBeenCalled();
+        expect(warnSpy).not.toHaveBeenCalled();
+        // env-set branch: log-only seam — must not throw on a stub context.
+        process.env.CSC_LINK = 'C:\\certs\\fixture.pfx';
+        expect(() => hook({ packager: { appInfo: { productFilename: 'OMSAT-C' } } })).not.toThrow();
+        expect(errSpy).toHaveBeenCalled();
+      } finally {
+        errSpy.mockRestore();
+        warnSpy.mockRestore();
+      }
     } finally {
       for (const [k, v] of Object.entries(prev)) {
         if (v === undefined) delete process.env[k];
@@ -215,6 +218,7 @@ describe('security-config guardrail (issue #24, audit F-160)', () => {
     const srcRoot = path.join(APP_DIR, 'src');
     const self = path.join(APP_DIR, 'src', 'main', '__tests__', 'security-config.test.ts');
     const stack = [srcRoot];
+    const seenDirs = new Set<string>([fs.realpathSync(srcRoot)]);
     let hit: string | null = null;
     while (stack.length > 0 && !hit) {
       const dir = stack.pop() as string;
@@ -222,8 +226,12 @@ describe('security-config guardrail (issue #24, audit F-160)', () => {
         const full = path.join(dir, name);
         if (full === self) continue; // this guardrail quotes the tokens it forbids
         const stat = fs.statSync(full);
-        if (stat.isDirectory()) stack.push(full);
-        else if (/autoUpdater|electron-updater/.test(fs.readFileSync(full, 'utf8'))) {
+        if (stat.isDirectory()) {
+          const real = fs.realpathSync(full);
+          if (seenDirs.has(real)) continue; // cycle guard (junction-safe)
+          seenDirs.add(real);
+          stack.push(full);
+        } else if (/autoUpdater|electron-updater/.test(fs.readFileSync(full, 'utf8'))) {
           hit = full;
           break;
         }

@@ -155,7 +155,7 @@ pip install -r requirements.txt
 **Key Python Dependencies:**
 - `optimum-intel[openvino]==1.17.0` - OpenVINO optimization for Transformers
 - `transformers==4.40.0` - Hugging Face Transformers library
-- `openvino==2024.0` - Intel OpenVINO inference runtime
+- `openvino==2025.4.0` - Intel OpenVINO inference runtime
 - `librosa==0.10.0` - Audio processing library
 - `numpy==1.24.0` - Numerical computing
 - `soundfile==0.12.0` - Audio file I/O
