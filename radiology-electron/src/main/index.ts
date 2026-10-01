@@ -44,6 +44,7 @@ import {
 } from "./protocol-reader";
 import {
 	createWorkerState,
+	raceSessionReady,
 	WorkerStartupTimeoutError,
 	type SpawnRoutineContext,
 	type WorkerSession,
@@ -1734,33 +1735,9 @@ async function handleTranscribe(
 	return result as TranscriptionResponse;
 }
 
-/**
- * Races the session's ready gate against its remaining armed startup budget
- * (issue #36 Design item 3). The deadline timer lives only for the duration
- * of this request's wait and is cleared when the race settles on either side.
- */
-function raceSessionReady(session: WorkerSession): Promise<void> {
-	const remaining =
-		session.armedDeadline !== undefined
-			? session.armedDeadline - Date.now()
-			: Number.POSITIVE_INFINITY;
-	if (remaining <= 0) {
-		return Promise.reject(new WorkerStartupTimeoutError());
-	}
-	let deadlineTimer: NodeJS.Timeout | null = null;
-	const deadline = new Promise<never>((_, reject) => {
-		deadlineTimer = setTimeout(() => {
-			deadlineTimer = null;
-			reject(new WorkerStartupTimeoutError());
-		}, remaining);
-	});
-	return Promise.race([session.ready, deadline]).finally(() => {
-		if (deadlineTimer) {
-			clearTimeout(deadlineTimer);
-			deadlineTimer = null;
-		}
-	});
-}
+// The ready race itself lives in worker-state.ts (imported below) so the
+// behavioral suite drives the REAL implementation.
+
 
 async function handleGetBackendInfo(): Promise<BackendInfoResponse> {
 	// Only report ready when worker has emitted "Worker ready"

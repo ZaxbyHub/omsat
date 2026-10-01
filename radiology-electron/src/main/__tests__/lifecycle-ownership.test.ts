@@ -27,6 +27,7 @@ function stripComments(src: string): string {
 }
 
 const indexCode = stripComments(indexSrc);
+const stateCode = stripComments(stateSrc);
 
 /** Lines of the comment-stripped source, for proximity windows. */
 const indexLines = indexCode.split("\n");
@@ -46,8 +47,24 @@ function appearsNear(pattern: RegExp, fromLine: number, window = 60): boolean {
 describe("worker lifecycle ownership guardrail (issue #36)", () => {
 	it("worker-state.ts owns the FSM and exports the finalize owner", () => {
 		expect(stateSrc.length).toBeGreaterThan(0);
-		expect(/function finalizeWorker|finalizeWorker\(/.test(stateSrc)).toBe(true);
-		expect(/createWorkerState/.test(stateSrc)).toBe(true);
+		// Assert on COMMENT-STRIPPED source so a prose mention cannot satisfy
+		// the export pin: the standalone `export function finalizeWorker(`
+		// declaration must exist as code.
+		expect(/export function finalizeWorker\s*\(/.test(stateCode)).toBe(true);
+		expect(/createWorkerState/.test(stateCode)).toBe(true);
+	});
+
+	it("close and error handlers are registered in the spawn routine's synchronous post-spawn block", () => {
+		// Fast-exit-close invariant (issue #36 clause 4): no `await` between
+		// the spawn() call and BOTH handler registrations.
+		const spawnLine = findLine(/const child = spawn\(/);
+		expect(spawnLine).toBeGreaterThanOrEqual(0);
+		const errLine = findLine(/child\.on\(\s*["']error["']/);
+		const closeLine = findLine(/child\.on\(\s*["']close["']/);
+		expect(errLine).toBeGreaterThan(spawnLine);
+		expect(closeLine).toBeGreaterThan(errLine);
+		const window = indexLines.slice(spawnLine, closeLine + 1).join("\n");
+		expect(/\bawait\b/.test(window)).toBe(false);
 	});
 
 	it("lifecycle-holder assignments exist only inside worker-state.ts", () => {

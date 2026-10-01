@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProtocolReader } from "../protocol-reader";
 import {
 	createWorkerState,
+	raceSessionReady,
 	WorkerStartupTimeoutError,
 	type SpawnRoutineContext,
 	type WorkerChild,
@@ -267,13 +268,19 @@ describe("worker-state FSM", () => {
 		expect(state.active()).toBeNull();
 	});
 
-	it("record decision: close-path finalize never touches records, killWorkerTree's call does", () => {
+	it("record decision: close-path finalize never touches records, killWorkerTree's call does", async () => {
 		// The close path (finalizeWorker) has no record surface at all; the
 		// killWorkerTree step invokes retainOrReleasePidRecord separately.
 		const { routine } = makeRoutine();
 		const { state, removedPids } = makeState(routine, {
 			isProcessAlive: () => false,
 		});
+		await state.ensureSpawning();
+		const session = state.active() as WorkerSession;
+		state.finalizeWorker(session, "worker exited (0)");
+		// finalize itself removed NOTHING (base close path never touched the
+		// record); only the explicit killWorkerTree-step call does.
+		expect(removedPids).toStrictEqual([]);
 		state.retainOrReleasePidRecord(4242);
 		expect(removedPids).toStrictEqual([4242]);
 	});
@@ -418,9 +425,9 @@ describe("worker-state FSM", () => {
 		expect(onTimeout).not.toHaveBeenCalled();
 	});
 
-	// NOTE: race-primitive naming avoids the C3/C6 canonical substrings
+	// NOTE: race-scenario naming avoids the C3/C6 canonical substrings
 	// (check-C3 takes the FIRST matching it() line in this file).
-	it("startup budget expiry leaves the gate pending for co-waiters", async () => {
+	it("startup budget expiry errors the request without settling the gate", async () => {
 		const { routine } = makeRoutine({
 			onSession: (_session, ctx) => ctx.armStartupTimer(60000, () => {}),
 		});
@@ -432,19 +439,67 @@ describe("worker-state FSM", () => {
 			() => "rejected" as const,
 		);
 
-		// The budget armed by armStartupTimer is readable as an absolute
-		// deadline (the transcribe race consumes the remaining budget).
-		expect(typeof session.armedDeadline).toBe("number");
-		// A deadline in the past does not settle the gate — the timer still
-		// owns the kill; a race loser only errors its own request.
+		// A deadline already in the past rejects THIS request immediately with
+		// the WORKER_STARTUP_TIMEOUT sentinel while the gate stays pending —
+		// the timer still owns the kill; co-parked awaiters are untouched.
 		session.armedDeadline = Date.now() - 1;
-		expect(session.armedDeadline - Date.now()).toBeLessThanOrEqual(0);
+		await expect(raceSessionReady(session)).rejects.toBeInstanceOf(
+			WorkerStartupTimeoutError,
+		);
 		await flushMicrotasks();
 		const outcome = await Promise.race([
 			coWaiter,
 			new Promise<"pending">((r) => setTimeout(() => r("pending"), 5)),
 		]);
 		expect(outcome).toBe("pending");
+	});
+
+	it("budget expiry rejects immediately even with an unexpired-style race in flight", async () => {
+		const { routine } = makeRoutine({
+			onSession: (_session, ctx) => ctx.armStartupTimer(60000, () => {}),
+		});
+		const { state } = makeState(routine);
+		await state.ensureSpawning();
+		const session = state.active() as WorkerSession;
+		// Negative remaining budget (request arriving after the armed deadline
+		// but before the timer-kill settles the gate) folds into the documented
+		// boundary case: immediate WORKER_STARTUP_TIMEOUT.
+		session.armedDeadline = Date.now() - 5;
+		await expect(raceSessionReady(session)).rejects.toThrow(
+			"WORKER_STARTUP_TIMEOUT",
+		);
+	});
+
+	it("ready arrival resolves the race and clears the deadline handle", async () => {
+		vi.useFakeTimers();
+		const { routine, sessions } = makeRoutine({
+			onSession: (_session, ctx) => ctx.armStartupTimer(60000, () => {}),
+		});
+		const { state } = makeState(routine);
+		await state.ensureSpawning();
+		const session = sessions[0];
+		const clearSpy = vi.spyOn(global, "clearTimeout");
+
+		const raced = raceSessionReady(session);
+		session.settleReady();
+		await expect(raced).resolves.toBeUndefined();
+
+		// The P4 property: the deadline timer handle does not survive the
+		// settled request — the finally cleared it (spy observed the clear).
+		expect(clearSpy).toHaveBeenCalled();
+		vi.advanceTimersByTime(60001);
+	});
+
+	it("gate rejection maps through the race to the awaiting request", async () => {
+		const { routine, sessions } = makeRoutine({
+			onSession: (_session, ctx) => ctx.armStartupTimer(60000, () => {}),
+		});
+		const { state } = makeState(routine);
+		await state.ensureSpawning();
+		const session = sessions[0];
+		const raced = raceSessionReady(session);
+		session.settleReady(new Error("Worker exited before ready"));
+		await expect(raced).rejects.toThrow("Worker exited before ready");
 	});
 
 	it("ready arrival releases every parked request wait", async () => {

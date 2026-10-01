@@ -349,20 +349,25 @@ describe('POSIX process groups', () => {
 
 	it('POSIX final stage terminates a stubborn non-group worker and reports it', async () => {
 		// allowGroupKill false (non-detached POSIX spawn): stages are
-		// direct-only; the final stage re-fires a direct SIGKILL and the
-		// verdict comes from the exit-event wait, never a poll.
+		// direct-only; the worker IGNORES the stage-2 SIGKILL and dies only on
+		// the FINAL-stage re-fire — so this test genuinely reaches the final
+		// block (deleting it flips the verdict to survived and fails here).
 		const deps = makeDeps({
 			platform: 'linux',
 			processes: new Map([[960, proc(960, '/app/runtime/python3', '1')]]),
 		});
 		const signals: string[] = [];
+		let killCount = 0;
 		const signalChild = (signal: NodeJS.Signals): void => {
 			signals.push(signal);
 			if (signal === 'SIGKILL') {
-				// The final direct SIGKILL lands: mark the process dead so the
-				// next waitForChildExit reports the exit event.
-				const target = deps.processes.get(960);
-				if (target) target.alive = false;
+				killCount++;
+				if (killCount === 2) {
+					// Only the FINAL direct SIGKILL lands: mark the process dead
+					// so the next waitForChildExit reports the exit event.
+					const target = deps.processes.get(960);
+					if (target) target.alive = false;
+				}
 			}
 		};
 		let waits = 0;
@@ -380,8 +385,68 @@ describe('POSIX process groups', () => {
 			deps,
 		});
 
+		// Reached the final stage: SIGTERM, stage-2 SIGKILL, final SIGKILL —
+		// and the verdict came from the exit-event wait (>= 3 waits), never a
+		// liveness poll.
+		expect(signals).toStrictEqual(['SIGTERM', 'SIGKILL', 'SIGKILL']);
+		expect(waits).toBeGreaterThanOrEqual(3);
 		expect(verdict).toBe('terminated');
 		expect(deps.signals.filter((s) => s.signal === 'SIGKILL' && s.group)).toStrictEqual([]);
+	});
+
+	it('windows verdict is survived while the worker lives (taskkill fallback gate)', async () => {
+		// The never-waited path: on win32 there is no POSIX final stage; the
+		// verdict comes from the final liveness poll. index.ts runs the
+		// taskkill /F /T fallback ONLY on survived — deleting the poll would
+		// return undefined and silently disable the only tree-correct kill.
+		const deps = makeDeps({
+			platform: 'win32',
+			processes: new Map([[970, proc(970, '/app/runtime/python.exe', '1')]]),
+		});
+		const signalChild = (signal: NodeJS.Signals): void => {
+			signals.push(signal);
+		};
+		const signals: string[] = [];
+
+		const verdict = await escalateKillTree({
+			pid: 970,
+			allowGroupKill: false,
+			signalChild,
+			waitForChildExit: async () => false, // worker survives every wait
+			deps,
+		});
+
+		expect(verdict).toBe('survived');
+		// No group signal and no POSIX final stage on Windows.
+		expect(deps.signals.filter((s) => s.group)).toStrictEqual([]);
+		expect(signals).toStrictEqual(['SIGTERM', 'SIGKILL']);
+	});
+
+	it('windows verdict is terminated once the child exits (no poll override)', async () => {
+		const deps = makeDeps({
+			platform: 'win32',
+			processes: new Map([[971, proc(971, '/app/runtime/python.exe', '1')]]),
+		});
+		const signalChild = (signal: NodeJS.Signals): void => {
+			if (signal === 'SIGTERM') {
+				const target = deps.processes.get(971);
+				if (target) target.alive = false;
+			}
+		};
+
+		const verdict = await escalateKillTree({
+			pid: 971,
+			allowGroupKill: false,
+			signalChild,
+			waitForChildExit: async () => {
+				const target = deps.processes.get(971);
+				return target ? !target.alive : false;
+			},
+			deps,
+		});
+
+		// Exit-event proof wins; a poll never overrides it.
+		expect(verdict).toBe('terminated');
 	});
 	it('group kill is guarded: never signalled when the spawn was not detached', async () => {
 		const deps = makeDeps({

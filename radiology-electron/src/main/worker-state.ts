@@ -106,7 +106,6 @@ export interface WorkerStateDeps {
 	isProcessAlive(pid: number): boolean;
 	/** Removes the pid record (only called when the worker is gone). */
 	removePidRecord(pid: number): void;
-	log?(message: string): void;
 	warn?(message: string): void;
 }
 
@@ -316,10 +315,6 @@ export function createWorkerState(deps: WorkerStateDeps) {
 		getInFlight(): number {
 			return inFlightCount;
 		},
-		/** Test seam: current session id counter (monotonic per-spawn identity). */
-		__nextSessionIdForTests(): number {
-			return nextSessionId;
-		},
 	};
 }
 
@@ -337,4 +332,37 @@ export function finalizeWorker(
 	reason: string,
 ): WorkerFinalizeVerdict {
 	return state.finalizeWorker(session, reason);
+}
+
+/**
+ * Races the session's ready gate against its remaining armed startup budget
+ * (issue #36 Design item 3, WORKER_STARTUP_TIMEOUT semantics). The deadline
+ * timer is created PER REQUEST and cleared in the finally when the race
+ * settles on either side — no timer handle survives a settled request. A
+ * deadline already in the past rejects immediately; the gate itself stays
+ * settle-once and untouched by a race loss (co-parked awaiters are unaffected;
+ * the armed startup timer still owns the kill). Lives here so the behavioral
+ * suite drives the REAL race, not a re-implementation.
+ */
+export function raceSessionReady(session: WorkerSession): Promise<void> {
+	const remaining =
+		session.armedDeadline !== undefined
+			? session.armedDeadline - Date.now()
+			: Number.POSITIVE_INFINITY;
+	if (remaining <= 0) {
+		return Promise.reject(new WorkerStartupTimeoutError());
+	}
+	let deadlineTimer: NodeJS.Timeout | null = null;
+	const deadline = new Promise<never>((_, reject) => {
+		deadlineTimer = setTimeout(() => {
+			deadlineTimer = null;
+			reject(new WorkerStartupTimeoutError());
+		}, remaining);
+	});
+	return Promise.race([session.ready, deadline]).finally(() => {
+		if (deadlineTimer) {
+			clearTimeout(deadlineTimer);
+			deadlineTimer = null;
+		}
+	});
 }
