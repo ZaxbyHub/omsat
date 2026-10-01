@@ -288,28 +288,13 @@ describe('Adversarial: Startup Timeout and Failure Transitions', () => {
       expect(restartAttempts).toBe(0);
     });
 
-    it('should not allow timeout to fire after worker is explicitly killed', () => {
-      // Setup: Worker is killed but timeout is still pending
-      let workerStartupTimeout: NodeJS.Timeout | null = null;
-      let timeoutFired = false;
-      
-      workerStartupTimeout = setTimeout(() => {
-        timeoutFired = true;
-      }, 180000);
-      
-      // Simulate killWorkerTree being called
-      if (workerStartupTimeout) {
-        clearTimeout(workerStartupTimeout);
-        workerStartupTimeout = null;
-      }
-      
-      // Advance timers
-      vi.advanceTimersByTime(200000);
-      
-      // Timeout should not have fired
-      expect(timeoutFired).toBe(false);
-      expect(workerStartupTimeout).toBeNull();
-    });
+    // 'should not allow timeout to fire after worker is explicitly killed'
+    // moved to the REAL module (issue #36): the removed local simulation
+    // cleared its own timer — a property production killWorkerTree never
+    // had. The real-finalize scenario lives in
+    // src/main/__tests__/worker-state.test.ts ('timer does not fire after
+    // worker explicitly killed (real finalize)'), which drives the actual
+    // finalize owner in worker-state.ts.
 
     it('should handle timeout during first-run with different duration than subsequent', () => {
       // Setup: Verify different timeout values are used

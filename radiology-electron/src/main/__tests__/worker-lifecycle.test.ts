@@ -284,8 +284,9 @@ describe('cleanupStaleWorker (pid identity guard)', () => {
 // ---------------------------------------------------------------------------
 
 describe('POSIX process groups', () => {
-	it('unix spawn detached and group kill order (direct term, wait, direct kill, wait, group kill)', async () => {
-		// The process ignores everything until the group SIGKILL.
+	it('unix spawn detached and group kill order (direct term, wait, direct kill, wait, group kill, final group kill)', async () => {
+		// The process ignores everything, including the group SIGKILL — the
+		// final POSIX stage (issue #36 F-009) re-fires the group signal.
 		const deps = makeDeps({
 			platform: 'linux',
 			processes: new Map([[900, proc(900, '/app/runtime/python3', '1')]]),
@@ -295,7 +296,7 @@ describe('POSIX process groups', () => {
 			signals.push(signal);
 		};
 
-		await escalateKillTree({
+		const verdict = await escalateKillTree({
 			pid: 900,
 			allowGroupKill: true,
 			signalChild,
@@ -303,14 +304,85 @@ describe('POSIX process groups', () => {
 			deps,
 		});
 
-		// Stage order: direct SIGTERM → direct SIGKILL → group SIGKILL.
+		// Stage order: direct SIGTERM → direct SIGKILL → group SIGKILL →
+		// final-stage group SIGKILL (issue #36).
 		expect(signals).toStrictEqual(['SIGTERM', 'SIGKILL']);
 		const group = deps.signals.filter((s) => s.group);
-		expect(group).toHaveLength(1);
+		expect(group).toHaveLength(2);
 		expect(group[0]).toMatchObject({ pid: 900, signal: 'SIGKILL', group: true });
+		expect(group[1]).toMatchObject({ pid: 900, signal: 'SIGKILL', group: true });
 		expect(deps.signals.filter((s) => s.signal === 'SIGTERM' && s.group)).toStrictEqual([]);
+		expect(verdict).toBe('survived');
 	});
 
+	it('POSIX final escalation keeps record for survivor', async () => {
+		// Issue #36 AC8: a worker that survives SIGTERM, direct SIGKILL AND the
+		// stage-3 group SIGKILL gets the FINAL POSIX stage (group re-fire when
+		// the spawn was detached), and the survival verdict is what tells
+		// killWorkerTree to KEEP the pid record for the next session's retry
+		// (worker-lifecycle keep-for-retry contract).
+		const deps = makeDeps({
+			platform: 'linux',
+			processes: new Map([[950, proc(950, '/app/runtime/python3', '1')]]),
+		});
+		const signals: string[] = [];
+		const signalChild = (signal: NodeJS.Signals): void => {
+			signals.push(signal);
+		};
+
+		const verdict = await escalateKillTree({
+			pid: 950,
+			allowGroupKill: true,
+			signalChild,
+			waitForChildExit: async () => false, // survives every bounded wait
+			deps,
+		});
+
+		const groupKills = deps.signals.filter((s) => s.group && s.signal === 'SIGKILL');
+		expect(groupKills.length).toBeGreaterThanOrEqual(2);
+		expect(verdict).toBe('survived');
+		// The record decision keyed on this verdict KEEPS the pid record for a
+		// live worker; that half is pinned by worker-state.test.ts's
+		// retainOrReleasePidRecord scenarios (the fake OS here cannot model an
+		// uninterruptible survivor — its group kill flips the alive flag).
+	});
+
+	it('POSIX final stage terminates a stubborn non-group worker and reports it', async () => {
+		// allowGroupKill false (non-detached POSIX spawn): stages are
+		// direct-only; the final stage re-fires a direct SIGKILL and the
+		// verdict comes from the exit-event wait, never a poll.
+		const deps = makeDeps({
+			platform: 'linux',
+			processes: new Map([[960, proc(960, '/app/runtime/python3', '1')]]),
+		});
+		const signals: string[] = [];
+		const signalChild = (signal: NodeJS.Signals): void => {
+			signals.push(signal);
+			if (signal === 'SIGKILL') {
+				// The final direct SIGKILL lands: mark the process dead so the
+				// next waitForChildExit reports the exit event.
+				const target = deps.processes.get(960);
+				if (target) target.alive = false;
+			}
+		};
+		let waits = 0;
+		const waitForChildExit = async (): Promise<boolean> => {
+			waits++;
+			const target = deps.processes.get(960);
+			return target ? !target.alive : false;
+		};
+
+		const verdict = await escalateKillTree({
+			pid: 960,
+			allowGroupKill: false,
+			signalChild,
+			waitForChildExit,
+			deps,
+		});
+
+		expect(verdict).toBe('terminated');
+		expect(deps.signals.filter((s) => s.signal === 'SIGKILL' && s.group)).toStrictEqual([]);
+	});
 	it('group kill is guarded: never signalled when the spawn was not detached', async () => {
 		const deps = makeDeps({
 			platform: 'win32',
@@ -861,7 +933,7 @@ describe('PID-recycling guard (final-critic CS-1)', () => {
 			files: new Map([
 				[PID_FILE, serializePidRecord({ pid: 850, start_time: originalStart, exe: '/app/runtime/python3' })],
 				['/proc/850/stat', stat()],
-				['/proc/850/cmdline', '/app/runtime/python3 '],
+				['/proc/850/cmdline', '/app/runtime/python3'],
 			]),
 		});
 		// The /proc reader must reflect the LIVE machine state (stat() is
@@ -892,7 +964,7 @@ describe('PID-recycling guard (final-critic CS-1)', () => {
 			files: new Map([
 				[PID_FILE, serializePidRecord({ pid: 860, start_time: start, exe: '/app/runtime/python3' })],
 				['/proc/860/stat', `860 (python3) ${stat}`],
-				['/proc/860/cmdline', '/app/runtime/python3 '],
+				['/proc/860/cmdline', '/app/runtime/python3'],
 			]),
 		});
 		// Group signal fails AND the worker exits in the same window: the

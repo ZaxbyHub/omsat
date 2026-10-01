@@ -359,11 +359,19 @@ export async function cleanupStaleWorker(opts: {
 // ---------------------------------------------------------------------------
 
 /**
- * Three-stage in-session escalation against OUR child (issue #13, FA-D2):
- * direct SIGTERM → bounded wait → direct SIGKILL → bounded wait → group
- * SIGKILL. The negative-PID group signal fires ONLY when `allowGroupKill` is
- * true, which the spawner sets exactly when it spawned the child detached on
- * POSIX — the guard that makes the semantics real instead of assumed.
+ * In-session escalation against OUR child (issue #13, FA-D2; final stage and
+ * survival verdict added by issue #36 F-009): direct SIGTERM → bounded wait →
+ * direct SIGKILL → bounded wait → group SIGKILL (guarded by `allowGroupKill`)
+ * → POSIX FINAL stage → bounded wait. The negative-PID group signal fires ONLY
+ * when `allowGroupKill` is true, which the spawner sets exactly when it
+ * spawned the child detached on POSIX — the guard that makes the semantics
+ * real instead of assumed.
+ *
+ * Returns the survival verdict. Exit-event proof (waitForChildExit) wins
+ * whenever it exists; a liveness poll produces the verdict only on paths that
+ * never waited (the `!allowGroupKill` fall-through and Windows) — a poll that
+ * contradicts exit-event proof would only over-keep a pid record, which is
+ * safe under the keep-for-retry contract, so polls never override proof.
  */
 export async function escalateKillTree(opts: {
 	pid: number;
@@ -378,7 +386,7 @@ export async function escalateKillTree(opts: {
 	waitForChildExit: (graceMs: number) => Promise<boolean>;
 	deps: LifecycleDeps;
 	escalation?: EscalationOpts;
-}): Promise<void> {
+}): Promise<"terminated" | "survived"> {
 	const { pid, allowGroupKill, signalChild, waitForChildExit, deps } = opts;
 	const esc = { ...ESCALATION_DEFAULTS, ...(opts.escalation ?? {}) };
 
@@ -389,7 +397,7 @@ export async function escalateKillTree(opts: {
 	}
 	if (await waitForChildExit(esc.graceMs)) {
 		deps.info(`[Main] Worker terminated on SIGTERM (pid ${pid})`);
-		return;
+		return "terminated";
 	}
 	try {
 		signalChild("SIGKILL");
@@ -398,7 +406,7 @@ export async function escalateKillTree(opts: {
 	}
 	if (await waitForChildExit(esc.graceMs)) {
 		deps.info(`[Main] Worker terminated on SIGKILL (pid ${pid})`);
-		return;
+		return "terminated";
 	}
 	if (allowGroupKill) {
 		let groupKillDelivered = true;
@@ -408,15 +416,47 @@ export async function escalateKillTree(opts: {
 			/* group already gone */
 			groupKillDelivered = false;
 		}
-		const gone = await waitForChildExit(esc.graceMs);
-		if (gone) {
+		if (await waitForChildExit(esc.graceMs)) {
 			deps.info(`[Main] Worker group killed (pid ${pid})`);
-		} else {
-			deps.warn(
-				`[Main] Worker survived full kill escalation (pid ${pid}${groupKillDelivered ? "" : ", group signal failed"})`,
-			);
+			return "terminated";
 		}
+		deps.warn(
+			`[Main] Worker survived kill escalation stages (pid ${pid}${groupKillDelivered ? "" : ", group signal failed"})`,
+		);
 	}
+	// Final POSIX stage (issue #36 F-009): the process.kill(-pgid, SIGKILL)
+	// mirror of the Windows taskkill /F /T fallback. Fires on POSIX survivors
+	// of every prior stage — a group re-fire when the spawn was detached with
+	// its own group, a direct SIGKILL re-escalation otherwise. Windows is
+	// excluded: its tree-correct taskkill fallback stays in killWorkerTree's
+	// preserved tail.
+	if (deps.platform !== "win32") {
+		let finalDelivered = true;
+		try {
+			if (allowGroupKill) {
+				deps.killProcessGroup(pid, "SIGKILL");
+			} else {
+				signalChild("SIGKILL");
+			}
+		} catch {
+			/* target already gone */
+			finalDelivered = false;
+		}
+		if (await waitForChildExit(esc.graceMs)) {
+			deps.info(`[Main] Worker killed by final POSIX escalation stage (pid ${pid})`);
+			return "terminated";
+		}
+		deps.warn(
+			`[Main] Worker survived final POSIX escalation stage (pid ${pid}${finalDelivered ? "" : ", final signal failed"})`,
+		);
+		return "survived";
+	}
+	// Windows (and any never-waited path): the verdict comes from a final
+	// liveness poll — used only where no exit-event proof exists.
+	if (deps.isProcessAlive(pid)) {
+		return "survived";
+	}
+	return "terminated";
 }
 
 // ---------------------------------------------------------------------------
