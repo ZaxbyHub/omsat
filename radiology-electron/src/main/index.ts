@@ -42,6 +42,13 @@ import {
 	encodeAudioHeader,
 	encodeRequest,
 } from "./protocol-reader";
+import {
+	createWorkerState,
+	raceSessionReady,
+	WorkerStartupTimeoutError,
+	type SpawnRoutineContext,
+	type WorkerSession,
+} from "./worker-state";
 
 // CRITICAL: Ensure audio input is enabled in Chromium
 // These flags override any defaults that might disable audio
@@ -49,7 +56,7 @@ app.commandLine.appendSwitch("enable-features", "AudioServiceOutOfProcess");
 app.commandLine.appendSwitch("disable-features", "AudioServiceSandbox");
 app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
 
-import { type ChildProcess, execSync, spawn } from "node:child_process";
+import { execSync, spawn } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync, mkdirSync, unlinkSync, lstatSync, statSync, mkdtempSync, renameSync, promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
@@ -392,15 +399,12 @@ interface BackendStatusResponse {
 }
 
 let mainWindow: BrowserWindow | null = null;
-let pythonWorker: ChildProcess | null = null;
 // Set at spawn (issue #13 AC2): negative-PID group signals are issued only
 // when the CURRENT worker was spawned as a POSIX group leader.
 let lastWorkerGroupKillAllowed = false;
 let shouldRestartWorker = true;
 let restartAttempts = 0;
 const MAX_RESTART_ATTEMPTS = 5;
-const MAX_IN_FLIGHT = 2;
-let inFlightCount = 0;
 
 // Per-request timeout for worker requests (issue #10 E-IPC-003: stored and
 // cleared on settle by the protocol reader; see protocol-reader.ts).
@@ -409,13 +413,17 @@ const PING_TIMEOUT_MS = 15000;
 const GENERIC_REQUEST_TIMEOUT_MS = 10000;
 const GRACEFUL_SHUTDOWN_TIMEOUT_MS = 2000;
 
-// Worker protocol v2 (issue #12): the single reader owning the worker's
-// stdout, and the startup gate every request awaits instead of a fixed sleep.
-// workerReadyPromise is recreated on every spawn (see spawnPythonWorker).
-let workerProtocolReader: ProtocolReader | null = null;
-let workerReadyPromise: Promise<void> = Promise.resolve();
-let resolveWorkerReady: () => void = () => {};
-let rejectWorkerReady: (reason?: unknown) => void = () => {};
+// Worker lifecycle FSM owner (issue #36, Workstream J-1): the child process,
+// protocol reader, ready gate, startup timer, and the in-flight backpressure
+// counter live in worker-state.ts — no module globals here. See the module
+// header for the defect class this extraction closes (audit F-001..F-005).
+const workerState = createWorkerState({
+	spawnRoutine: spawnWorkerRoutine,
+	maxInFlight: 2,
+	isProcessAlive: (pid) => lifecycleDeps.isProcessAlive(pid),
+	removePidRecord: removePidRecordIfCurrent,
+	warn: (message) => console.warn(message),
+});
 
 // Last backend status payload - cached so the renderer can poll it on mount
 // and avoid missing events fired before the IPC listener is registered.
@@ -526,7 +534,6 @@ const FIRST_RUN_STARTUP_TIMEOUT_MS = 2100000;
 const SUBSEQUENT_STARTUP_TIMEOUT_MS = 180000;
 let workerHealthCheckInterval: NodeJS.Timeout | null = null;
 let backendReady = false;
-let workerStartupTimeout: NodeJS.Timeout | null = null;
 
 /**
  * Resolves the path to the Python inference worker script.
@@ -1034,9 +1041,40 @@ async function findSystemPython(isWindows: boolean): Promise<string | null> {
  * - Notifies UI via 'backend-status' events for loading/error states
  * - Handles StartupError from deterministic Python resolution
  */
+/**
+ * IPC-safe spawn entry point (issue #36): resolves void so callers that pass
+ * the result straight to Electron IPC (startRecording) never leak the session
+ * object through structured clone. The latch lives in worker-state.ts.
+ */
 async function spawnPythonWorker(): Promise<void> {
-	if (pythonWorker) return;
+	await workerState.ensureSpawning();
+}
 
+/**
+ * Removes the pid record ONLY when it still refers to the given worker: a
+ * concurrent restart can spawn a new worker while an async kill escalation
+ * runs, and that spawn's fresh record must survive (base parity, :1455-1462).
+ */
+function removePidRecordIfCurrent(pid: number): void {
+	try {
+		const record = parsePidRecord(readFileSync(PID_FILE, "utf8"));
+		if (record === null || record.pid === pid) {
+			unlinkSync(PID_FILE);
+		}
+	} catch {
+		/* file already gone or unreadable — nothing to clean up */
+	}
+}
+
+/**
+ * The injected spawn routine (issue #36): the full base spawn flow, ending in
+ * an atomic session adoption via the worker-state context. The prologue, the
+ * three no-spawn early returns (integrity failure, Python-resolution failure,
+ * missing script — each with its exact base side effects), and the
+ * synchronous post-spawn registration block (no await between spawn and the
+ * error/close handler registrations) are preserved verbatim in shape.
+ */
+async function spawnWorkerRoutine(ctx: SpawnRoutineContext): Promise<void> {
 	shouldRestartWorker = true;
 	backendReady = false;
 	sendBackendStatus( {
@@ -1109,7 +1147,7 @@ async function spawnPythonWorker(): Promise<void> {
 	// tree-correct there. lastWorkerGroupKillAllowed records the spawn mode so
 	// group signals can never diverge from it.
 	const posixDetached = process.platform !== "win32";
-	pythonWorker = spawn(pythonExe, ["-u", scriptPath], {
+	const child = spawn(pythonExe, ["-u", scriptPath], {
 		stdio: ["pipe", "pipe", "pipe"],
 		cwd: is.dev ? process.cwd() : process.resourcesPath,
 		// Hide window on Windows
@@ -1135,21 +1173,7 @@ async function spawnPythonWorker(): Promise<void> {
 			SHERPA_NUM_THREADS: process.env.SHERPA_NUM_THREADS ?? "2",
 		},
 	});
-	// Identity for this spawn: the close/error handlers below ignore callbacks
-	// from any earlier worker so a stale callback cannot clobber the new
-	// spawn's reader/ready-gate (restart race, PR #28 review F3).
-	const thisWorker = pythonWorker;
 	lastWorkerGroupKillAllowed = posixDetached;
-
-	// Record pid + identity for cross-session orphan cleanup (issue #13
-	// FA-D1): identity capture can fail (fast-exit race) — the record then
-	// says so by its absence and the next cleanup safely kills nothing.
-	if (pythonWorker.pid) {
-		console.log(`[Main] Worker spawned successfully with PID: ${pythonWorker.pid}`);
-		writePidRecord(pythonWorker.pid, pythonExe);
-	} else {
-		console.error(`[Main] Worker spawned but PID is undefined - process may have failed immediately`);
-	}
 
 	// Track early stdout lines for diagnostics (capped to avoid flooding)
 	let stdoutLineCount = 0;
@@ -1158,15 +1182,11 @@ async function spawnPythonWorker(): Promise<void> {
 	// E-OBS-001): the renderer/log previously got only a bare line count.
 	const startupLines = createStartupLineBuffer(20);
 
-	// Worker protocol v2 (issue #12): recreate the ready gate for this spawn
-	// and route ALL worker stdout through the single protocol reader.
-	workerReadyPromise = new Promise<void>((res, rej) => {
-		resolveWorkerReady = res;
-		rejectWorkerReady = rej;
-	});
-	// Mark rejections handled (startup failure with no in-flight request is a
-	// normal path); handleTranscribe still observes the rejection via await.
-	workerReadyPromise.catch(() => {});
+	// Worker protocol v2 (issue #12): route ALL worker stdout through the
+	// single protocol reader. The reader's envelope handlers settle THIS
+	// spawn's session gate — the session reference is assigned right after
+	// creation, still inside the routine's synchronous post-spawn block.
+	let session: WorkerSession | null = null;
 	const reader = new ProtocolReader({
 		onRawLine: (line) => {
 			if (stdoutLineCount < MAX_STARTUP_STDOUT_LINES) {
@@ -1188,12 +1208,9 @@ async function spawnPythonWorker(): Promise<void> {
 				console.log("[Main] Worker ready signal received on stdout (envelope)");
 				backendReady = true;
 				restartAttempts = 0;
-				// Clear the startup timeout
-				if (workerStartupTimeout) {
-					clearTimeout(workerStartupTimeout);
-					workerStartupTimeout = null;
-				}
-				resolveWorkerReady();
+				// Clear the startup timeout on its owning session
+				session?.clearStartupTimer();
+				session?.settleReady();
 				sendBackendStatus({
 					status: "ready",
 					message: "Ready",
@@ -1210,11 +1227,8 @@ async function spawnPythonWorker(): Promise<void> {
 					// Model failed to load — surface the error immediately instead of
 					// waiting up to 35 minutes for the first-run startup timeout.
 					console.error("[Main] Worker startup error:", payload.error ?? message);
-					if (workerStartupTimeout) {
-						clearTimeout(workerStartupTimeout);
-						workerStartupTimeout = null;
-					}
-					rejectWorkerReady(new Error(message));
+					session?.clearStartupTimer();
+					session?.settleReady(new Error(message));
 					sendBackendStatus({ status: "error", message: `AI engine failed to start: ${payload.error ?? message}` });
 				} else {
 					sendBackendStatus({ status, message });
@@ -1247,17 +1261,37 @@ async function spawnPythonWorker(): Promise<void> {
 			console.warn(`[Main] Dropped worker envelope (${reason}): ${detail}`);
 		},
 	});
-	workerProtocolReader = reader;
+
+	// Atomic adoption: the session (and its settle-once ready gate) is created
+	// and becomes active HERE. Everything below registers on the child in the
+	// SAME synchronous block — no await between spawn and handler
+	// registration, so a fast-exit close is never missed (issue #36). The
+	// adoption deliberately precedes every fallible post-spawn step (pid
+	// record, stdout attach): if any of them throws, the state module's
+	// failure path kills the adopted child instead of orphaning it.
+	session = ctx.createSession({ worker: child, reader });
+
+	// Record pid + identity for cross-session orphan cleanup (issue #13
+	// FA-D1): identity capture can fail (fast-exit race) — the record then
+	// says so by its absence and the next cleanup safely kills nothing.
+	if (child.pid) {
+		console.log(`[Main] Worker spawned successfully with PID: ${child.pid}`);
+		writePidRecord(child.pid, pythonExe);
+	} else {
+		console.error(`[Main] Worker spawned but PID is undefined - process may have failed immediately`);
+	}
 
 	// The ONE persistent worker-stdout reader (issue #12 AC1): every line is
 	// dispatched by id through the reader; no per-request listeners exist.
-	pythonWorker.stdout?.on("data", (data) => {
+	child.stdout?.on("data", (data) => {
 		reader.feed(data);
 	});
 
 	// Start worker startup timeout — the budget comes from a FRESH first-run
 	// classification taken at spawn time (issue #10 A-startup-022), not the
-	// module-load constant removed with this change.
+	// module-load constant removed with this change. The timer is owned by
+	// the session; its callback is identity-guarded inside worker-state, so
+	// a stale timer can never kill the healthy replacement (issue #36).
 	const isFirstRunStartup = isFirstRun();
 	const startupTimeoutMs = isFirstRunStartup
 		? FIRST_RUN_STARTUP_TIMEOUT_MS
@@ -1265,77 +1299,75 @@ async function spawnPythonWorker(): Promise<void> {
 	console.log(
 		`[Main] Starting worker startup timeout: ${startupTimeoutMs}ms (${isFirstRunStartup ? 'first-run' : 'subsequent-run'})`,
 	);
-	workerStartupTimeout = setTimeout(() => {
-		if (!backendReady && pythonWorker) {
-			// Distinguish timeout context for clearer user guidance
-			const timeoutContext = isFirstRunStartup
-				? "first-run AI engine setup exceeded limit"
-				: "recovery from incomplete startup state exceeded limit";
-			console.error(
-				`[Main] Worker startup timeout after ${startupTimeoutMs}ms — ${timeoutContext}`,
+	ctx.armStartupTimer(startupTimeoutMs, () => {
+		// Distinguish timeout context for clearer user guidance
+		const timeoutContext = isFirstRunStartup
+			? "first-run AI engine setup exceeded limit"
+			: "recovery from incomplete startup state exceeded limit";
+		console.error(
+			`[Main] Worker startup timeout after ${startupTimeoutMs}ms — ${timeoutContext}`,
+		);
+		// Log the captured startup stdout (issue #9 E-OBS-001): the lines
+		// that explain the hang, not just how many of them there were.
+		const captured = startupLines.lines();
+		if (stdoutLineCount > 0) {
+			console.log(
+				`[Main] Captured ${stdoutLineCount} stdout lines before timeout; last ${captured.length} non-envelope lines:\n${startupLines.text()}`,
 			);
-			// Log the captured startup stdout (issue #9 E-OBS-001): the lines
-			// that explain the hang, not just how many of them there were.
-			const captured = startupLines.lines();
-			if (stdoutLineCount > 0) {
-				console.log(
-					`[Main] Captured ${stdoutLineCount} stdout lines before timeout; last ${captured.length} non-envelope lines:\n${startupLines.text()}`,
-				);
-			}
-			// Disable restart: timing out means JIT is still running; restarting would compound CPU pressure
-			shouldRestartWorker = false;
-
-			// Provide context-specific recovery guidance
-			const timeoutMessage = isFirstRunStartup
-				? "First-run AI engine setup is taking longer than expected (10-20 min on older hardware). Close and reopen the app — compilation will resume where it left off."
-				: "Startup recovery is taking too long. The previous session may have left the engine in an inconsistent state. Close and reopen the app to start fresh.";
-
-			sendBackendStatus( {
-				status: "error",
-				message: timeoutMessage,
-				// Additive diagnostics payload (E-OBS-001). Non-envelope lines
-				// only; the renderer currently ignores unknown fields — the
-				// operator-visible surface is main.log (see above).
-				detail: captured.length > 0 ? startupLines.text() : undefined,
-			});
-			// Kill the worker after disabling restart
-			void killWorkerTree(); // kills parent + all OpenVINO JIT child processes
 		}
-	}, startupTimeoutMs);
+		// Disable restart: timing out means JIT is still running; restarting would compound CPU pressure
+		shouldRestartWorker = false;
+
+		// Provide context-specific recovery guidance
+		const timeoutMessage = isFirstRunStartup
+			? "First-run AI engine setup is taking longer than expected (10-20 min on older hardware). Close and reopen the app — compilation will resume where it left off."
+			: "Startup recovery is taking too long. The previous session may have left the engine in an inconsistent state. Close and reopen the app to start fresh.";
+
+		sendBackendStatus( {
+			status: "error",
+			message: timeoutMessage,
+			// Additive diagnostics payload (E-OBS-001). Non-envelope lines
+			// only; the renderer currently ignores unknown fields — the
+			// operator-visible surface is main.log (see above).
+			detail: captured.length > 0 ? startupLines.text() : undefined,
+		});
+		// Kill the worker after disabling restart
+		void killWorkerTree(); // kills parent + all OpenVINO JIT child processes
+	});
 
 	// Python logging stays on stderr (issue #12: it is no longer parsed for
 	// control flow — readiness/progress/status arrive as structured stdout
 	// envelopes routed through the protocol reader above).
-	pythonWorker.stderr?.on("data", (data) => {
+	child.stderr?.on("data", (data) => {
 		console.error(`[Python Err] ${data.toString()}`);
 	});
 
-	pythonWorker.on("error", (err) => {
-		if (pythonWorker !== thisWorker) return; // stale callback from a killed worker
+	child.on("error", (err) => {
+		const s = session;
+		if (!s) return;
 		console.error("[Main] Python worker error:", err);
-		pythonWorker = null;
+		// Cleanup is finalize's job now (issue #36): failAll + settle-ready +
+		// clear-timer run HERE, not in a close handler this error path can
+		// never reach (Node emits error THEN close — base nulled the global
+		// first, so the close guard skipped the entire cleanup body; audit
+		// F-002). The close handler's later finalize is an idempotent no-op.
+		workerState.finalizeWorker(s, "worker error");
 		backendReady = false;
-		// Close handler will manage restart logic
+		// No restart on error — base never restarted from the error path.
 	});
 
-	pythonWorker.on("close", (code) => {
-		if (pythonWorker !== thisWorker) return; // stale callback from a killed worker
+	child.on("close", (code) => {
+		const s = session;
+		if (!s) return;
 		console.log(`[Main] Python worker exited with code ${code}`);
-		pythonWorker = null;
+		// finalize is idempotent and identity-checked INSIDE (issue #36): on
+		// self-initiated exits it is the first finalize (restart decision
+		// applies); on killWorkerTree/spawn-error paths it already ran and
+		// this call no-ops with firstFinalize false — exactly the base
+		// trigger set, without the skip-entirely cleanup hole (audit F-002).
+		const verdict = workerState.finalizeWorker(s, `worker exited (${code})`);
 		backendReady = false;
-
-		// Settle every in-flight request immediately (issue #12): without this,
-		// a worker crash would leave the backpressure gate stuck until each
-		// request's timeout fired. Each pending settles exactly once.
-		workerProtocolReader?.failAll("Worker exited before response");
-		rejectWorkerReady(new Error("Worker exited before ready"));
-		workerProtocolReader = null;
-
-		// Clear startup timeout if worker closes before being ready
-		if (workerStartupTimeout) {
-			clearTimeout(workerStartupTimeout);
-			workerStartupTimeout = null;
-		}
+		if (!(verdict.firstFinalize && verdict.wasActive)) return;
 
 		if (shouldRestartWorker && restartAttempts < MAX_RESTART_ATTEMPTS) {
 			// Jittered exponential backoff (issue #10 E-RETRY-001): ±25% around
@@ -1374,17 +1406,19 @@ function startWorkerHealthCheck(): void {
 	if (workerHealthCheckInterval) return;
 
 	workerHealthCheckInterval = setInterval(() => {
-		if (pythonWorker?.stdin && workerProtocolReader) {
+		const worker = workerState.activeWorker();
+		const reader = workerState.activeReader();
+		if (worker?.stdin && reader) {
 			try {
 				// Correlated ping (issue #12): the pong resolves its own request;
 				// a dropped/timed-out ping only logs, it never affects transcribes.
-				const ping = workerProtocolReader.createRequest({
+				const ping = reader.createRequest({
 					timeoutMs: PING_TIMEOUT_MS,
 					onTimeout: () => {
 						console.warn("[Main] Worker health check timed out (no pong)");
 					},
 				});
-				pythonWorker.stdin.write(encodeRequest(ping.id, "ping"));
+				worker.stdin.write(encodeRequest(ping.id, "ping"));
 			} catch (e) {
 				console.error("[Main] Failed to ping worker:", e);
 			}
@@ -1396,31 +1430,46 @@ function startWorkerHealthCheck(): void {
 /**
  * Kills the Python worker process and all its child processes.
  *
- * Async bounded escalation (issue #13 FA-D2):
+ * Ownership (issue #36): the ACTIVE session is captured first, then finalized
+ * BEFORE the escalation — so the ready gate settles, pending requests
+ * failAll, and the startup timer clears on every kill path (audit F-002/F-003)
+ * instead of depending on a close handler the identity guard skips.
+ *
+ * Async bounded escalation (issue #13 FA-D2, final POSIX stage added by
+ * issue #36 F-009):
  * 1. Direct SIGTERM to the child, bounded wait
  * 2. Direct SIGKILL, bounded wait
  * 3. Tree-level kill — POSIX: process-group SIGKILL to -pid (guarded by the
- *    detached spawn mode recorded at spawn); Windows: taskkill /F /T, which
- *    is tree-correct without process-group semantics
- * 4. Cleans up the PID file
+ *    detached spawn mode recorded at spawn)
+ * 4. POSIX final stage INSIDE escalateKillTree (the process.kill(-pgid,
+ *    SIGKILL) mirror of the Windows fallback)
+ * 5. Windows tail: taskkill /F /T (tree-correct without process-group
+ *    semantics) — preserved verbatim
+ * 6. Survivor-safe pid-record decision: the record is removed ONLY when the
+ *    worker is gone; a survivor KEEPS its record for the next session's
+ *    retry (worker-lifecycle.ts keep-for-retry contract, audit F-009)
  */
 async function killWorkerTree(): Promise<void> {
-	if (!pythonWorker) {
+	// Capture session/pid BEFORE any finalize invalidates the active session.
+	const session = workerState.active();
+	if (!session) {
 		// Worker not running, nothing to kill
 		return;
 	}
+	const pid = session.worker?.pid;
+	const worker = session.worker;
 
-	const pid = pythonWorker.pid;
-	const worker = pythonWorker;
-	pythonWorker = null;
-	if (!pid) {
+	workerState.finalizeWorker(session, "killed");
+
+	if (!pid || !worker) {
 		// No PID available, just kill the direct child
-		worker.kill();
+		worker?.kill();
 		return;
 	}
 
+	let verdict: "terminated" | "survived" = "terminated";
 	try {
-		await escalateKillTree({
+		verdict = await escalateKillTree({
 			pid,
 			// Negative-PID signals only when this worker was spawned detached
 			// on POSIX — the spawn mode and the kill mode cannot diverge.
@@ -1435,8 +1484,16 @@ async function killWorkerTree(): Promise<void> {
 	} catch (e) {
 		console.error(`[Main] Failed to kill Python worker:`, e);
 	}
+	// Base parity (issue #52 review PRR-002): after ANY escalation outcome -
+	// including a throw - re-derive the verdict from liveness so the Windows
+	// taskkill fallback (the only tree-correct kill on that platform) cannot
+	// be silently skipped.
+	verdict = lifecycleDeps.isProcessAlive(pid) ? "survived" : "terminated";
 
-	if (lifecycleDeps.isProcessAlive(pid)) {
+	// Preserved base tail: the Windows taskkill fallback is the only
+	// tree-correct kill on Windows (allowGroupKill is false there); on POSIX
+	// a survivor after the in-module final stage only warns here.
+	if (verdict === "survived") {
 		if (process.platform === "win32") {
 			lifecycleDeps.exec(`taskkill /F /T /PID ${pid}`);
 			console.log(`[Main] Forcefully killed Python worker tree (PID: ${pid})`);
@@ -1449,17 +1506,10 @@ async function killWorkerTree(): Promise<void> {
 		console.log(`[Main] Python worker tree terminated (PID: ${pid})`);
 	}
 
-	// Clean up the PID record ONLY if it still refers to the worker we just
-	// killed: a concurrent restart can spawn a new worker while this async
-	// escalation runs, and that spawn's fresh record must survive.
-	try {
-		const record = parsePidRecord(readFileSync(PID_FILE, "utf8"));
-		if (record === null || record.pid === pid) {
-			unlinkSync(PID_FILE);
-		}
-	} catch {
-		/* file already gone or unreadable — nothing to clean up */
-	}
+	// Survivor-safe record decision (issue #36 F-009): removed only when the
+	// worker is actually gone; the record-pid guard inside
+	// removePidRecordIfCurrent still protects a concurrent restart's record.
+	workerState.retainOrReleasePidRecord(pid);
 }
 
 // IPC Handlers
@@ -1472,22 +1522,12 @@ const handleTranscribeWithErrorBoundary = withErrorBoundary(
 );
 
 /**
- * CRITICAL: Input validation middleware for transcription (S2-03)
+ * CRITICAL: Input validation for transcription now lives in worker-state
+ * (issue #36): workerState.validateAudioInput admits Uint8Array ONLY — the
+ * old wide any-TypedArray gate accepted BigInt64Array/DataView, which threw
+ * in Buffer.from between the guarded decrements and leaked an in-flight
+ * slot permanently (audit F-004).
  */
-function validateTranscribeInput(
-	audioBuffer: unknown,
-): audioBuffer is Uint8Array {
-	if (audioBuffer === null || typeof audioBuffer !== "object") {
-		return false;
-	}
-	// CRITICAL: Require a real binary view or array (issue #14) — the old
-	// duck-typed `.length` check let any `{ length: N }` object through.
-	if (!ArrayBuffer.isView(audioBuffer) && !Array.isArray(audioBuffer)) {
-		return false;
-	}
-	const length = (audioBuffer as { length: unknown }).length;
-	return typeof length === "number" && length >= 0;
-}
 
 /**
  * CRITICAL: Error boundary wrapper for backend info handler (S2-08)
@@ -1539,13 +1579,18 @@ const handleStartRecordingWithErrorBoundary = withErrorBoundary(async () => {
 /**
  * Handles audio transcription requests from the renderer process.
  *
- * Buffer validation:
- * - Validates audioBuffer has a 'length' property (IPC serialization converts Uint8Array)
- * - Enforces maximum buffer size limit (100MB) to prevent DoS attacks
- * - Verifies WAV format by checking 'RIFF' magic bytes
+ * Ordering (issue #36, base precedence preserved): VALIDATE (size cap + WAV
+ * magic, before any spawn side effect) → ACQUIRE (latch + session) → RACE
+ * (ready gate vs the remaining startup budget) → encode/request.
+ *
+ * Backpressure (issue #36): the ENTIRE sequence runs inside
+ * workerState.withInFlightSlot — one scope guard owns increment→settle, so
+ * no exit path (a Buffer.from throw, a spawn failure, an early return) can
+ * leak an in-flight slot (audit F-003/F-004).
  *
  * Worker communication (protocol v2, issue #12):
- * - Waits for the worker's structured ready event (no fixed startup sleep)
+ * - Waits for the worker's structured ready event, raced against the
+ *   session's armed startup budget (WORKER_STARTUP_TIMEOUT, issue #36)
  * - Sends a correlated envelope plus a length-prefixed binary audio frame
  *   over stdin; no temp WAV file is written by the main process
  * - The single protocol reader resolves the pending request by id; the
@@ -1559,136 +1604,145 @@ async function handleTranscribe(
 	_event: IpcMainInvokeEvent,
 	audioBuffer: Uint8Array,
 ): Promise<TranscriptionResponse> {
-	// Check for backpressure limit
-	if (inFlightCount >= MAX_IN_FLIGHT) {
-		console.log(
-			`[Main] Queue overflow: inFlightCount (${inFlightCount}) >= MAX_IN_FLIGHT (${MAX_IN_FLIGHT})`,
-		);
-		return { error: "BUSY_TRY_LATER" };
-	}
-
-	// Increment in-flight count
-	inFlightCount++;
-
-	// Validate audioBuffer - IPC serializes Uint8Array as plain object with length
-	if (!audioBuffer || typeof audioBuffer.length !== "number") {
-		inFlightCount--;
-		return { error: "Invalid audio buffer: expected array-like object" };
-	}
-
-	// SECURITY: Validate audio buffer size (max 100MB)
-	const MAX_AUDIO_BUFFER_SIZE = 100 * 1024 * 1024;
-	if (audioBuffer.length > MAX_AUDIO_BUFFER_SIZE) {
-		inFlightCount--;
-		return { error: "Audio buffer too large" };
-	}
-
-	// Check WAV magic bytes
-	const header = audioBuffer.slice(0, 4);
-	const isWav = String.fromCharCode(...header) === "RIFF";
-	if (!isWav && audioBuffer.length > 0) {
-		inFlightCount--;
-		return { error: "Invalid audio format - expected WAV" };
-	}
-
-	// Start timing for audio processing
-	const startTime = Date.now();
-	console.log(
-		`[Main] transcribeAudio: Audio data received (${audioBuffer.length} bytes)`,
-	);
-
-	try {
-		if (!pythonWorker) {
-			await spawnPythonWorker();
+	const result = await workerState.withInFlightSlot(async () => {
+		// SECURITY: Validate audio buffer size (max 100MB) — BEFORE any spawn
+		// side effect (base precedence: invalid input must not boot the worker).
+		const MAX_AUDIO_BUFFER_SIZE = 100 * 1024 * 1024;
+		if (audioBuffer.length > MAX_AUDIO_BUFFER_SIZE) {
+			return { error: "Audio buffer too large" };
 		}
-		if (!pythonWorker || !pythonWorker.stdin || !workerProtocolReader) {
-			inFlightCount--;
+
+		// Check WAV magic bytes
+		const header = audioBuffer.slice(0, 4);
+		const isWav = String.fromCharCode(...header) === "RIFF";
+		if (!isWav && audioBuffer.length > 0) {
+			return { error: "Invalid audio format - expected WAV" };
+		}
+
+		// Start timing for audio processing
+		const startTime = Date.now();
+		console.log(
+			`[Main] transcribeAudio: Audio data received (${audioBuffer.length} bytes)`,
+		);
+
+		// The continuation runs before any close macrotask once the gate is
+		// settled (death settles session.ready via finalize), so the base
+		// second re-check of the worker reference is subsumed by the
+		// per-session gate — no global re-reads here (issue #36).
+		try {
+			await workerState.ensureSpawning();
+		} catch (spawnErr) {
+			console.error("[Main] Failed to spawn Python worker:", spawnErr);
 			return { error: "Python worker not running" };
 		}
-		// Gate on the worker's structured ready event (issue #12 / #9 E-IPC-001):
-		// replaces the fixed 1s post-spawn sleep. Rejects on STARTUP_ERROR or
-		// worker exit, so requests fail fast instead of hanging.
+		const session = workerState.active();
+		if (!session || !session.worker?.stdin || !session.reader) {
+			return { error: "Python worker not running" };
+		}
+
+		// Gate on the worker's structured ready event (issue #12 / #9
+		// E-IPC-001), raced against the session's remaining startup budget
+		// (issue #36 Design: WORKER_STARTUP_TIMEOUT). The deadline timer is
+		// per-request and cleared in the finally on either settlement — no
+		// timer handle survives a settled request. The gate itself is
+		// settle-once: a race loss here settles THIS request only; co-parked
+		// awaiters are untouched, and the startup timer still owns the kill.
 		try {
-			await workerReadyPromise;
+			await raceSessionReady(session);
 		} catch (readyErr) {
-			inFlightCount--;
+			if (readyErr instanceof WorkerStartupTimeoutError) {
+				console.error("[Main] Worker startup budget expired while transcribe waited");
+				return { error: "WORKER_STARTUP_TIMEOUT" };
+			}
 			console.error("[Main] Worker not ready:", readyErr);
 			return { error: "Python worker not ready" };
 		}
-	} catch (spawnErr) {
-		inFlightCount--;
-		console.error("[Main] Failed to spawn Python worker:", spawnErr);
-		return { error: "Python worker not running" };
-	}
 
-	// Protocol v2 (issue #12): the WAV bytes travel to the worker over a
-	// length-prefixed binary stdin frame. No temp WAV is written by the main
-	// process; userData/temp_audio is owned (created/swept) by the worker.
-	const buffer = Buffer.from(audioBuffer);
-	const worker = pythonWorker;
-	const reader = workerProtocolReader;
-	if (!worker || !worker.stdin || !reader) {
-		inFlightCount--;
-		return { error: "Python worker not running" };
-	}
+		// Protocol v2 (issue #12): the WAV bytes travel to the worker over a
+		// length-prefixed binary stdin frame. No temp WAV is written by the
+		// main process; userData/temp_audio is owned (created/swept) by the
+		// worker.
+		const buffer = Buffer.from(audioBuffer);
+		const worker = session.worker;
+		const reader = session.reader;
+		if (!worker || !worker.stdin || !reader) {
+			return { error: "Python worker not running" };
+		}
 
-	const pending = reader.createRequest({
-		// The worker dequeues sequentially: scale the budget by the queue depth
-		// (self included) so a request behind an in-flight transcription is not
-		// timed out before the worker reaches it.
-		timeoutMs: TRANSCRIBE_TIMEOUT_MS * Math.max(1, inFlightCount),
-		validate: validateTranscriptionEnvelope,
-	});
-	const requestTimer = pending.timer;
+		const pending = reader.createRequest({
+			// The worker dequeues sequentially: scale the budget by the queue depth
+			// (self included) so a request behind an in-flight transcription is not
+			// timed out before the worker reaches it.
+			timeoutMs: TRANSCRIBE_TIMEOUT_MS * Math.max(1, workerState.getInFlight()),
+			validate: validateTranscriptionEnvelope,
+		});
+		const requestTimer = pending.timer;
 
-	try {
-		// Wire format (issue #12 design): ONE audio header line announcing the
-		// byte count, then exactly N raw bytes. A separate transcribe-chunk
-		// line would be dispatched by the worker as a frame WITHOUT a bytes
-		// count and rejected INVALID_AUDIO_FRAME before the real audio arrived.
-		worker.stdin.write(encodeAudioHeader(pending.id, buffer.length));
-		worker.stdin.write(buffer);
-	} catch (writeErr) {
-		clearTimeout(requestTimer);
-		inFlightCount--;
-		console.error("[Main] Failed to send audio frame to worker:", writeErr);
-		return { error: "Failed to process audio file" };
-	}
+		try {
+			// Wire format (issue #12 design): ONE audio header line announcing the
+			// byte count, then exactly N raw bytes. A separate transcribe-chunk
+			// line would be dispatched by the worker as a frame WITHOUT a bytes
+			// count and rejected INVALID_AUDIO_FRAME before the real audio arrived.
+			worker.stdin.write(encodeAudioHeader(pending.id, buffer.length));
+			worker.stdin.write(buffer);
+		} catch (writeErr) {
+			clearTimeout(requestTimer);
+			console.error("[Main] Failed to send audio frame to worker:", writeErr);
+			return { error: "Failed to process audio file" };
+		}
 
-	// Timing for sending to worker
-	const sendTime = Date.now();
-	const sendDuration = sendTime - startTime;
-	if (sendDuration > 5) {
-		console.log(
-			`[Main] transcribeAudio: Audio frame sent to worker in ${sendDuration}ms`,
-		);
-	}
-
-	try {
-		const payload = await pending.promise;
-		const responseTime = Date.now();
-		const totalDuration = responseTime - startTime;
-		if (totalDuration > 5) {
+		// Timing for sending to worker
+		const sendTime = Date.now();
+		const sendDuration = sendTime - startTime;
+		if (sendDuration > 5) {
 			console.log(
-				`[Main] transcribeAudio: Response received in ${totalDuration}ms`,
+				`[Main] transcribeAudio: Audio frame sent to worker in ${sendDuration}ms`,
 			);
 		}
 
-		// Boundary gate (issue #12): the settled payload must be a valid
-		// TranscriptionResponse. The reader already dropped schema-invalid
-		// result payloads, so this only trips on unexpected shapes.
-		if (!validateTranscriptionEnvelope(payload)) {
-			return { error: "Invalid response from backend" };
+		try {
+			const payload = await pending.promise;
+			const responseTime = Date.now();
+			const totalDuration = responseTime - startTime;
+			if (totalDuration > 5) {
+				console.log(
+					`[Main] transcribeAudio: Response received in ${totalDuration}ms`,
+				);
+			}
+
+			// Boundary gate (issue #12): the settled payload must be a valid
+			// TranscriptionResponse. The reader already dropped schema-invalid
+			// result payloads, so this only trips on unexpected shapes.
+			if (!validateTranscriptionEnvelope(payload)) {
+				return { error: "Invalid response from backend" };
+			}
+			return { ...payload, latency_ms: totalDuration } as unknown as TranscriptionResponse;
+		} finally {
+			// Settle bookkeeping (issue #10 E-IPC-003): the reader cleared the
+			// per-request timer on every settle path; clear it here as well so
+			// no path leaves a live timer behind. The in-flight slot itself is
+			// released by the withInFlightSlot finally (exactly once).
+			clearTimeout(requestTimer);
 		}
-		return { ...payload, latency_ms: totalDuration } as unknown as TranscriptionResponse;
-	} finally {
-		// Settle bookkeeping (issue #10 E-IPC-003): the reader cleared the
-		// per-request timer on every settle path; clear it here as well so no
-		// path leaves a live timer behind, and decrement exactly once.
-		clearTimeout(requestTimer);
-		inFlightCount--;
+	});
+
+	if (
+		result &&
+		typeof result === "object" &&
+		"busy" in result &&
+		(result as { busy: boolean }).busy
+	) {
+		console.log(
+			`[Main] Queue overflow: inFlightCount (${workerState.getInFlight()}) >= MAX_IN_FLIGHT (2)`,
+		);
+		return { error: "BUSY_TRY_LATER" };
 	}
+	return result as TranscriptionResponse;
 }
+
+// The ready race itself lives in worker-state.ts (imported at the top of
+// this file) so the behavioral suite drives the REAL implementation.
+
 
 async function handleGetBackendInfo(): Promise<BackendInfoResponse> {
 	// Only report ready when worker has emitted "Worker ready"
@@ -1714,7 +1768,7 @@ async function handleGetBackendInfo(): Promise<BackendInfoResponse> {
 
 async function handleGetBackendStatus(): Promise<BackendStatusResponse> {
 	// Return current backend state for UI
-	const isRunning = !!pythonWorker;
+	const isRunning = workerState.hasActiveSession();
 	const isReady = backendReady; // Use true startup readiness signal
 	const response: BackendStatusResponse = {
 		status: isReady ? "ready" : isRunning ? "loading" : "stopped",
@@ -1729,14 +1783,16 @@ async function handleGetBackendStatus(): Promise<BackendStatusResponse> {
 }
 
 function notifyPythonWorkerVocabChanged(): void {
-	if (pythonWorker?.stdin && workerProtocolReader) {
+	const worker = workerState.activeWorker();
+	const reader = workerState.activeReader();
+	if (worker?.stdin && reader) {
 		// Correlated reload request (issue #12); fire-and-forget — the response
 		// settles the pending entry (dropped silently on timeout).
-		const request = workerProtocolReader.createRequest({
+		const request = reader.createRequest({
 			timeoutMs: GENERIC_REQUEST_TIMEOUT_MS,
 		});
 		try {
-			pythonWorker.stdin.write(encodeRequest(request.id, "reload_vocab"));
+			worker.stdin.write(encodeRequest(request.id, "reload_vocab"));
 			console.log("[Main] Notified Python worker to reload vocabulary");
 		} catch (e) {
 			clearTimeout(request.timer);
@@ -2016,10 +2072,12 @@ app.whenReady().then(async () => {
 
 	// Transcribe audio - with input validation and error boundary
 	registerIpcHandler("omsat:transcribeAudio", async (event, audioBuffer) => {
-		// Validate input
-		if (!validateTranscribeInput(audioBuffer)) {
+		// Validate input — Uint8Array ONLY (issue #36): a BigInt64Array or
+		// DataView previously passed the wide any-view gate and
+		// threw inside Buffer.from, leaking an in-flight slot permanently.
+		if (!workerState.validateAudioInput(audioBuffer)) {
 			console.warn("[Security] Invalid transcribeAudio input");
-			return { error: "Invalid audio buffer" };
+			return { error: "INVALID_AUDIO" };
 		}
 		return await handleTranscribeWithErrorBoundary(event, audioBuffer);
 	});
@@ -2115,7 +2173,9 @@ app.on("before-quit", (event) => {
 		return; // graceful pass already ran — let the quit proceed
 	}
 	try {
-		if (pythonWorker?.stdin && workerProtocolReader) {
+		const quitWorker = workerState.activeWorker();
+		const quitReader = workerState.activeReader();
+		if (quitWorker?.stdin && quitReader) {
 			// Hold the quit open: without preventDefault Electron tears the
 			// process down before the shutdown request/response/sweep completes.
 			event.preventDefault();
@@ -2134,13 +2194,13 @@ app.on("before-quit", (event) => {
 					app.quit();
 				});
 			};
-			const shutdown = workerProtocolReader.createRequest({
+			const shutdown = quitReader.createRequest({
 				timeoutMs: GRACEFUL_SHUTDOWN_TIMEOUT_MS,
 				onTimeout: finishShutdown,
 			});
 			shutdown.promise.then(finishShutdown).catch(finishShutdown);
 			try {
-				pythonWorker.stdin.write(encodeRequest(shutdown.id, "shutdown"));
+				quitWorker.stdin.write(encodeRequest(shutdown.id, "shutdown"));
 			} catch (writeErr) {
 				console.error("[Main] Shutdown write failed:", writeErr);
 				finishShutdown();

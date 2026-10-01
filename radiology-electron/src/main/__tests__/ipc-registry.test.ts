@@ -431,12 +431,15 @@ describe('IPC registry static contract (issue #14)', () => {
 				);
 			}
 		}
-		// (f) the transcription boundary requires a real binary view.
-		const validateFn = /function\s+validateTranscribeInput\b[\s\S]*?\n\}/.exec(indexRaw);
-		if (validateFn === null) {
-			failures.push('validateTranscribeInput function not found in index.ts');
-		} else if (!/ArrayBuffer\.isView|Array\.isArray/.test(validateFn[0])) {
-			failures.push('validateTranscribeInput does not require ArrayBuffer.isView or Array.isArray (duck-typed .length passes)');
+		// (f) the transcription boundary requires a REAL Uint8Array (issue #36:
+		// the wide ArrayBuffer.isView gate admitted BigInt64Array/DataView,
+		// which threw in Buffer.from and leaked an in-flight slot). The
+		// narrowed validator lives in worker-state; index.ts must call it at
+		// the IPC layer and must NOT re-introduce the wide gate.
+		if (!/validateAudioInput/.test(indexRaw)) {
+			failures.push('transcribeAudio input validation not found in index.ts (expected the workerState.validateAudioInput call)');
+		} else if (/ArrayBuffer\.isView|Array\.isArray/.test(indexRaw)) {
+			failures.push('wide ArrayBuffer.isView/Array.isArray input gate re-introduced in index.ts (leaks in-flight slots on BigInt64Array/DataView)');
 		}
 		// (g) the 11-fold preamble is one registrar helper: no direct
 		//     per-handler ipcMain.handle registrations remain.
