@@ -104,6 +104,16 @@ describe("worker lifecycle ownership guardrail (issue #36)", () => {
 		expect(appearsNear(/finalizeWorker\s*\(/, Math.max(0, errorLine - 5), 20)).toBe(true);
 	});
 
+	it("killWorkerTree re-derives the verdict from liveness on escalation failure", () => {
+		// Base-parity pin (issue #52 review PRR-002): if the escalation throws,
+		// the catch must re-derive the verdict from isProcessAlive so the
+		// Windows taskkill fallback cannot be silently skipped.
+		const killLine = findLine(/function\s+killWorkerTree/);
+		expect(killLine).toBeGreaterThanOrEqual(0);
+		const region = indexLines.slice(killLine, killLine + 90).join("\n");
+		expect(/catch \(e\)[\s\S]*?isProcessAlive\(pid\)[\s\S]*?\? "survived" : "terminated"/.test(region)).toBe(true);
+	});
+
 	it("killWorkerTree finalizes before escalation (proximity pin)", () => {
 		const killLine = findLine(/function\s+killWorkerTree/);
 		expect(killLine).toBeGreaterThanOrEqual(0);

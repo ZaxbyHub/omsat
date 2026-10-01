@@ -1484,6 +1484,11 @@ async function killWorkerTree(): Promise<void> {
 	} catch (e) {
 		console.error(`[Main] Failed to kill Python worker:`, e);
 	}
+	// Base parity (issue #52 review PRR-002): after ANY escalation outcome -
+	// including a throw - re-derive the verdict from liveness so the Windows
+	// taskkill fallback (the only tree-correct kill on that platform) cannot
+	// be silently skipped.
+	verdict = lifecycleDeps.isProcessAlive(pid) ? "survived" : "terminated";
 
 	// Preserved base tail: the Windows taskkill fallback is the only
 	// tree-correct kill on Windows (allowGroupKill is false there); on POSIX

@@ -215,6 +215,12 @@ export function createWorkerState(deps: WorkerStateDeps) {
 			settleReady(error) {
 				if (settled) return;
 				settled = true;
+				// Once the gate settles RESOLVED the startup budget is moot: a
+				// stale armedDeadline must never reject a later transcribe
+				// against a healthy ready worker (issue #52 review PRR-001).
+				// A rejection leaves it armed — the deadline then legitimately
+				// expires parked requests while the startup timer owns the kill.
+				if (!error) session.armedDeadline = undefined;
 				if (error) rejectReady(error);
 				else resolveReady();
 			},
@@ -351,6 +357,11 @@ export function raceSessionReady(session: WorkerSession): Promise<void> {
 			: Number.POSITIVE_INFINITY;
 	if (remaining <= 0) {
 		return Promise.reject(new WorkerStartupTimeoutError());
+	}
+	// A settled gate (armedDeadline cleared on ready) has no deadline leg:
+	// awaiting the gate directly skips arming a pointless timer per request.
+	if (remaining === Number.POSITIVE_INFINITY) {
+		return session.ready;
 	}
 	let deadlineTimer: NodeJS.Timeout | null = null;
 	const deadline = new Promise<never>((_, reject) => {

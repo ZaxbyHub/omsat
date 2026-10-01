@@ -454,6 +454,28 @@ describe("worker-state FSM", () => {
 		expect(outcome).toBe("pending");
 	});
 
+	// PRR-001 regression (issue #52 review): a worker that became READY and
+	// whose startup budget then expired must PASS the transcribe race — the
+	// ready settlement clears the stale deadline. Fails on the pre-fix code
+	// (settleReady left armedDeadline armed, so the race rejected forever).
+	it("a ready session with an expired budget passes the transcribe race", async () => {
+		const { routine, sessions } = makeRoutine({
+			onSession: (_session, ctx) => ctx.armStartupTimer(60000, () => {}),
+		});
+		const { state } = makeState(routine);
+		await state.ensureSpawning();
+		const session = sessions[0];
+
+		// Budget expires while the worker stays ready...
+		session.armedDeadline = Date.now() - 1;
+		// ...then the ready envelope settles the gate (resolve path).
+		session.settleReady();
+
+		// The stale deadline was cleared on settlement: the race passes.
+		expect(session.armedDeadline).toBeUndefined();
+		await expect(raceSessionReady(session)).resolves.toBeUndefined();
+	});
+
 	it("budget expiry rejects immediately even with an unexpired-style race in flight", async () => {
 		const { routine } = makeRoutine({
 			onSession: (_session, ctx) => ctx.armStartupTimer(60000, () => {}),
