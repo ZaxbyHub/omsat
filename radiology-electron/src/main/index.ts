@@ -1735,8 +1735,8 @@ async function handleTranscribe(
 	return result as TranscriptionResponse;
 }
 
-// The ready race itself lives in worker-state.ts (imported below) so the
-// behavioral suite drives the REAL implementation.
+// The ready race itself lives in worker-state.ts (imported at the top of
+// this file) so the behavioral suite drives the REAL implementation.
 
 
 async function handleGetBackendInfo(): Promise<BackendInfoResponse> {

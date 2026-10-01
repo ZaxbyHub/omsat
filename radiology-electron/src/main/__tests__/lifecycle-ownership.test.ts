@@ -37,6 +37,14 @@ function findLine(pattern: RegExp): number {
 	return found;
 }
 
+/** First line at or after `fromLine` matching `pattern` (unique-anchor pins). */
+function findAfter(pattern: RegExp, fromLine: number): number {
+	for (let i = Math.max(0, fromLine); i < indexLines.length; i++) {
+		if (pattern.test(indexLines[i])) return i;
+	}
+	return -1;
+}
+
 /** True when `pattern` appears within `window` lines after `fromLine`. */
 function appearsNear(pattern: RegExp, fromLine: number, window = 60): boolean {
 	if (fromLine < 0) return false;
@@ -57,10 +65,13 @@ describe("worker lifecycle ownership guardrail (issue #36)", () => {
 	it("close and error handlers are registered in the spawn routine's synchronous post-spawn block", () => {
 		// Fast-exit-close invariant (issue #36 clause 4): no `await` between
 		// the spawn() call and BOTH handler registrations.
-		const spawnLine = findLine(/const child = spawn\(/);
+		// Unique anchor: the WORKER spawn passes the -u flag; the python
+		// --version probe (and findSystemPython) spawn earlier in the file and
+		// a bare `const child = spawn(` pin would anchor the wrong block.
+		const spawnLine = findLine(/const child = spawn\(pythonExe, \["-u"/);
 		expect(spawnLine).toBeGreaterThanOrEqual(0);
-		const errLine = findLine(/child\.on\(\s*["']error["']/);
-		const closeLine = findLine(/child\.on\(\s*["']close["']/);
+		const errLine = findAfter(/child\.on\(\s*["']error["']/, spawnLine);
+		const closeLine = findAfter(/child\.on\(\s*["']close["']/, spawnLine);
 		expect(errLine).toBeGreaterThan(spawnLine);
 		expect(closeLine).toBeGreaterThan(errLine);
 		const window = indexLines.slice(spawnLine, closeLine + 1).join("\n");
