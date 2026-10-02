@@ -19,7 +19,17 @@ import { join } from "node:path";
  */
 
 const MAIN = join(__dirname, "..");
-const PRODUCTION_FILES = ["index.ts", "worker-lifecycle.ts", "worker-state.ts", "protocol-reader.ts"];
+// Every production module under src/main (PRR-006: all six, not just the
+// four the original sweep listed — vocabulary.ts and ipc-registry.ts were
+// execSync-clean but unscanned).
+const PRODUCTION_FILES = [
+	"index.ts",
+	"ipc-registry.ts",
+	"protocol-reader.ts",
+	"vocabulary.ts",
+	"worker-lifecycle.ts",
+	"worker-state.ts",
+];
 
 describe("main-process hardening guardrail (issue #37)", () => {
   it("production main-process files contain no execSync or spawnSync", () => {
@@ -46,5 +56,17 @@ describe("main-process hardening guardrail (issue #37)", () => {
     expect(src).toMatch(/clearTimeout\(respawnTimer\)/);
     expect(src).toMatch(/metricsTimer\s*=\s*setInterval\(/);
     expect(src).toMatch(/clearInterval\(metricsTimer\)/);
+  });
+
+  it("killWorkerTree logs forceful kill only after the taskkill await resolves (PRR-008)", () => {
+    const src = readFileSync(join(MAIN, "index.ts"), "utf8");
+    const execLine = src.indexOf("await lifecycleDeps.exec(`taskkill /F /T /PID");
+    const logLine = src.indexOf("Forcefully killed Python worker tree");
+    expect(execLine).toBeGreaterThan(-1);
+    expect(logLine).toBeGreaterThan(-1);
+    expect(
+      logLine,
+      "the Forcefully-killed log must follow the awaited taskkill (log-after-kill ordering)",
+    ).toBeGreaterThan(execLine);
   });
 });

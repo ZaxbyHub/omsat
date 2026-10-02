@@ -72,6 +72,10 @@ import { MAX_AUDIO_FRAME_BYTES } from "../shared/protocol-limits";
 // When the lock is refused we quit immediately — before whenReady work, the
 // window, or any spawn side effect can run (the whenReady guard below is
 // defense in depth: the early app.quit() normally prevents ready entirely).
+// Scope note (PRR-004 review disposition): module-scope DECLARATIONS still
+// evaluate on a refused instance — most are pure bindings; the vocabulary
+// store's userData path read is the one deliberate exception, documented at
+// its site below.
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
 	app.quit();
@@ -101,7 +105,13 @@ const isWindows = (): boolean => process.platform === "win32";
 // PID file path for cross-session orphan cleanup — resolved LAZILY on first
 // use (issue #37 F-024): app.getPath("userData") at module scope runs before
 // Electron has finished bootstrapping the app metadata, and the hygiene gate
-// pins no eager module-level app.getPath before whenReady.
+// pins no eager module-level app.getPath before whenReady. Scope (PRR-004
+// review disposition): this lazy pattern covers the pid-file and main-log
+// paths; the vocabulary store's userData path is the documented exception —
+// it is derived at module scope by createVocabularyStore (evaluated on a
+// continuation line, invisible to the C11 same-line regex) and is left eager
+// deliberately: deferring store construction would defer an initialization
+// side effect with wider blast radius than two pure path consts.
 let pidFilePath: string | null = null;
 function getPidFile(): string {
 	return (pidFilePath ??= join(app.getPath("userData"), "worker.pid"));
@@ -1264,10 +1274,14 @@ async function spawnWorkerRoutine(ctx: SpawnRoutineContext): Promise<void> {
 				}
 			}
 		},
-		// Event routing is deliberately on payload.kind ONLY: envelope ids are
-		// ignored for events, so the worker's `error` envelope carrying the
-		// pseudo-id "worker-crash" (a worker dying mid-flight) drops through
-		// the unknown-id path without touching any pending request's state.
+		// Event routing: envelope ids are simply unused by this handler —
+		// each kind is self-describing. (Mechanism note, PRR-013: the
+		// worker's crash signal is NOT an event envelope — it is a
+		// type-"error" envelope carrying the pseudo-id "worker-crash",
+		// which the reader's result/error router looks up in the pending
+		// map, misses, and drops via onDropped("unknown-id") without
+		// touching any pending request's state. Routing is deliberately
+		// on payload.kind ONLY.)
 		onEvent: (payload) => {
 			if (payload.kind === "ready") {
 				console.log("[Main] Worker ready signal received on stdout (envelope)");
@@ -1617,20 +1631,30 @@ async function killWorkerTree(): Promise<void> {
  * for 'drain' instead of piling unbounded bytes into main-process memory or
  * silently dropping frames.
  *
- * Bounded wait: settles on EVERY terminal state so the caller's catch
+ * Bounded wait: settles on every terminal state that can still be observed
+ * AFTER this call parks — `once` rejects on 'error' (covered by the caller's
+ * try/catch), 'close' covers destroy-without-error — so the caller's catch
  * returns the error response and the in-flight slot is released (F-004
- * class — a hang here would leak the slot forever, BUSY_TRY_LATER for the
- * session). `once` rejects on 'error' (covered by the caller's try/catch);
- * 'close' covers destroy-without-error, the hang case.
+ * class: a hang here would leak the slot forever, BUSY_TRY_LATER for the
+ * session). A stream ALREADY destroyed before this call fires no further
+ * events at all, so that state is rejected up front (PRR-003 review finding:
+ * neither 'drain' nor 'close' re-fires post-destroy).
  *
  * Exported for the stdin-backpressure suite, which drives THIS function —
  * not a logic mirror — under a mocked electron module.
  */
 export async function writeToWorkerStdin(
-	stream: NodeJS.WritableStream,
+	stream: NodeJS.WritableStream & { destroyed?: boolean },
 	chunk: Buffer | string,
 ): Promise<void> {
 	if (stream.write(chunk)) return;
+	// Destroyed-before-park (PRR-003): a stream destroyed (and closed) before
+	// this call never emits 'drain', 'close', or 'error' again, so the wait
+	// below would hang forever and leak the caller's in-flight slot. Reject
+	// immediately instead of parking on events that cannot fire.
+	if (stream.destroyed) {
+		throw new Error("worker stdin destroyed before drain");
+	}
 	// The loser of the race must not strand its once() listeners on the
 	// stream: every backpressured frame would otherwise leave a permanent
 	// close/error listener pair behind (MaxListenersExceededWarning after

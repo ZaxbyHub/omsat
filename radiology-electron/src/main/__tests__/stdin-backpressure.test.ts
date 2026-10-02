@@ -142,4 +142,54 @@ describe("writeToWorkerStdin drain/backpressure (real index.ts export)", () => {
 		stdin.emit("error", new Error("stdin exploded"));
 		await assertion;
 	});
+
+	it("no listeners are stranded on the stream after every settle path (PRR-007: the AbortController teardown is pinned, not narrated)", async () => {
+		const countWaiters = (s: EventEmitter): string =>
+			["drain", "close", "error"].map((evt) => `${evt}:${s.listenerCount(evt)}`).join(" ");
+
+		// drain-wins path: the losing close-waiter must be detached on settle.
+		const drainStdin = fakeStdin(true);
+		const drainWrite = writeToWorkerStdin(drainStdin as unknown as NodeJS.WritableStream, "frame");
+		drainStdin.emit("drain");
+		await drainWrite;
+		await tick();
+		expect(countWaiters(drainStdin)).toBe("drain:0 close:0 error:0");
+
+		// close-wins path: the losing drain-waiter must be detached on settle.
+		const closeStdin = fakeStdin(true);
+		const closeWrite = writeToWorkerStdin(closeStdin as unknown as NodeJS.WritableStream, "frame");
+		const closeSettled = expect(closeWrite).rejects.toThrow("worker stdin closed before drain");
+		closeStdin.emit("close");
+		await closeSettled;
+		await tick();
+		expect(countWaiters(closeStdin)).toBe("drain:0 close:0 error:0");
+
+		// true-returning write path: the helper returns before parking, so no
+		// waiter is ever attached.
+		const fastStdin = fakeStdin(false);
+		await writeToWorkerStdin(fastStdin as unknown as NodeJS.WritableStream, "frame");
+		expect(countWaiters(fastStdin)).toBe("drain:0 close:0 error:0");
+	});
+
+	it("a stream already destroyed before the call rejects immediately instead of parking on events that can never fire (PRR-003)", async () => {
+		const stdin = fakeStdin(true);
+		// Simulate the worker died before this write: the stream was destroyed
+		// (and closed) before writeToWorkerStdin is invoked. Neither 'drain'
+		// nor 'close' will ever fire again — the helper must reject up front,
+		// not hang (a hang here leaks the caller's in-flight slot forever).
+		stdin.emit("close");
+		stdin.removeAllListeners("close");
+		// Mirror the real Writable state: after destroy, `destroyed` is true
+		// and close has already been delivered once.
+		Object.assign(stdin, { destroyed: true });
+
+		const pending = writeToWorkerStdin(stdin as unknown as NodeJS.WritableStream, "frame");
+		const assertion = expect(pending).rejects.toThrow("worker stdin destroyed before drain");
+		await tick();
+		// Without the destroyed pre-check the helper would still be parked
+		// here (nothing will ever emit); the rejection must already have
+		// happened without any further event.
+		await assertion;
+		expect(stdin.written).toEqual(["frame"]);
+	});
 });
