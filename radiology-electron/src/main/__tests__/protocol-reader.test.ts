@@ -152,19 +152,22 @@ describe("ProtocolReader timeouts", () => {
 });
 
 describe("ProtocolReader.failAll (worker death)", () => {
-	it("settles every pending exactly once with an error payload", async () => {
+	it("settles every pending exactly once with an error payload carrying the WORKER_EXITED code", async () => {
 		const reader = new ProtocolReader();
 		const a = reader.createRequest({ timeoutMs: 60_000 });
 		const b = reader.createRequest({ timeoutMs: 60_000 });
 
 		reader.failAll("Worker exited before response");
 
-		await expect(a.promise).resolves.toEqual({ error: "Worker exited before response" });
-		await expect(b.promise).resolves.toEqual({ error: "Worker exited before response" });
+		// Exact enriched shape (issue #37 F-021): the machine-readable `code`
+		// key lets callers branch on worker death without string-matching the
+		// human reason. toEqual (not toMatchObject) — the full shape is pinned.
+		await expect(a.promise).resolves.toEqual({ error: "Worker exited before response", code: "WORKER_EXITED" });
+		await expect(b.promise).resolves.toEqual({ error: "Worker exited before response", code: "WORKER_EXITED" });
 		expect(reader.pendingCount).toBe(0);
 		// failAll again is a no-op (no double settle possible anyway).
 		reader.feed(line({ id: a.id, type: "result", payload: validResultPayload(), v: 1 }));
-		await expect(a.promise).resolves.toEqual({ error: "Worker exited before response" });
+		await expect(a.promise).resolves.toEqual({ error: "Worker exited before response", code: "WORKER_EXITED" });
 	});
 });
 
@@ -219,5 +222,33 @@ describe("PR #28 review regressions", () => {
 		reader.feed(full.subarray(10));
 		const payload = await pending.promise;
 		expect(payload.text).toBe("héllo wörld —Patientähnlich");
+	});
+});
+
+describe("worker-crash envelope tolerance (issue #37 F-018)", () => {
+	it("a worker-crash error envelope with a live pending request drops through unknown-id without touching it and never throws", () => {
+		// The worker dying mid-flight can emit an `error` envelope carrying
+		// the pseudo-id "worker-crash" (not any pending request's id). Event
+		// routing deliberately ignores envelope ids; the request-side miss
+		// path must drop it silently — the real settlement comes from the
+		// close handler's failAll, which runs separately.
+		const dropped: Array<[string, string]> = [];
+		const reader = new ProtocolReader({
+			onDropped: (reason, detail) => dropped.push([reason, detail]),
+		});
+		const pending = reader.createRequest({ timeoutMs: 5000 });
+
+		expect(() =>
+			reader.feed(
+				line({ id: "worker-crash", type: "error", payload: { error: "worker died mid-flight" }, v: 1 }),
+			),
+		).not.toThrow();
+
+		// The live pending request is untouched (no steal, no settle)...
+		expect(reader.pendingCount).toBe(1);
+		// ...and the crash envelope was dropped through the miss path.
+		expect(dropped.some(([reason]) => reason === "unknown-id")).toBe(true);
+		expect(dropped.some(([reason]) => reason === "line-too-long")).toBe(false);
+		clearTimeout(pending.timer);
 	});
 });

@@ -56,32 +56,77 @@ app.commandLine.appendSwitch("enable-features", "AudioServiceOutOfProcess");
 app.commandLine.appendSwitch("disable-features", "AudioServiceSandbox");
 app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
 
-import { execSync, spawn } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync, mkdirSync, unlinkSync, lstatSync, statSync, mkdtempSync, renameSync, promises as fs } from "node:fs";
+import { exec as execCallback, spawn } from "node:child_process";
+import { existsSync, readFileSync, writeFileSync, mkdirSync, unlinkSync, lstatSync, statSync, mkdtempSync, renameSync, rmSync, promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
+import { once } from "node:events";
+import { promisify } from "node:util";
 import { electronApp, is, optimizer } from "@electron-toolkit/utils";
 import type { IpcMainInvokeEvent } from "electron";
 import icon from "../../resources/icon.png?asset";
+import { MAX_AUDIO_FRAME_BYTES } from "../shared/protocol-limits";
 
-// PID file path for cross-session orphan cleanup
-const PID_FILE = join(app.getPath("userData"), "worker.pid");
+// Single-instance lock (issue #37 F-006): a second instance must never race
+// the first for the worker.pid session, the model worker, or the microphone.
+// When the lock is refused we quit immediately — before whenReady work, the
+// window, or any spawn side effect can run (the whenReady guard below is
+// defense in depth: the early app.quit() normally prevents ready entirely).
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+	app.quit();
+} else {
+	app.on("second-instance", () => {
+		// Focus the existing window instead of opening a new one. No CLI-argv
+		// forwarding: the app has no file-open surface (kept minimal by design).
+		if (mainWindow) {
+			if (mainWindow.isMinimized()) mainWindow.restore();
+			mainWindow.focus();
+		}
+	});
+}
+
+// Per-instance, per-launch session token (issue #37 F-006): stamps every pid
+// record this instance writes so cross-session cleanup can never kill a
+// worker belonging to the CURRENT session (the restart window: a fresh
+// record written during a kill escalation must survive the follow-up
+// cleanup of the SAME instance).
+const SESSION_TOKEN = `${process.pid.toString(36)}-${Date.now().toString(36)}`;
+
+// Platform predicate (issue #37 F-101): one helper instead of scattered raw
+// process.platform literals. The detached-spawn `!== "win32"` site below is a
+// pinned frozen shape (worker-lifecycle wiring guard) and stays literal.
+const isWindows = (): boolean => process.platform === "win32";
+
+// PID file path for cross-session orphan cleanup — resolved LAZILY on first
+// use (issue #37 F-024): app.getPath("userData") at module scope runs before
+// Electron has finished bootstrapping the app metadata, and the hygiene gate
+// pins no eager module-level app.getPath before whenReady.
+let pidFilePath: string | null = null;
+function getPidFile(): string {
+	return (pidFilePath ??= join(app.getPath("userData"), "worker.pid"));
+}
+
+// Bounded async shell exec (issue #37 F-013): the promisified child_process
+// exec — every formerly-synchronous shell site goes through this so the
+// Electron main thread never blocks on a command.
+const execAsync = promisify(execCallback);
 
 // Injected OS boundary for the worker-lifecycle core (issue #13): keeps the
 // Windows/POSIX branches unit-testable from any host.
 const lifecycleDeps: LifecycleDeps = {
 	platform: process.platform,
-	exec(command) {
+	exec: async (command) => {
 		try {
 			// Bounded: a hung PowerShell (cold .NET start, AV scan) must never
-			// freeze the Electron main thread — identity work is best-effort.
-			return execSync(command, {
+			// freeze the Electron main thread — identity work is best-effort
+			// and now ASYNC (issue #37 F-013): only the awaiting capture
+			// waits, never the event loop.
+			const { stdout } = await execAsync(command, {
 				windowsHide: true,
-				stdio: "pipe",
 				timeout: 10000,
-			})
-				.toString()
-				.trim();
+			});
+			return stdout.toString().trim();
 		} catch {
 			return null;
 		}
@@ -122,19 +167,33 @@ const lifecycleDeps: LifecycleDeps = {
 	info: (message) => console.log(message),
 };
 
-/** Writes the identity-bearing pid record atomically (tmp + rename). */
-function writePidRecord(pid: number, exe: string): void {
-	const tmp = `${PID_FILE}.tmp`;
+/**
+ * Writes the identity-bearing pid record atomically (tmp + rename). Async
+ * (issue #37 F-013): identity capture shells out asynchronously, so callers
+ * schedule this OFF the spawn-critical path (setImmediate void-call form).
+ */
+async function writePidRecord(pid: number, exe: string): Promise<void> {
+	const pidFile = getPidFile();
+	const tmp = `${pidFile}.tmp`;
 	try {
-		const { startTime } = captureProcessIdentity(pid, lifecycleDeps);
+		const { startTime } = await captureProcessIdentity(pid, lifecycleDeps);
 		if (startTime === null) {
 			console.error(
-				`[PID file] Could not capture process identity for pid ${pid} — cross-session cleanup will treat the record as unverifiable (no kill)`,
+				`[PID file] Could not capture process identity for pid ${pid} — no pid record written; this worker becomes a cross-session orphan that the next session's cleanup will NOT kill (identity unverifiable, fail-safe)`,
 			);
 			return;
 		}
-		writeFileSync(tmp, serializePidRecord({ pid, start_time: startTime, exe }), "utf8");
-		renameSync(tmp, PID_FILE);
+		writeFileSync(
+			tmp,
+			serializePidRecord({
+				pid,
+				start_time: startTime,
+				exe,
+				session_token: SESSION_TOKEN,
+			}),
+			"utf8",
+		);
+		renameSync(tmp, pidFile);
 	} catch (err) {
 		// Clean up the staged tmp so a failed rename cannot leave debris
 		// beside the real record (next spawn would overwrite it anyway).
@@ -284,16 +343,28 @@ function reportProcessMetrics(): void {
 }
 
 async function cleanupPreviousSession(): Promise<void> {
-	await cleanupStaleWorker({ pidFile: PID_FILE, deps: lifecycleDeps });
+	await cleanupStaleWorker({
+		pidFile: getPidFile(),
+		deps: lifecycleDeps,
+		currentSessionToken: SESSION_TOKEN,
+	});
 }
 
-// Setup persistent file logging to userData for crash diagnostics
-const userDataPath = app.getPath("userData");
-const logDir = join(userDataPath, "logs");
-if (!existsSync(logDir)) {
-	mkdirSync(logDir, { recursive: true });
+// Setup persistent file logging to userData for crash diagnostics — the
+// userData/log path resolves LAZILY on first write (issue #37 F-024: no
+// eager module-level app.getPath before whenReady).
+let mainLogFilePath: string | null = null;
+function getMainLogFile(): string {
+	if (mainLogFilePath === null) {
+		const logDir = join(app.getPath("userData"), "logs");
+		if (!existsSync(logDir)) {
+			mkdirSync(logDir, { recursive: true });
+		}
+		mainLogFilePath = join(logDir, "main.log");
+		console.log(`[Main] Logging to ${mainLogFilePath}`);
+	}
+	return mainLogFilePath;
 }
-const mainLogFile = join(logDir, "main.log");
 
 // Initialize vocabulary (eager startup load; mutations keep the same cache live)
 vocabularyStore.load();
@@ -307,7 +378,7 @@ const originalConsoleWarn = console.warn;
 // report, and keeps a single write path on append failure. INFO lines are
 // file-only; warn/error still echo to the real console (single console write).
 const logEngine = createLogEngine({
-	append: (line) => fs.appendFile(mainLogFile, line),
+	append: (line) => fs.appendFile(getMainLogFile(), line),
 	scheduleTick: (fn) => setImmediate(fn),
 	syncError: (message) => originalConsoleError(message),
 });
@@ -331,8 +402,8 @@ function writeToLog(level: string, ...args: unknown[]) {
 console.log = (...args: unknown[]) => writeToLog("INFO", ...args);
 console.warn = (...args: unknown[]) => writeToLog("WARN", ...args);
 console.error = (...args: unknown[]) => writeToLog("ERROR", ...args);
-
-console.log(`[Main] Logging to ${mainLogFile}`);
+// (The "Logging to <path>" line moved into getMainLogFile(): it fires on the
+// first resolved log path, after the userData directory is knowable.)
 
 // IPC Type Definitions
 
@@ -533,6 +604,13 @@ function isFirstRun(): boolean {
 const FIRST_RUN_STARTUP_TIMEOUT_MS = 2100000;
 const SUBSEQUENT_STARTUP_TIMEOUT_MS = 180000;
 let workerHealthCheckInterval: NodeJS.Timeout | null = null;
+// Respawn timer handle (issue #37 F-007): stored so before-quit — and every
+// re-arm — can cancel a pending respawn instead of leaking a spawn of the
+// multi-GB model worker after the app has quit.
+let respawnTimer: NodeJS.Timeout | null = null;
+// Metrics interval handle (issue #37 F-012): cleared at before-quit so the
+// 30s reporter cannot fire on a torn-down app.
+let metricsTimer: NodeJS.Timeout | undefined;
 let backendReady = false;
 
 /**
@@ -568,32 +646,14 @@ function getPythonScriptPath(): string {
 async function getPythonExecutable(): Promise<string | StartupError> {
 	// In dev mode, use simple resolution from PATH
 	if (is.dev) {
-		return process.platform === "win32" ? "python" : "python3";
+		return isWindows() ? "python" : "python3";
 	}
 
-	// Production mode: use deterministic resolution algorithm
-	try {
-		const resolved = await resolvePythonExecutable();
-		return resolved;
-	} catch (err) {
-		// Legacy fallback in case of unexpected errors
-		console.error(
-			"[Main] Deterministic resolution failed, using legacy fallback:",
-			err,
-		);
-		return getPythonExecutableLegacy();
-	}
-}
-
-/**
- * Legacy fallback for getPythonExecutable (synchronous).
- * Used only as safe fallback if deterministic resolution fails unexpectedly.
- */
-function getPythonExecutableLegacy(): string {
-	if (process.platform === "win32") {
-		return join(process.resourcesPath, "python", "python.exe");
-	}
-	return join(process.resourcesPath, "python", "bin", "python3");
+	// Production mode: deterministic resolution (issue #37 F-165: the legacy
+	// fallback getter is DELETED — resolvePythonExecutable has no error
+	// return; every failure mode is its typed StartupError, which the spawn
+	// routine already surfaces to the renderer).
+	return resolvePythonExecutable();
 }
 
 /**
@@ -609,24 +669,22 @@ function getPythonExecutableLegacy(): string {
  * @returns {Promise<string | StartupError>} Resolved Python path or startup error
  */
 async function resolvePythonExecutable(): Promise<string | StartupError> {
-	const isWindows = process.platform === "win32";
+	// Local platform flag (renamed from the shadowing `isWindows` local —
+	// issue #37 F-101): assigns the helper's truth, not the helper itself.
+	const isWinLocal = isWindows();
 	const resourcesPath = process.resourcesPath;
 	const allowedBases = [resourcesPath, process.cwd()];
 
-	// Step 1: Try bundled Python interpreter (OS-specific paths)
-	const bundledPaths = isWindows
-		? [
-				join(resourcesPath, "python-runtime", "Scripts", "python.exe"),
-				join(resourcesPath, "python", "python.exe"),
-				join(resourcesPath, "python.exe"),
-				join(resourcesPath, "runtime", "python.exe"),
-			]
-		: [
-				join(resourcesPath, "python-runtime", "bin", "python3"),
-				join(resourcesPath, "python", "bin", "python3"),
-				join(resourcesPath, "bin", "python3"),
-				join(resourcesPath, "python3"),
-			];
+	// Step 1: Try bundled Python interpreter. The packaged layout has exactly
+	// ONE possible bundled location (issue #37 F-165): scripts/bundle-python.js
+	// packages the interpreter as a VENV named `python-runtime` — Windows:
+	// python-runtime/Scripts/python.exe; POSIX: python-runtime/bin/python3 —
+	// confirmed by scripts/verify-backend-assets.js (the asset gate's own
+	// canonical paths). The former candidates #2-#4 cannot exist in the
+	// packaged layout and are deleted.
+	const bundledPaths = isWinLocal
+		? [join(resourcesPath, "python-runtime", "Scripts", "python.exe")]
+		: [join(resourcesPath, "python-runtime", "bin", "python3")];
 
 	// Track last validation reason for error reporting
 	let lastValidationReason: string | undefined;
@@ -653,7 +711,7 @@ async function resolvePythonExecutable(): Promise<string | StartupError> {
 
 	// Step 2: Fallback to system Python via where/which
 	console.log("[Main] No bundled Python found, checking system PATH");
-	const systemPython = await findSystemPython(isWindows);
+	const systemPython = await findSystemPython(isWinLocal);
 	if (systemPython) {
 		// For system paths, skip allowed base check but still validate file/size/probe
 		const validation = await validatePythonPath(systemPython, [], false);
@@ -748,8 +806,7 @@ function patchPyvenvCfg(pythonExePath: string): void {
 				console.warn('[Main] Failed to delete temp file:', err);
 			}
 			try {
-				const fs = require('node:fs');
-				fs.rmSync(tempDir, { recursive: true, force: true });
+				rmSync(tempDir, { recursive: true, force: true });
 			} catch (err) {
 				console.warn('[Main] Failed to cleanup temp directory:', err);
 			}
@@ -879,16 +936,19 @@ async function probePythonExecutable(
 					child.kill();
 				} catch {}
 				// On Windows, child.kill() only signals the direct PID; use taskkill
-				// to ensure the entire probe process tree is cleaned up if it spawned children
-				if (process.platform === "win32" && pid) {
-					try {
-						execSync(`taskkill /F /T /PID ${pid}`, {
-							windowsHide: true,
-							stdio: "ignore",
-						});
-					} catch {
+				// to ensure the entire probe process tree is cleaned up if it spawned children.
+				// Async (issue #37 F-013): the timeout callback must not block the
+				// main thread on a synchronous taskkill — fire-and-forget with the
+				// same best-effort kill intent; waitForExit below still bounds the
+				// reap wait before the probe resolves, so probe-timeout semantics
+				// are identical.
+				if (isWindows() && pid) {
+					void execAsync(`taskkill /F /T /PID ${pid}`, {
+						windowsHide: true,
+						timeout: 10000,
+					}).catch(() => {
 						/* already dead — ignore */
-					}
+					});
 				}
 				// Await the OS reaping the child before resolving (issue #10
 				// A-startup-021): child.kill() is a signal, not a wait.
@@ -1057,9 +1117,10 @@ async function spawnPythonWorker(): Promise<void> {
  */
 function removePidRecordIfCurrent(pid: number): void {
 	try {
-		const record = parsePidRecord(readFileSync(PID_FILE, "utf8"));
+		const pidFile = getPidFile();
+		const record = parsePidRecord(readFileSync(pidFile, "utf8"));
 		if (record === null || record.pid === pid) {
-			unlinkSync(PID_FILE);
+			unlinkSync(pidFile);
 		}
 	} catch {
 		/* file already gone or unreadable — nothing to clean up */
@@ -1203,6 +1264,10 @@ async function spawnWorkerRoutine(ctx: SpawnRoutineContext): Promise<void> {
 				}
 			}
 		},
+		// Event routing is deliberately on payload.kind ONLY: envelope ids are
+		// ignored for events, so the worker's `error` envelope carrying the
+		// pseudo-id "worker-crash" (a worker dying mid-flight) drops through
+		// the unknown-id path without touching any pending request's state.
 		onEvent: (payload) => {
 			if (payload.kind === "ready") {
 				console.log("[Main] Worker ready signal received on stdout (envelope)");
@@ -1275,8 +1340,17 @@ async function spawnWorkerRoutine(ctx: SpawnRoutineContext): Promise<void> {
 	// FA-D1): identity capture can fail (fast-exit race) — the record then
 	// says so by its absence and the next cleanup safely kills nothing.
 	if (child.pid) {
-		console.log(`[Main] Worker spawned successfully with PID: ${child.pid}`);
-		writePidRecord(child.pid, pythonExe);
+		const workerPid = child.pid;
+		console.log(`[Main] Worker spawned successfully with PID: ${workerPid}`);
+		// Deferred off the spawn-critical path (issue #37 F-013): identity
+		// capture is async now, and the no-await window between spawn and the
+		// error/close handler registrations is a frozen invariant — hence the
+		// setImmediate VOID-call form, never an awaited wrapper. Known
+		// fail-safe delta (disclosed): if a kill's record removal runs before
+		// this deferred write fires, the write can resurrect a record for a
+		// dead pid; the next session's cleanup parses it, sees a dead pid, and
+		// removes it without killing anything.
+		setImmediate(() => void writePidRecord(workerPid, pythonExe));
 	} else {
 		console.error(`[Main] Worker spawned but PID is undefined - process may have failed immediately`);
 	}
@@ -1382,7 +1456,11 @@ async function spawnWorkerRoutine(ctx: SpawnRoutineContext): Promise<void> {
 				status: "loading",
 				message: `Recovering from startup issue (${restartAttempts}/${MAX_RESTART_ATTEMPTS})...`,
 			});
-			setTimeout(spawnPythonWorker, delay);
+			// Cancel any pending respawn before arming a new one (no
+			// double-arm), and store the handle for before-quit cancellation
+			// (issue #37 F-007).
+			stopWorkerRespawnTimer();
+			respawnTimer = setTimeout(spawnPythonWorker, delay);
 		} else if (restartAttempts >= MAX_RESTART_ATTEMPTS) {
 			console.error(
 				"[Main] Max restart attempts reached. Worker will not restart.",
@@ -1402,6 +1480,14 @@ function stopWorkerHealthCheck(): void {
 	}
 }
 
+/** Cancels a pending worker respawn (issue #37 F-007) — no spawn after quit. */
+function stopWorkerRespawnTimer(): void {
+	if (respawnTimer) {
+		clearTimeout(respawnTimer);
+		respawnTimer = null;
+	}
+}
+
 function startWorkerHealthCheck(): void {
 	if (workerHealthCheckInterval) return;
 
@@ -1409,19 +1495,27 @@ function startWorkerHealthCheck(): void {
 		const worker = workerState.activeWorker();
 		const reader = workerState.activeReader();
 		if (worker?.stdin && reader) {
-			try {
-				// Correlated ping (issue #12): the pong resolves its own request;
-				// a dropped/timed-out ping only logs, it never affects transcribes.
-				const ping = reader.createRequest({
-					timeoutMs: PING_TIMEOUT_MS,
-					onTimeout: () => {
-						console.warn("[Main] Worker health check timed out (no pong)");
-					},
-				});
-				worker.stdin.write(encodeRequest(ping.id, "ping"));
-			} catch (e) {
-				console.error("[Main] Failed to ping worker:", e);
-			}
+				try {
+					// Correlated ping (issue #12): the pong resolves its own request;
+					// a dropped/timed-out ping only logs, it never affects transcribes.
+					const ping = reader.createRequest({
+						timeoutMs: PING_TIMEOUT_MS,
+						// Permissive shape guard (issue #37 F-022): the pong is an
+						// object payload; a non-object can only come from a foreign
+						// producer. Deliberately NOT a schema re-validation.
+						validate: (p) => typeof p === "object" && p !== null,
+						onTimeout: () => {
+							console.warn("[Main] Worker health check timed out (no pong)");
+						},
+					});
+					// Tiny control-plane frame (one small line, inside this
+					// try/catch): the synchronous write is deliberate — the
+					// drain-aware path (issue #37 F-017) applies to the bulk
+					// audio frames only.
+					worker.stdin.write(encodeRequest(ping.id, "ping"));
+				} catch (e) {
+					console.error("[Main] Failed to ping worker:", e);
+				}
 		}
 	}, 30000); // Check every 30s
 }
@@ -1494,8 +1588,12 @@ async function killWorkerTree(): Promise<void> {
 	// tree-correct kill on Windows (allowGroupKill is false there); on POSIX
 	// a survivor after the in-module final stage only warns here.
 	if (verdict === "survived") {
-		if (process.platform === "win32") {
-			lifecycleDeps.exec(`taskkill /F /T /PID ${pid}`);
+		if (isWindows()) {
+			// Awaited (issue #37 F-013): the "Forcefully killed" log must fire
+			// AFTER the kill completes — the former floating exec call logged
+			// success before taskkill even ran (and tsc does not flag
+			// expression-statement promises).
+			await lifecycleDeps.exec(`taskkill /F /T /PID ${pid}`);
 			console.log(`[Main] Forcefully killed Python worker tree (PID: ${pid})`);
 		} else {
 			console.warn(
@@ -1513,6 +1611,34 @@ async function killWorkerTree(): Promise<void> {
 }
 
 // IPC Handlers
+/**
+ * Drain-aware stdin write for worker frames (issue #37 F-017): when the
+ * child's stdin buffer is full (write() returns false), the caller must wait
+ * for 'drain' instead of piling unbounded bytes into main-process memory or
+ * silently dropping frames.
+ *
+ * Bounded wait: settles on EVERY terminal state so the caller's catch
+ * returns the error response and the in-flight slot is released (F-004
+ * class — a hang here would leak the slot forever, BUSY_TRY_LATER for the
+ * session). `once` rejects on 'error' (covered by the caller's try/catch);
+ * 'close' covers destroy-without-error, the hang case.
+ *
+ * Exported for the stdin-backpressure suite, which drives THIS function —
+ * not a logic mirror — under a mocked electron module.
+ */
+export async function writeToWorkerStdin(
+	stream: NodeJS.WritableStream,
+	chunk: Buffer | string,
+): Promise<void> {
+	if (stream.write(chunk)) return;
+	await Promise.race([
+		once(stream, "drain"),
+		once(stream, "close").then(() => {
+			throw new Error("worker stdin closed before drain");
+		}),
+	]);
+}
+
 /**
  * CRITICAL: Error boundary wrapper for transcription handler (S2-08)
  */
@@ -1607,7 +1733,9 @@ async function handleTranscribe(
 	const result = await workerState.withInFlightSlot(async () => {
 		// SECURITY: Validate audio buffer size (max 100MB) — BEFORE any spawn
 		// side effect (base precedence: invalid input must not boot the worker).
-		const MAX_AUDIO_BUFFER_SIZE = 100 * 1024 * 1024;
+		// The cap is the shared protocol constant (issue #37 F-020), mirrored by
+		// the Python worker's _MAX_AUDIO_FRAME_BYTES — src/shared/protocol-limits.ts.
+		const MAX_AUDIO_BUFFER_SIZE = MAX_AUDIO_FRAME_BYTES;
 		if (audioBuffer.length > MAX_AUDIO_BUFFER_SIZE) {
 			return { error: "Audio buffer too large" };
 		}
@@ -1683,8 +1811,14 @@ async function handleTranscribe(
 			// byte count, then exactly N raw bytes. A separate transcribe-chunk
 			// line would be dispatched by the worker as a frame WITHOUT a bytes
 			// count and rejected INVALID_AUDIO_FRAME before the real audio arrived.
-			worker.stdin.write(encodeAudioHeader(pending.id, buffer.length));
-			worker.stdin.write(buffer);
+			// Drain-aware, awaited sequentially (issue #37 F-017): each frame
+			// waits for the child's stdin 'drain' event before the next is
+			// queued, so a full kernel buffer cannot drop audio. (The cast is a
+			// type-level seam only: WorkerChild.stdin is deliberately minimal in
+			// worker-state.ts, while the runtime object is the real spawned
+			// ChildProcess's Writable stdin.)
+			await writeToWorkerStdin(worker.stdin as NodeJS.WritableStream, encodeAudioHeader(pending.id, buffer.length));
+			await writeToWorkerStdin(worker.stdin as NodeJS.WritableStream, buffer);
 		} catch (writeErr) {
 			clearTimeout(requestTimer);
 			console.error("[Main] Failed to send audio frame to worker:", writeErr);
@@ -1790,8 +1924,15 @@ function notifyPythonWorkerVocabChanged(): void {
 		// settles the pending entry (dropped silently on timeout).
 		const request = reader.createRequest({
 			timeoutMs: GENERIC_REQUEST_TIMEOUT_MS,
+			// Permissive shape guard (issue #37 F-022): the reload result is an
+			// object payload; a non-object can only come from a foreign
+			// producer. Deliberately NOT a schema re-validation.
+			validate: (p) => typeof p === "object" && p !== null,
 		});
 		try {
+			// Tiny control-plane frame (one small line, inside this try/catch):
+			// the synchronous write is deliberate — the drain-aware path
+			// (issue #37 F-017) applies to the bulk audio frames only.
 			worker.stdin.write(encodeRequest(request.id, "reload_vocab"));
 			console.log("[Main] Notified Python worker to reload vocabulary");
 		} catch (e) {
@@ -2011,6 +2152,11 @@ function createWindow(): void {
 // initialization and is ready to create browser windows.
 // Some APIs can only be used after this event occurs.
 app.whenReady().then(async () => {
+	// Single-instance guard (issue #37 F-006, defense in depth): a refused
+	// lock quits at module scope above; if ready fires anyway, none of the
+	// ready work below may run.
+	if (!gotSingleInstanceLock) return;
+
 	// Check and request microphone access on startup (Windows/macOS only)
 	if (process.platform !== "linux") {
 		const status = systemPreferences.getMediaAccessStatus("microphone");
@@ -2061,6 +2207,13 @@ app.whenReady().then(async () => {
 
 	// Register IPC handlers with security layers
 	// CRITICAL: Namespace validation + sender identity + error boundaries (S2-04, S2-08)
+
+	// Readiness contract (issue #37 F-014 — documented, deliberately no code
+	// change): every handler below is registered BEFORE createWindow() at the
+	// bottom of this callback, and the renderer recovers state it might have
+	// missed (events fired before its listener existed) by polling the cached
+	// lastBackendStatus through getBackendInfo on mount. A dedicated
+	// ready-signal channel is deliberately NOT added.
 
 	// Start recording - spawns worker
 	registerIpcHandler("omsat:startRecording", async (event) =>
@@ -2150,8 +2303,10 @@ app.whenReady().then(async () => {
 	await spawnPythonWorker();
 	startWorkerHealthCheck();
 
-	// Start periodic process monitoring (every 30 seconds)
-	setInterval(reportProcessMetrics, 30000);
+	// Start periodic process monitoring (every 30 seconds). The handle is
+	// stored (issue #37 F-012) so before-quit clears the interval — the base
+	// fire-and-forget form kept the reporter alive on a quitting app.
+	metricsTimer = setInterval(reportProcessMetrics, 30000);
 
 	app.on("activate", () => {
 		// On macOS it's common to re-create a window in the app when the
@@ -2169,6 +2324,10 @@ app.whenReady().then(async () => {
 let workerShutdownStarted = false;
 app.on("before-quit", (event) => {
 	stopWorkerHealthCheck();
+	// Timer ownership at quit (issue #37 F-007/F-012): a pending respawn or a
+	// live metrics interval must not outlive the app.
+	stopWorkerRespawnTimer();
+	clearInterval(metricsTimer);
 	if (workerShutdownStarted) {
 		return; // graceful pass already ran — let the quit proceed
 	}
@@ -2200,6 +2359,10 @@ app.on("before-quit", (event) => {
 			});
 			shutdown.promise.then(finishShutdown).catch(finishShutdown);
 			try {
+				// Tiny control-plane frame (one small line, inside this
+				// try/catch): the synchronous write is deliberate — the
+				// drain-aware path (issue #37 F-017) applies to the bulk
+				// audio frames only.
 				quitWorker.stdin.write(encodeRequest(shutdown.id, "shutdown"));
 			} catch (writeErr) {
 				console.error("[Main] Shutdown write failed:", writeErr);
