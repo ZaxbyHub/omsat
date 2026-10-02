@@ -17,6 +17,17 @@ import { z } from "zod";
 
 export const PROTOCOL_VERSION = 1;
 
+/**
+ * Hard cap on one stdout line's byte length (issue #37 F-016): mirrors the
+ * Python worker's own `_MAX_ENVELOPE_BYTES` (inference_worker.py), so
+ * legitimate traffic never trips it — the cap exists for a misbehaving or
+ * hostile producer that streams a newline-less byte flood, which would
+ * otherwise grow the read buffer without bound (unbounded main-process
+ * memory). Breaching lines are dropped and the reader resynchronizes on the
+ * next newline.
+ */
+export const MAX_LINE_BYTES = 1024 * 1024;
+
 /** Request types main sends to the worker. */
 export type RequestType =
 	| "transcribe-chunk"
@@ -27,7 +38,7 @@ export type RequestType =
 	| "shutdown";
 
 /** Response/event types the worker sends to main. */
-export type ResponseType = "result" | "error" | "event" | "audio";
+export type ResponseType = "result" | "error" | "event";
 
 export interface ProtocolEnvelope {
 	id: string;
@@ -136,6 +147,12 @@ export class ProtocolReader {
 	// decoded only once their terminating newline arrives (per-chunk toString
 	// would corrupt them to U+FFFD).
 	private buffer: Buffer<ArrayBufferLike> = Buffer.alloc(0);
+	/**
+	 * True while the reader is skipping a newline-less over-cap region that
+	 * spans feed() calls — guards re-entry so one breach emits exactly ONE
+	 * drop event, no matter how many chunks the over-cap line arrives in.
+	 */
+	private dropping = false;
 	private pending = new Map<string, PendingEntry>();
 	private handlers: ReaderHandlers;
 
@@ -148,8 +165,47 @@ export class ProtocolReader {
 		const incoming = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
 		this.buffer =
 			this.buffer.length === 0 ? incoming : Buffer.concat([this.buffer, incoming]);
-		let lineEnd: number;
-		while ((lineEnd = this.buffer.indexOf(0x0a)) !== -1) {
+		for (;;) {
+			const lineEnd = this.buffer.indexOf(0x0a);
+			if (this.dropping) {
+				// Skip mode (newline-less breach carried across feeds): discard
+				// bytes until and including the NEXT newline, then resume. No
+				// second drop event fires for the same over-cap region.
+				if (lineEnd === -1) {
+					// Bounded retention: the whole retained buffer is the tail of
+					// one already-reported breach — discard it and keep skipping.
+					this.buffer = Buffer.alloc(0);
+					return;
+				}
+				this.buffer = Buffer.from(this.buffer.subarray(lineEnd + 1));
+				this.dropping = false;
+				continue;
+			}
+			if (lineEnd === -1) {
+				// Breach (a): no newline in the buffer AND over cap — a
+				// newline-less overflow growing across chunks. Report once,
+				// then enter skip mode.
+				if (this.buffer.length > MAX_LINE_BYTES) {
+					this.dropping = true;
+					this.handlers.onDropped?.(
+						"line-too-long",
+						`newline-less buffer exceeded ${MAX_LINE_BYTES} bytes (${this.buffer.length} retained)`,
+					);
+					this.buffer = Buffer.alloc(0);
+				}
+				return;
+			}
+			if (lineEnd > MAX_LINE_BYTES) {
+				// Breach (b): a complete line longer than the cap, whether or
+				// not its newline arrived in this chunk — the skip boundary IS
+				// the newline just found (discard [0..lineEnd] inclusive).
+				this.handlers.onDropped?.(
+					"line-too-long",
+					`line exceeded ${MAX_LINE_BYTES} bytes (${lineEnd})`,
+				);
+				this.buffer = Buffer.from(this.buffer.subarray(lineEnd + 1));
+				continue;
+			}
 			const line = this.buffer.subarray(0, lineEnd).toString("utf8").trim();
 			// Copy the remainder so a retained subarray does not pin the chunk.
 			this.buffer = Buffer.from(this.buffer.subarray(lineEnd + 1));
@@ -197,7 +253,10 @@ export class ProtocolReader {
 		for (const [id, entry] of this.pending) {
 			clearTimeout(entry.timer);
 			this.pending.delete(id);
-			entry.resolve({ error: reason });
+			// `code` is the machine-readable worker-death marker, matching the
+			// worker's own {error, code} envelope convention so callers branch
+			// on a stable key instead of string-matching the human `reason`.
+			entry.resolve({ error: reason, code: "WORKER_EXITED" });
 		}
 	}
 

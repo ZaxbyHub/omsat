@@ -19,6 +19,14 @@ export interface PidRecord {
 	 */
 	start_time: string;
 	exe: string;
+	/**
+	 * Owning app-instance token (issue #37 F-006): each app launch mints a
+	 * fresh token; cleanup NEVER kills a record stamped with the CURRENT
+	 * session's token (the restart window can re-write a record for a worker
+	 * this instance is about to manage). Records from a pre-token build fail
+	 * parse and are removed — never killed (fail-safe direction).
+	 */
+	session_token: string;
 }
 
 /** Bounded-wait knobs for the kill escalation (overridable in tests). */
@@ -31,8 +39,13 @@ export interface EscalationOpts {
 
 export interface LifecycleDeps {
 	platform: NodeJS.Platform;
-	/** Runs a shell command; returns trimmed stdout, or null on any failure. */
-	exec(command: string): string | null;
+	/**
+	 * Runs a shell command asynchronously (issue #37 F-013): resolves to
+	 * trimmed stdout, or null on any failure. Identity capture happens off the
+	 * Electron main thread — a hung PowerShell must never block event loop
+	 * dispatch, only the awaiting capture.
+	 */
+	exec(command: string): Promise<string | null>;
 	/** Reads a UTF-8 text file; null on any error (missing, EACCES, ...). */
 	readTextFile(path: string): string | null;
 	fileExists(path: string): boolean;
@@ -73,7 +86,9 @@ export function parsePidRecord(raw: string): PidRecord | null {
 			typeof cand.start_time !== "string" ||
 			cand.start_time.length === 0 ||
 			typeof cand.exe !== "string" ||
-			cand.exe.length === 0
+			cand.exe.length === 0 ||
+			typeof cand.session_token !== "string" ||
+			cand.session_token.length === 0
 		) {
 			return null;
 		}
@@ -81,6 +96,7 @@ export function parsePidRecord(raw: string): PidRecord | null {
 			pid: cand.pid,
 			start_time: cand.start_time,
 			exe: cand.exe,
+			session_token: cand.session_token,
 		};
 	} catch {
 		return null;
@@ -104,10 +120,10 @@ export interface ProcessIdentity {
  * darwin → `ps -o command=` first token + `ps -o lstart=`. Any read failure
  * yields null fields, which callers MUST treat as unverifiable → never kill.
  */
-export function captureProcessIdentity(
+export async function captureProcessIdentity(
 	pid: number,
 	deps: LifecycleDeps,
-): ProcessIdentity {
+): Promise<ProcessIdentity> {
 	// Defensive: every current caller passes a validated positive pid, but a
 	// malformed one here would build nonsense /proc paths or shell commands.
 	if (!Number.isInteger(pid) || pid <= 0) {
@@ -117,7 +133,7 @@ export function captureProcessIdentity(
 		// wmic is deprecated/removed (Win11 24H2+) — PowerShell only.
 		// Get-Process exposes StartTime (CreationDate is the CIM/WMI property
 		// name and is NOT present on the process object).
-		const out = deps.exec(
+		const out = await deps.exec(
 			`powershell -NoProfile -Command "$p = Get-Process -Id ${pid}; $p.Path; $p.StartTime.ToUniversalTime().ToString('o')"`,
 		);
 		if (out === null) return { exe: null, startTime: null };
@@ -151,8 +167,8 @@ export function captureProcessIdentity(
 	}
 
 	// darwin (and other POSIX without /proc): ps in wall-clock text domain.
-	const exe = deps.exec(`ps -o command= -p ${pid}`);
-	const startTime = deps.exec(`ps -o lstart= -p ${pid}`);
+	const exe = await deps.exec(`ps -o command= -p ${pid}`);
+	const startTime = await deps.exec(`ps -o lstart= -p ${pid}`);
 	const exeToken = exe !== null ? (exe.split(/\s+/)[0] ?? null) : null;
 	return { exe: exeToken, startTime };
 }
@@ -170,12 +186,12 @@ export type IdentityVerdict = "verified" | "mismatch" | "unverifiable";
  * Compares a stored record against the live process. `mismatch` and
  * `unverifiable` BOTH forbid killing; they are distinguished only for logs.
  */
-export function verifyPidIdentity(
+export async function verifyPidIdentity(
 	record: PidRecord,
 	deps: LifecycleDeps,
-): IdentityVerdict {
+): Promise<IdentityVerdict> {
 	if (!deps.isProcessAlive(record.pid)) return "mismatch";
-	const live = captureProcessIdentity(record.pid, deps);
+	const live = await captureProcessIdentity(record.pid, deps);
 	if (live.exe === null || live.startTime === null) return "unverifiable";
 
 	if (deps.platform === "win32") {
@@ -246,9 +262,11 @@ async function waitUntilGone(
 export async function cleanupStaleWorker(opts: {
 	pidFile: string;
 	deps: LifecycleDeps;
+	/** Session token of the CURRENT app instance (issue #37 F-006). */
+	currentSessionToken: string;
 	escalation?: EscalationOpts;
 }): Promise<{ killed: boolean; reason: string }> {
-	const { pidFile, deps } = opts;
+	const { pidFile, deps, currentSessionToken } = opts;
 	const esc = { ...ESCALATION_DEFAULTS, ...(opts.escalation ?? {}) };
 	const removeStale = (reason: string): { killed: boolean; reason: string } => {
 		try {
@@ -266,7 +284,16 @@ export async function cleanupStaleWorker(opts: {
 	const record = parsePidRecord(raw);
 	if (record === null) return removeStale("unparseable or legacy pid record");
 
-	const verdict = verifyPidIdentity(record, deps);
+	// Session-token guard (issue #37 F-006): a record stamped with THIS
+	// instance's token is never a cross-session orphan. The restart window
+	// (a fresh record written by this instance during a kill escalation)
+	// must survive the follow-up cleanup — placed BEFORE identity
+	// verification so neither the exec probes nor any kill path can run.
+	if (record.session_token === currentSessionToken) {
+		return { killed: false, reason: "current-session" };
+	}
+
+	const verdict = await verifyPidIdentity(record, deps);
 	if (verdict !== "verified") {
 		return removeStale(`identity ${verdict} for pid ${record.pid}`);
 	}
@@ -280,8 +307,8 @@ export async function cleanupStaleWorker(opts: {
 	// worker dies mid-escalation and its PID is recycled — every SUBSEQUENT
 	// signal therefore re-verifies the target's identity first and stops the
 	// escalation if the pid now belongs to someone else.
-	const targetStillOurs = (): boolean =>
-		verifyPidIdentity(record, deps) === "verified";
+	const targetStillOurs = async (): Promise<boolean> =>
+		(await verifyPidIdentity(record, deps)) === "verified";
 	const stopEscalation = (): { killed: boolean; reason: string } => {
 		deps.info(
 			`[Main] Previous-session worker ${record.pid} exited during escalation (or PID replaced) — no further signals sent`,
@@ -302,7 +329,7 @@ export async function cleanupStaleWorker(opts: {
 		// The verified record was written by a previous run of THIS app, which
 		// (post-fix) spawned its worker detached — the negative-PID forms are
 		// guarded by that spawn mode (AC2). Pre-upgrade records never get here.
-		if (!targetStillOurs()) return stopEscalation();
+		if (!(await targetStillOurs())) return stopEscalation();
 		let groupTermDelivered = true;
 		try {
 			deps.killProcessGroup(record.pid, "SIGTERM");
@@ -316,7 +343,7 @@ export async function cleanupStaleWorker(opts: {
 				reason: groupTermDelivered ? "group-sigterm" : "sigterm",
 			};
 		}
-		if (!targetStillOurs()) return stopEscalation();
+		if (!(await targetStillOurs())) return stopEscalation();
 		let groupKillDelivered = true;
 		try {
 			deps.killProcessGroup(record.pid, "SIGKILL");
@@ -340,8 +367,8 @@ export async function cleanupStaleWorker(opts: {
 	}
 	// Windows: taskkill /F /T is tree-correct for a verified pid — but only
 	// for OUR pid, never for a recycled one.
-	if (!targetStillOurs()) return stopEscalation();
-	const taskkillOutput = deps.exec(`taskkill /F /T /PID ${record.pid}`);
+	if (!(await targetStillOurs())) return stopEscalation();
+	const taskkillOutput = await deps.exec(`taskkill /F /T /PID ${record.pid}`);
 	if (taskkillOutput === null) {
 		// taskkill failed (process gone between verify and kill, or blocked).
 		// Keep the record: if the worker is still alive the next session can

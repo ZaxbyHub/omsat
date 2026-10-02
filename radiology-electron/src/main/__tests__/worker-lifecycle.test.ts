@@ -73,7 +73,7 @@ function makeDeps(opts?: {
 		signals,
 		warnings,
 		infos,
-		exec(command: string): string | null {
+		async exec(command: string): Promise<string | null> {
 			execCalls.push(command);
 			const results = opts?.execResults ?? {};
 			for (const key of Object.keys(results)) {
@@ -156,11 +156,11 @@ describe('cleanupStaleWorker (pid identity guard)', () => {
 			},
 			files: new Map([
 				// Recorded worker: python.exe at a different start time.
-				[PID_FILE, serializePidRecord({ pid: 4242, start_time: '2026-09-20T08:00:00.000Z', exe: 'C:\\app\\python-runtime\\python.exe' })],
+				[PID_FILE, serializePidRecord({ pid: 4242, start_time: '2026-09-20T08:00:00.000Z', exe: 'C:\\app\\python-runtime\\python.exe', session_token: 'prev-session' })],
 			]),
 		});
 
-		const result = await cleanupStaleWorker({ pidFile: PID_FILE, deps });
+		const result = await cleanupStaleWorker({ pidFile: PID_FILE, deps, currentSessionToken: 'cur-session' });
 
 		expect(result.killed).toBe(false);
 		// The identity PROBE may call PowerShell, but no kill command may run.
@@ -176,13 +176,13 @@ describe('cleanupStaleWorker (pid identity guard)', () => {
 			platform: 'linux',
 			processes: new Map([[777, proc(777, '/usr/bin/python3', '999999999')]]),
 			files: new Map([
-				[PID_FILE, serializePidRecord({ pid: 777, start_time: '999999999', exe: '/app/runtime/python3' })],
+				[PID_FILE, serializePidRecord({ pid: 777, start_time: '999999999', exe: '/app/runtime/python3', session_token: 'prev-session' })],
 				['/proc/777/stat', `777 (some comm name) ${stat}`],
 				['/proc/777/cmdline', '/usr/bin/python3\0'],
 			]),
 		});
 
-		const result = await cleanupStaleWorker({ pidFile: PID_FILE, deps });
+		const result = await cleanupStaleWorker({ pidFile: PID_FILE, deps, currentSessionToken: 'cur-session' });
 
 		expect(result.killed).toBe(false);
 		expect(deps.signals.filter((s) => !s.group && s.signal !== 0)).toStrictEqual([]);
@@ -199,11 +199,11 @@ describe('cleanupStaleWorker (pid identity guard)', () => {
 					'C:\\app\\python-runtime\\python.exe\n2026-09-21T10:00:01.000Z',
 			},
 			files: new Map([
-				[PID_FILE, serializePidRecord({ pid: 500, start_time: '2026-09-21T10:00:00.000Z', exe: 'C:\\app\\python-runtime\\python.exe' })],
+				[PID_FILE, serializePidRecord({ pid: 500, start_time: '2026-09-21T10:00:00.000Z', exe: 'C:\\app\\python-runtime\\python.exe', session_token: 'prev-session' })],
 			]),
 		});
 
-		const result = await cleanupStaleWorker({ pidFile: PID_FILE, deps });
+		const result = await cleanupStaleWorker({ pidFile: PID_FILE, deps, currentSessionToken: 'cur-session' });
 
 		expect(result.killed).toBe(false);
 		expect(deps.execCalls.filter((c) => c.includes('taskkill'))).toStrictEqual([]);
@@ -221,11 +221,11 @@ describe('cleanupStaleWorker (pid identity guard)', () => {
 				'taskkill /F /T /PID 600': 'SUCCESS: The process with PID 600 (child of PID 1) has been terminated.',
 			},
 			files: new Map([
-				[PID_FILE, serializePidRecord({ pid: 600, start_time: '2026-09-01T00:00:00.000Z', exe: 'C:\\app\\python-runtime\\python.exe' })],
+				[PID_FILE, serializePidRecord({ pid: 600, start_time: '2026-09-01T00:00:00.000Z', exe: 'C:\\app\\python-runtime\\python.exe', session_token: 'prev-session' })],
 			]),
 		});
 
-		const result = await cleanupStaleWorker({ pidFile: PID_FILE, deps });
+		const result = await cleanupStaleWorker({ pidFile: PID_FILE, deps, currentSessionToken: 'cur-session' });
 
 		expect(result.killed).toBe(true);
 		expect(result.reason).toBe('taskkill');
@@ -244,11 +244,11 @@ describe('cleanupStaleWorker (pid identity guard)', () => {
 				// No taskkill key: the exec stub returns null = command failure.
 			},
 			files: new Map([
-				[PID_FILE, serializePidRecord({ pid: 610, start_time: '2026-09-01T00:00:00.000Z', exe: 'C:\\app\\python-runtime\\python.exe' })],
+				[PID_FILE, serializePidRecord({ pid: 610, start_time: '2026-09-01T00:00:00.000Z', exe: 'C:\\app\\python-runtime\\python.exe', session_token: 'prev-session' })],
 			]),
 		});
 
-		const result = await cleanupStaleWorker({ pidFile: PID_FILE, deps });
+		const result = await cleanupStaleWorker({ pidFile: PID_FILE, deps, currentSessionToken: 'cur-session' });
 
 		expect(result.killed).toBe(false);
 		expect(result.reason).toBe('taskkill-failed');
@@ -262,13 +262,13 @@ describe('cleanupStaleWorker (pid identity guard)', () => {
 			platform: 'linux',
 			processes: new Map([[800, proc(800, '/app/runtime/python3', '424242')]]),
 			files: new Map([
-				[PID_FILE, serializePidRecord({ pid: 800, start_time: '424242', exe: '/app/runtime/python3' })],
+				[PID_FILE, serializePidRecord({ pid: 800, start_time: '424242', exe: '/app/runtime/python3', session_token: 'prev-session' })],
 				['/proc/800/stat', `800 (python3) ${stat}`],
 				['/proc/800/cmdline', '/app/runtime/python3\0'],
 			]),
 		});
 
-		const result = await cleanupStaleWorker({ pidFile: PID_FILE, deps });
+		const result = await cleanupStaleWorker({ pidFile: PID_FILE, deps, currentSessionToken: 'cur-session' });
 
 		expect(result.killed).toBe(true);
 		const kills = deps.signals.filter((s) => s.signal !== 0);
@@ -276,6 +276,61 @@ describe('cleanupStaleWorker (pid identity guard)', () => {
 		expect(kills[0]).toMatchObject({ pid: 800, signal: 'SIGTERM', group: false });
 		expect(kills[1]).toMatchObject({ pid: 800, signal: 'SIGTERM', group: true });
 		expect(kills[2]).toMatchObject({ pid: 800, signal: 'SIGKILL', group: true });
+	});
+
+	it('cleanup never kills a current-session pid record (session_token guard)', async () => {
+		// Issue #37 F-006: a record stamped with THIS instance's token is never
+		// a cross-session orphan — the restart window (a fresh record written
+		// by this instance during a kill escalation) must survive the
+		// follow-up cleanup of the SAME instance.
+		const deps = makeDeps({
+			platform: 'win32',
+			processes: new Map([[630, proc(630, 'C:\\app\\python-runtime\\python.exe', '2026-09-01T00:00:00.000Z')]]),
+			// A FULLY verifiable identity plus a working taskkill: without the
+			// session guard this record WOULD be killed — the guard is the only
+			// thing standing between it and the kill path.
+			execResults: {
+				'Get-Process -Id 630':
+					'C:\\app\\python-runtime\\python.exe\n2026-09-01T00:00:00.000Z',
+				'taskkill /F /T /PID 630': 'SUCCESS: The process with PID 630 has been terminated.',
+			},
+			files: new Map([
+				[PID_FILE, serializePidRecord({ pid: 630, start_time: '2026-09-01T00:00:00.000Z', exe: 'C:\\app\\python-runtime\\python.exe', session_token: 'this-session' })],
+			]),
+		});
+
+		const result = await cleanupStaleWorker({ pidFile: PID_FILE, deps, currentSessionToken: 'this-session' });
+
+		expect(result.killed).toBe(false);
+		expect(result.reason).toBe('current-session');
+		// No kill command, no signal, no identity probe (the guard runs BEFORE
+		// verifyPidIdentity), and the record is RETAINED.
+		expect(deps.execCalls).toStrictEqual([]);
+		expect(deps.signals).toStrictEqual([]);
+		expect(deps.unlinked).toStrictEqual([]);
+	});
+
+	it('cleanup still kills a previous-session record with a different session_token (base-parity guard)', async () => {
+		// The twin of the guard test: identical setup, DIFFERENT token — the
+		// startup cleanup of a legit previous-session worker must still kill.
+		const deps = makeDeps({
+			platform: 'win32',
+			processes: new Map([[631, proc(631, 'C:\\app\\python-runtime\\python.exe', '2026-09-01T00:00:00.000Z')]]),
+			execResults: {
+				'Get-Process -Id 631':
+					'C:\\app\\python-runtime\\python.exe\n2026-09-01T00:00:00.000Z',
+				'taskkill /F /T /PID 631': 'SUCCESS: The process with PID 631 has been terminated.',
+			},
+			files: new Map([
+				[PID_FILE, serializePidRecord({ pid: 631, start_time: '2026-09-01T00:00:00.000Z', exe: 'C:\\app\\python-runtime\\python.exe', session_token: 'previous-session' })],
+			]),
+		});
+
+		const result = await cleanupStaleWorker({ pidFile: PID_FILE, deps, currentSessionToken: 'this-session' });
+
+		expect(result.killed).toBe(true);
+		expect(result.reason).toBe('taskkill');
+		expect(deps.execCalls.join('\n')).toMatch(/taskkill \/F \/T \/PID 631/);
 	});
 });
 
@@ -506,7 +561,7 @@ describe('POSIX process groups', () => {
 
 describe('worker pid file record', () => {
 	it('pid file schema round-trips pid, start_time, exe and rejects everything else', () => {
-		const record = { pid: 1234, start_time: '2026-09-21T10:00:00.000Z', exe: 'C:\\app\\python.exe' };
+		const record = { pid: 1234, start_time: '2026-09-21T10:00:00.000Z', exe: 'C:\\app\\python.exe', session_token: 'session-a' };
 		expect(parsePidRecord(serializePidRecord(record))).toStrictEqual(record);
 
 		// Legacy bare-pid file (pre-upgrade) and garbage are NOT the schema.
@@ -517,6 +572,11 @@ describe('worker pid file record', () => {
 		expect(parsePidRecord('{"pid": -1, "start_time": "x", "exe": "y"}')).toBeNull();
 		expect(parsePidRecord('{"pid": 1, "start_time": "", "exe": "y"}')).toBeNull();
 		expect(parsePidRecord('{"pid": 1, "start_time": "x", "exe": ""}')).toBeNull();
+		// Pre-token record (issue #37 F-006): all base fields valid but the
+		// session token missing — fails parse, so the cleanup path deletes it
+		// without killing (fail-safe: never kill an unverifiable owner).
+		expect(parsePidRecord('{"pid": 1, "start_time": "x", "exe": "y"}')).toBeNull();
+		expect(parsePidRecord('{"pid": 1, "start_time": "x", "exe": "y", "session_token": ""}')).toBeNull();
 		expect(parsePidRecord('not json at all')).toBeNull();
 	});
 
@@ -527,7 +587,7 @@ describe('worker pid file record', () => {
 				processes: new Map([[4242, proc(4242, 'python3', '1')]]),
 				files: new Map([[PID_FILE, raw]]),
 			});
-			const result = await cleanupStaleWorker({ pidFile: PID_FILE, deps });
+			const result = await cleanupStaleWorker({ pidFile: PID_FILE, deps, currentSessionToken: 'cur-session' });
 			expect(result.killed).toBe(false);
 			expect(deps.unlinked).toStrictEqual([PID_FILE]);
 			expect(deps.warnings.join('\n')).toMatch(/NOT killed/);
@@ -539,19 +599,19 @@ describe('worker pid file record', () => {
 			platform: 'linux',
 			processes: new Map([[810, proc(810, '/app/runtime/python3', '424242')]]),
 			files: new Map([
-				[PID_FILE, serializePidRecord({ pid: 810, start_time: '424242', exe: '/app/runtime/python3' })],
+				[PID_FILE, serializePidRecord({ pid: 810, start_time: '424242', exe: '/app/runtime/python3', session_token: 'prev-session' })],
 				// /proc files deliberately absent → identity unreadable.
 			]),
 		});
 
-		const result = await cleanupStaleWorker({ pidFile: PID_FILE, deps });
+		const result = await cleanupStaleWorker({ pidFile: PID_FILE, deps, currentSessionToken: 'cur-session' });
 
 		expect(result.killed).toBe(false);
 		expect(deps.signals.filter((s) => !s.group && s.signal !== 0)).toStrictEqual([]);
 		expect(deps.unlinked).toStrictEqual([PID_FILE]);
 	});
 
-	it('darwin identity captures command token and lstart in one wall-clock domain', () => {
+	it('darwin identity captures command token and lstart in one wall-clock domain', async () => {
 		const deps = makeDeps({
 			platform: 'darwin',
 			processes: new Map([[700, proc(700, '/app/runtime/python3', 'Sun Sep 20 10:00:00 2026')]]),
@@ -560,20 +620,20 @@ describe('worker pid file record', () => {
 				'ps -o lstart= -p 700': 'Sun Sep 20 10:00:00 2026',
 			},
 		});
-		const identity = captureProcessIdentity(700, deps);
+		const identity = await captureProcessIdentity(700, deps);
 		expect(identity).toStrictEqual({
 			exe: '/app/runtime/python3',
 			startTime: 'Sun Sep 20 10:00:00 2026',
 		});
 
-		const verified = verifyPidIdentity(
-			{ pid: 700, start_time: 'Sun Sep 20 10:00:00 2026', exe: '/app/runtime/python3' },
+		const verified = await verifyPidIdentity(
+			{ pid: 700, start_time: 'Sun Sep 20 10:00:00 2026', exe: '/app/runtime/python3', session_token: 'prev-session' },
 			deps,
 		);
 		expect(verified).toBe('verified');
 	});
 
-	it('linux stat parser survives comm containing spaces and parens', () => {
+	it('linux stat parser survives comm containing spaces and parens', async () => {
 		const statBody = Array.from({ length: 30 }, (_, i) => (i === 19 ? '987654' : `f${i}`)).join(' ');
 		const deps = makeDeps({
 			platform: 'linux',
@@ -584,9 +644,9 @@ describe('worker pid file record', () => {
 			]),
 			processes: new Map([[950, proc(950, '/app/runtime/python3', '987654')]]),
 		});
-		const identity = captureProcessIdentity(950, deps);
+		const identity = await captureProcessIdentity(950, deps);
 		expect(identity.startTime).toBe('987654');
-		expect(verifyPidIdentity({ pid: 950, start_time: '987654', exe: '/app/runtime/python3' }, deps)).toBe('verified');
+		expect(await verifyPidIdentity({ pid: 950, start_time: '987654', exe: '/app/runtime/python3', session_token: 'prev-session' }, deps)).toBe('verified');
 	});
 });
 
@@ -690,11 +750,11 @@ describe('windows identity probe (real API contract)', () => {
 		expect(commandLine).not.toMatch(/CreationDate/);
 	});
 
-	it.runIf(process.platform === 'win32')('captureProcessIdentity reads a REAL live process on Windows end to end', () => {
+	it.runIf(process.platform === 'win32')('captureProcessIdentity reads a REAL live process on Windows end to end', async () => {
 		const { execSync: realExec } = require('node:child_process') as typeof import('node:child_process');
 		const realDeps: LifecycleDeps = {
 			platform: 'win32',
-			exec: (command) => {
+			exec: async (command) => {
 				try {
 					return realExec(command, { windowsHide: true, stdio: 'pipe' }).toString().trim();
 				} catch {
@@ -713,13 +773,13 @@ describe('windows identity probe (real API contract)', () => {
 			warn: () => {},
 			info: () => {},
 		};
-		const identity = captureProcessIdentity(process.pid, realDeps);
+		const identity = await captureProcessIdentity(process.pid, realDeps);
 		expect(identity.exe).toBeTruthy(); // this test process's own image path
 		expect(identity.startTime).not.toBeNull();
 		expect(Number.isFinite(Date.parse(identity.startTime as string))).toBe(true); // UTC ISO-8601
 		// The captured identity verifies against itself through the real probe.
-		const verdict = verifyPidIdentity(
-			{ pid: process.pid, start_time: identity.startTime as string, exe: identity.exe as string },
+		const verdict = await verifyPidIdentity(
+			{ pid: process.pid, start_time: identity.startTime as string, exe: identity.exe as string, session_token: 'live-session' },
 			realDeps,
 		);
 		expect(verdict).toBe('verified');
@@ -816,7 +876,7 @@ describe('cleanup failure accounting (review follow-ups)', () => {
 			platform: 'linux',
 			processes: new Map([[820, proc(820, '/app/runtime/python3', '777777')]]),
 			files: new Map([
-				[PID_FILE, serializePidRecord({ pid: 820, start_time: '777777', exe: '/app/runtime/python3' })],
+				[PID_FILE, serializePidRecord({ pid: 820, start_time: '777777', exe: '/app/runtime/python3', session_token: 'prev-session' })],
 				['/proc/820/stat', `820 (python3) ${stat}`],
 				['/proc/820/cmdline', '/app/runtime/python3\0'],
 			]),
@@ -827,7 +887,7 @@ describe('cleanup failure accounting (review follow-ups)', () => {
 			if (signal === 'SIGTERM') throw new Error('ESRCH: no such process');
 		};
 
-		const result = await cleanupStaleWorker({ pidFile: PID_FILE, deps });
+		const result = await cleanupStaleWorker({ pidFile: PID_FILE, deps, currentSessionToken: 'cur-session' });
 
 		expect(result.killed).toBe(false);
 		expect(result.reason).toBe('died before signal');
@@ -841,7 +901,7 @@ describe('cleanup failure accounting (review follow-ups)', () => {
 			platform: 'linux',
 			processes: new Map([[830, proc(830, '/app/runtime/python3', '888888')]]),
 			files: new Map([
-				[PID_FILE, serializePidRecord({ pid: 830, start_time: '888888', exe: '/app/runtime/python3' })],
+				[PID_FILE, serializePidRecord({ pid: 830, start_time: '888888', exe: '/app/runtime/python3', session_token: 'prev-session' })],
 				['/proc/830/stat', `830 (python3) ${stat}`],
 				['/proc/830/cmdline', '/app/runtime/python3\0'],
 			]),
@@ -851,7 +911,7 @@ describe('cleanup failure accounting (review follow-ups)', () => {
 			deps.signals.push({ pid, signal, group: true });
 		};
 
-		const result = await cleanupStaleWorker({ pidFile: PID_FILE, deps });
+		const result = await cleanupStaleWorker({ pidFile: PID_FILE, deps, currentSessionToken: 'cur-session' });
 
 		expect(result.killed).toBe(false);
 		expect(result.reason).toBe('survived-escalation');
@@ -866,11 +926,11 @@ describe('cleanup failure accounting (review follow-ups)', () => {
 			// Probe returns only the creation line (Path empty/filtered out).
 			execResults: { 'Get-Process -Id 620': '2026-09-01T00:00:00.000Z' },
 			files: new Map([
-				[PID_FILE, serializePidRecord({ pid: 620, start_time: '2026-09-01T00:00:00.000Z', exe: 'C:\\app\\python.exe' })],
+				[PID_FILE, serializePidRecord({ pid: 620, start_time: '2026-09-01T00:00:00.000Z', exe: 'C:\\app\\python.exe', session_token: 'prev-session' })],
 			]),
 		});
 
-		const result = await cleanupStaleWorker({ pidFile: PID_FILE, deps });
+		const result = await cleanupStaleWorker({ pidFile: PID_FILE, deps, currentSessionToken: 'cur-session' });
 
 		expect(result.killed).toBe(false);
 		expect(deps.execCalls.filter((c) => c.includes('taskkill'))).toStrictEqual([]);
@@ -883,13 +943,13 @@ describe('cleanup failure accounting (review follow-ups)', () => {
 				platform: 'linux',
 				processes: new Map([[840, proc(840, '/app/runtime/python3', '999999')]]),
 				files: new Map([
-					[PID_FILE, serializePidRecord({ pid: 840, start_time: '999999', exe: '/app/runtime/python3' })],
+					[PID_FILE, serializePidRecord({ pid: 840, start_time: '999999', exe: '/app/runtime/python3', session_token: 'prev-session' })],
 					['/proc/840/stat', statBody],
 					['/proc/840/cmdline', '/app/runtime/python3\0'],
 				]),
 			});
 
-			const result = await cleanupStaleWorker({ pidFile: PID_FILE, deps });
+			const result = await cleanupStaleWorker({ pidFile: PID_FILE, deps, currentSessionToken: 'cur-session' });
 
 			expect(result.killed).toBe(false);
 			expect(deps.signals.filter((s) => !s.group && s.signal !== 0)).toStrictEqual([]);
@@ -996,7 +1056,7 @@ describe('PID-recycling guard (final-critic CS-1)', () => {
 			// The ORIGINAL worker; its PID gets recycled mid-escalation.
 			processes: new Map([[850, proc(850, '/app/runtime/python3', originalStart)]]),
 			files: new Map([
-				[PID_FILE, serializePidRecord({ pid: 850, start_time: originalStart, exe: '/app/runtime/python3' })],
+				[PID_FILE, serializePidRecord({ pid: 850, start_time: originalStart, exe: '/app/runtime/python3', session_token: 'prev-session' })],
 				['/proc/850/stat', stat()],
 				['/proc/850/cmdline', '/app/runtime/python3'],
 			]),
@@ -1012,7 +1072,7 @@ describe('PID-recycling guard (final-critic CS-1)', () => {
 			if (signal === 'SIGTERM') currentStart = recycledStart;
 		};
 
-		const result = await cleanupStaleWorker({ pidFile: PID_FILE, deps });
+		const result = await cleanupStaleWorker({ pidFile: PID_FILE, deps, currentSessionToken: 'cur-session' });
 
 		// Escalation must stop BEFORE any group signal hits the recycled PID.
 		expect(result.killed).toBe(true);
@@ -1027,7 +1087,7 @@ describe('PID-recycling guard (final-critic CS-1)', () => {
 			platform: 'linux',
 			processes: new Map([[860, proc(860, '/app/runtime/python3', start)]]),
 			files: new Map([
-				[PID_FILE, serializePidRecord({ pid: 860, start_time: start, exe: '/app/runtime/python3' })],
+				[PID_FILE, serializePidRecord({ pid: 860, start_time: start, exe: '/app/runtime/python3', session_token: 'prev-session' })],
 				['/proc/860/stat', `860 (python3) ${stat}`],
 				['/proc/860/cmdline', '/app/runtime/python3'],
 			]),
@@ -1043,9 +1103,68 @@ describe('PID-recycling guard (final-critic CS-1)', () => {
 			}
 		};
 
-		const result = await cleanupStaleWorker({ pidFile: PID_FILE, deps });
+		const result = await cleanupStaleWorker({ pidFile: PID_FILE, deps, currentSessionToken: 'cur-session' });
 
 		expect(result.killed).toBe(true);
 		expect(result.reason).toBe('exited-during-escalation');
+	});
+});
+
+// ---------------------------------------------------------------------------
+// AC: async identity capture (issue #37 F-013)
+// ---------------------------------------------------------------------------
+
+describe('async identity capture (issue #37 F-013)', () => {
+	it('identity capture is async: a pending exec never blocks and settles with the parsed identity', async () => {
+		// A PowerShell probe that never returns until released: the capture
+		// must return a Promise immediately (the old synchronous form returned
+		// a fully-resolved value) and settle only when the exec does.
+		let releaseExec: (value: string) => void = () => {};
+		const gate = new Promise<string>((resolve) => {
+			releaseExec = resolve;
+		});
+		const deps = makeDeps({
+			platform: 'win32',
+			processes: new Map([[640, proc(640, 'C:\\app\\python-runtime\\python.exe', '2026-01-01T00:00:00.000Z')]]),
+		});
+		deps.exec = (command: string) => {
+			deps.execCalls.push(command);
+			return gate.then((out) => out);
+		};
+
+		const pendingIdentity = captureProcessIdentity(640, deps);
+		expect(pendingIdentity instanceof Promise).toBe(true);
+
+		let settled = false;
+		void pendingIdentity.then(() => {
+			settled = true;
+		});
+
+		// While the exec is pending, the capture has neither blocked the
+		// caller nor resolved early.
+		await new Promise((r) => setTimeout(r, 10));
+		expect(settled).toBe(false);
+
+		releaseExec('C:\\app\\python-runtime\\python.exe\n2026-01-01T00:00:00.000Z');
+		const identity = await pendingIdentity;
+		expect(identity).toStrictEqual({
+			exe: 'C:\\app\\python-runtime\\python.exe',
+			startTime: '2026-01-01T00:00:00.000Z',
+		});
+		expect(deps.execCalls.length).toBe(1);
+	});
+
+	it('identity capture is async: an exec failure (the production wrapper resolves null) still yields null identity fields', async () => {
+		// Parity with the pre-fix behavior: a FAILED command (the wrapper's
+		// null form) produces { exe: null, startTime: null } — callers treat
+		// that as unverifiable and never kill.
+		const deps = makeDeps({
+			platform: 'darwin',
+			processes: new Map([[701, proc(701, '/app/runtime/python3', 'Sun Sep 20 10:00:00 2026')]]),
+		});
+		deps.exec = () => Promise.resolve(null);
+
+		const identity = await captureProcessIdentity(701, deps);
+		expect(identity).toStrictEqual({ exe: null, startTime: null });
 	});
 });
