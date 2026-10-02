@@ -225,7 +225,7 @@ describe("PR #28 review regressions", () => {
 	});
 });
 
-describe("worker-crash envelope tolerance (issue #37 F-018)", () => {
+describe("worker-crash envelope tolerance (issue #37 F-024/F-027)", () => {
 	it("a worker-crash error envelope with a live pending request drops through unknown-id without touching it and never throws", () => {
 		// The worker dying mid-flight can emit an `error` envelope carrying
 		// the pseudo-id "worker-crash" (not any pending request's id). Event

@@ -1495,25 +1495,25 @@ function startWorkerHealthCheck(): void {
 		const worker = workerState.activeWorker();
 		const reader = workerState.activeReader();
 		if (worker?.stdin && reader) {
-				try {
-					// Correlated ping (issue #12): the pong resolves its own request;
-					// a dropped/timed-out ping only logs, it never affects transcribes.
-					const ping = reader.createRequest({
-						timeoutMs: PING_TIMEOUT_MS,
-						// Permissive shape guard (issue #37 F-022): the pong is an
-						// object payload; a non-object can only come from a foreign
-						// producer. Deliberately NOT a schema re-validation.
-						validate: (p) => typeof p === "object" && p !== null,
-						onTimeout: () => {
-							console.warn("[Main] Worker health check timed out (no pong)");
-						},
-					});
-					// Tiny control-plane frame (one small line, inside this
-					// try/catch): the synchronous write is deliberate — the
-					// drain-aware path (issue #37 F-017) applies to the bulk
-					// audio frames only.
-					worker.stdin.write(encodeRequest(ping.id, "ping"));
-				} catch (e) {
+			try {
+				// Correlated ping (issue #12): the pong resolves its own request;
+				// a dropped/timed-out ping only logs, it never affects transcribes.
+				const ping = reader.createRequest({
+					timeoutMs: PING_TIMEOUT_MS,
+					// Permissive shape guard (issue #37 F-022): the pong is an
+					// object payload; a non-object can only come from a foreign
+					// producer. Deliberately NOT a schema re-validation.
+					validate: (p) => typeof p === "object" && p !== null,
+					onTimeout: () => {
+						console.warn("[Main] Worker health check timed out (no pong)");
+					},
+				});
+				// Tiny control-plane frame (one small line, inside this
+				// try/catch): the synchronous write is deliberate — the
+				// drain-aware path (issue #37 F-017) applies to the bulk
+				// audio frames only.
+				worker.stdin.write(encodeRequest(ping.id, "ping"));
+			} catch (e) {
 					console.error("[Main] Failed to ping worker:", e);
 				}
 		}
@@ -1631,12 +1631,23 @@ export async function writeToWorkerStdin(
 	chunk: Buffer | string,
 ): Promise<void> {
 	if (stream.write(chunk)) return;
-	await Promise.race([
-		once(stream, "drain"),
-		once(stream, "close").then(() => {
-			throw new Error("worker stdin closed before drain");
-		}),
-	]);
+	// The loser of the race must not strand its once() listeners on the
+	// stream: every backpressured frame would otherwise leave a permanent
+	// close/error listener pair behind (MaxListenersExceededWarning after
+	// ~10 transcribes). The AbortController detaches both waiters when the
+	// race settles; Promise.race has already attached handlers to the losing
+	// leg, so its post-abort AbortError rejection is swallowed.
+	const ac = new AbortController();
+	try {
+		await Promise.race([
+			once(stream, "drain", { signal: ac.signal }),
+			once(stream, "close", { signal: ac.signal }).then(() => {
+				throw new Error("worker stdin closed before drain");
+			}),
+		]);
+	} finally {
+		ac.abort();
+	}
 }
 
 /**
