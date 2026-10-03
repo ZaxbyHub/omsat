@@ -1,11 +1,13 @@
 /*
  * Startup staged-tmp sweep tests (issue #38 F-045, Electron side): pin the
- * REAL exported `sweepStagedTmpFiles` from ../index — no logic mirror. The
- * call-site wiring (cleanupPreviousSession -> sweepStagedTmpFiles) is pinned
- * structurally by the frozen acceptance check C4 and by review; this suite
- * pins the sweep's behavior against a seeded userData directory with the
- * real node:fs, following the stdin-backpressure suite's electron-mock
- * pattern (whenReady never settles, so no ready-time side effects run).
+ * REAL exported `sweepStagedTmpFiles` AND the wiring — `cleanupPreviousSession`
+ * must actually call it. The wiring test awaits the real
+ * cleanupPreviousSession (which also drives the real cleanupStaleWorker
+ * against the seeded temp userData); the frozen structural check C4 pins the
+ * literals' placement but cannot prove the call executes, so this suite is
+ * the load-bearing behavioral pin. electron is mocked with a
+ * never-settling whenReady (stdin-backpressure pattern) so no ready-time
+ * side effects run while the exported functions stay real.
  */
 
 import { describe, expect, it, vi } from "vitest";
@@ -40,7 +42,7 @@ vi.mock("@electron-toolkit/utils", () => ({
 }));
 
 // REAL production import.
-import { sweepStagedTmpFiles } from "../index";
+import { sweepStagedTmpFiles, cleanupPreviousSession } from "../index";
 
 const STAGED = ["worker.pid.tmp", "user_vocab.json.tmp", "warmup-complete.tmp"] as const;
 
@@ -68,6 +70,19 @@ describe("sweepStagedTmpFiles (real index.ts export)", () => {
 			// keep-me.tmp is the *.tmp-glob drift detector: the sweep is a
 			// fixed allowlist and must leave it in place.
 			expect(existsSync(join(electronMock.userData, name))).toBe(true);
+		}
+		rmSync(electronMock.userData, { recursive: true, force: true });
+	});
+
+	it("cleanupPreviousSession wiring: the real ready-path cleanup sweeps the staged set", async () => {
+		// Drives the real cleanupPreviousSession (real cleanupStaleWorker with
+		// the missing-pid noop path + the sweep). If the sweepStagedTmpFiles()
+		// call is ever removed from cleanupPreviousSession, this goes red even
+		// though every structural check stays green.
+		seed(STAGED);
+		await cleanupPreviousSession();
+		for (const name of STAGED) {
+			expect(existsSync(join(electronMock.userData, name))).toBe(false);
 		}
 		rmSync(electronMock.userData, { recursive: true, force: true });
 	});

@@ -183,6 +183,7 @@ class TestWarmupMigration:
                                     f"(cross-name migration is not warmup()'s job), "
                                     f"but it was removed. Directory contents: {os.listdir(temp_app_data)}"
                                 )
+
     def test_migration_skips_if_new_flag_already_exists(self, temp_app_data, monkeypatch):
         """Verify migration is skipped if new flag already exists."""
         # Openvino pin: the flag-vs-model mtime skip the test stages only runs

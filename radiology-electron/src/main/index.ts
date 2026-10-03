@@ -352,7 +352,10 @@ function reportProcessMetrics(): void {
 	}
 }
 
-async function cleanupPreviousSession(): Promise<void> {
+// Exported for the startup-tmp-sweep suite (writeToWorkerStdin precedent):
+// the wiring test awaits the real cleanupPreviousSession, which drives both
+// cleanupStaleWorker and the staged-tmp sweep.
+export async function cleanupPreviousSession(): Promise<void> {
 	await cleanupStaleWorker({
 		pidFile: getPidFile(),
 		deps: lifecycleDeps,
