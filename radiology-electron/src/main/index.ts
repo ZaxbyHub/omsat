@@ -263,7 +263,7 @@ function withErrorBoundary<A extends unknown[], T>(
 // The stale placeholder constant that used to sit here is gone: the pin of
 // record is EXPECTED_PYTHON_WORKER_HASH below, rewritten by
 // scripts/inject-worker-hash.js (PIN_PATTERN matches this exact declaration).
-const EXPECTED_PYTHON_WORKER_HASH = "65ddd66318e8c522247df9c343bcb310184d394896861973f58182ee33260465";
+const EXPECTED_PYTHON_WORKER_HASH = "85e817a40521c4630902223e709af84df7cb546587cec8d8dc80665d2f8cdcd8";
 
 // Helper function to verify Python worker script integrity
 async function verifyWorkerScriptIntegrity(
@@ -358,6 +358,36 @@ async function cleanupPreviousSession(): Promise<void> {
 		deps: lifecycleDeps,
 		currentSessionToken: SESSION_TOKEN,
 	});
+	// Startup .tmp sweep (issue #38 F-045): a kill between a staged write and
+	// its rename leaves durable debris no path previously removed. Both
+	// call sites run post-whenReady, so reading userData here is safe.
+	sweepStagedTmpFiles();
+}
+
+// Staged-write sibling names the main process and worker stage next to their
+// final files in userData (= the worker's app_data dir via
+// ELECTRON_USER_DATA_PATH). Fixed allowlist — deliberately NOT a *.tmp glob.
+const STAGED_TMP_FILES = [
+	"worker.pid.tmp",
+	"user_vocab.json.tmp",
+	"warmup-complete.tmp",
+] as const;
+
+// Exported for the startup-tmp-sweep suite (same pattern as writeToWorkerStdin):
+// the ready path itself is not driven in tests, so the real function is pinned
+// directly against a seeded userData dir.
+export function sweepStagedTmpFiles(): void {
+	const userData = app.getPath("userData");
+	for (const name of STAGED_TMP_FILES) {
+		try {
+			unlinkSync(join(userData, name));
+		} catch (err) {
+			const code = (err as NodeJS.ErrnoException).code;
+			if (code !== "ENOENT") {
+				console.warn(`[Main] startup tmp sweep skipped ${name}: ${code ?? err}`);
+			}
+		}
+	}
 }
 
 // Setup persistent file logging to userData for crash diagnostics — the

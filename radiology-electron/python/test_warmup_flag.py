@@ -2,7 +2,7 @@
 
 Tests:
 1. Warmup flag creation: Verify warmup() writes 'warmup-complete' flag file on success
-2. Migration: Verify old 'warmup_completed' flag is renamed to 'warmup-complete' if exists
+2. Migration: Verify warmup() leaves a same-dir old-name 'warmup_completed' flag in place (cross-name rename is owned by _migrate_legacy_startup_state; issue #38 single-owner contract)
 3. Skip on existing flag: Verify warmup() skips if flag exists and model unchanged
 4. Retry on failure: Verify warmup() retries up to 3 times on failure
 """
@@ -125,10 +125,17 @@ class TestWarmupFlagCreation:
 
 
 class TestWarmupMigration:
-    """Test migration of old warmup flag to new format."""
+    """Test warmup() behavior when an old-name flag sits in app_data_dir.
 
-    def test_migration_renames_old_flag_to_new(self, temp_app_data, monkeypatch):
-        """Verify old 'warmup_completed' flag is renamed to 'warmup-complete' if exists."""
+    Issue #38 single-owner contract: cross-name migration is owned by
+    _migrate_legacy_startup_state (which deliberately no-ops same-dir), so
+    warmup() must NOT rename a same-dir 'warmup_completed' flag - it just
+    writes the new 'warmup-complete' flag on success and leaves the old
+    name in place (one benign re-warmup residual, disclosed in the PR).
+    """
+
+    def test_migration_leaves_same_dir_old_flag_in_place(self, temp_app_data, monkeypatch):
+        """Verify warmup() writes the new flag but leaves a same-dir 'warmup_completed' flag in place."""
         # Openvino pin: the migration block itself is backend-agnostic, but the
         # model-file staleness anchor the test stages (model.xml) is openvino's.
         monkeypatch.setattr(inference_worker, "INFERENCE_BACKEND", "openvino")
@@ -168,12 +175,14 @@ class TestWarmupMigration:
                                     f"but it does not exist. Directory contents: {os.listdir(temp_app_data)}"
                                 )
                                 
-                                # Verify: old flag was renamed (no longer exists at old path)
-                                assert not os.path.exists(old_flag_path), (
-                                    f"Expected old flag file to be renamed (no longer exist at {old_flag_path}), "
-                                    f"but it still exists"
+                                # Verify: old-name flag REMAINS in place (single-owner contract,
+                                # issue #38: cross-name rename is owned by
+                                # _migrate_legacy_startup_state, which no-ops same-dir)
+                                assert os.path.exists(old_flag_path), (
+                                    f"Expected old flag file to remain at {old_flag_path} "
+                                    f"(cross-name migration is not warmup()'s job), "
+                                    f"but it was removed. Directory contents: {os.listdir(temp_app_data)}"
                                 )
-
     def test_migration_skips_if_new_flag_already_exists(self, temp_app_data, monkeypatch):
         """Verify migration is skipped if new flag already exists."""
         # Openvino pin: the flag-vs-model mtime skip the test stages only runs

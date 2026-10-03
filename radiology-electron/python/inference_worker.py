@@ -15,7 +15,6 @@ import json
 import time
 import logging
 import re
-import hashlib
 import shutil
 import gc
 from pathlib import Path
@@ -50,162 +49,6 @@ import scipy.signal as _sps
 
 _sys.stderr.write("DIAG: scipy imported\n")
 _sys.stderr.flush()
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# ── Task 3.2: SHA256 Verification Utility ────────────────────────────────────
-def compute_file_sha256(file_path: Path, chunk_size: int = 8192) -> str:
-    """Compute SHA256 hash of a file.
-    Args:
-        file_path: Path to file to hash
-        chunk_size: Size of chunks to read (default 8KB)
-    Returns:
-        Hex string of SHA256 hash
-    Raises:
-        FileNotFoundError: If file doesn't exist
-        OSError: If file cannot be read
-    """
-    sha256_hash = hashlib.sha256()
-    try:
-        with open(file_path, "rb") as f:
-            for chunk in iter(lambda: f.read(chunk_size), b""):
-                sha256_hash.update(chunk)
-        return sha256_hash.hexdigest()
-    except (FileNotFoundError, OSError) as e:
-        logger.error(f"Failed to compute SHA256 for {file_path}: {e}")
-        raise
-
-
-def verify_file_integrity(
-    file_path: Path, expected_hash: Optional[str] = None, min_size: Optional[int] = None
-) -> Tuple[bool, Optional[str]]:
-    """Verify file exists and has expected hash/size.
-    Args:
-        file_path: Path to file to verify
-        expected_hash: Expected SHA256 hash (optional)
-        min_size: Minimum file size in bytes (optional)
-    Returns:
-        Tuple of (is_valid, error_message)
-    """
-    if not file_path.exists():
-        return False, f"File not found: {file_path}"
-    if min_size is not None and file_path.stat().st_size < min_size:
-        file_size = file_path.stat().st_size
-        return False, (
-            f"File too small: {file_path} ({file_size} bytes < {min_size} bytes)"
-        )
-    if expected_hash:
-        try:
-            actual_hash = compute_file_sha256(file_path)
-            if actual_hash != expected_hash:
-                return False, (
-                    f"Hash mismatch for {file_path}: "
-                    f"expected {expected_hash}, got {actual_hash}"
-                )
-        except Exception as e:
-            return False, f"Failed to verify hash for {file_path}: {e}"
-    return True, None
-
-
-# ── Task 3.3: File I/O Utility Module ─────────────────────────────────────────
-class FileIOHelper:
-    """Helper utilities for safe file I/O operations.
-    Provides error handling, atomic writes, and safe path operations
-    to prevent race conditions and path traversal attacks.
-    """
-
-    @staticmethod
-    def safe_read_file(
-        file_path: Path, encoding: str = "utf-8", max_size: Optional[int] = None
-    ) -> Optional[str]:
-        """Safely read a file with size limits and error handling.
-        Args:
-            file_path: Path to file to read
-            encoding: File encoding (default utf-8)
-            max_size: Maximum file size in bytes (optional, prevents DoS)
-        Returns:
-            File contents as string, or None if read fails
-        """
-        if not file_path.exists():
-            logger.warning(f"File not found: {file_path}")
-            return None
-        try:
-            file_size = file_path.stat().st_size
-            if max_size is not None and file_size > max_size:
-                logger.warning(
-                    f"File too large: {file_path} "
-                    f"({file_size} bytes > {max_size} bytes)"
-                )
-                return None
-            with open(file_path, "r", encoding=encoding) as f:
-                return f.read()
-        except UnicodeDecodeError:
-            logger.error(f"Failed to decode file with encoding {encoding}: {file_path}")
-            return None
-        except OSError as e:
-            logger.error(f"Failed to read file {file_path}: {e}")
-            return None
-
-    @staticmethod
-    def safe_write_file(
-        file_path: Path, content: str, encoding: str = "utf-8", atomic: bool = True
-    ) -> bool:
-        """Safely write to a file with atomic writes and error handling.
-        Args:
-            file_path: Path to write to
-            content: Content to write
-            encoding: File encoding (default utf-8)
-            atomic: Use atomic write (temp file + rename) if True
-        Returns:
-            True if write succeeded, False otherwise
-        """
-        try:
-            # Ensure parent directory exists
-            file_path.parent.mkdir(parents=True, exist_ok=True)
-            if atomic:
-                # Atomic write using temp file + rename
-                temp_path = file_path.with_suffix(file_path.suffix + ".tmp")
-                try:
-                    with open(temp_path, "w", encoding=encoding) as f:
-                        f.write(content)
-                    temp_path.replace(file_path)
-                    return True
-                except (OSError, IOError) as e:
-                    logger.error(f"Atomic write failed for {file_path}: {e}")
-                    if temp_path.exists():
-                        try:
-                            temp_path.unlink()
-                        except (OSError, IOError):
-                            pass
-                    return False
-            else:
-                # Non-atomic write
-                with open(file_path, "w", encoding=encoding) as f:
-                    f.write(content)
-                return True
-        except Exception as e:
-            logger.error(f"Failed to write file {file_path}: {e}")
-            return False
-
-    @staticmethod
-    def safe_delete(file_path: Path) -> bool:
-        """Safely delete a file or directory with error handling.
-        Args:
-            file_path: Path to delete
-        Returns:
-            True if deletion succeeded or file didn't exist, False otherwise
-        """
-        if not file_path.exists():
-            return True
-        try:
-            if file_path.is_file():
-                file_path.unlink()
-            elif file_path.is_dir():
-                shutil.rmtree(file_path, ignore_errors=True)
-            return True
-        except OSError as e:
-            logger.error(f"Failed to delete {file_path}: {e}")
-            return False
 
 
 # ── Task 3.1: Error Handling Decorator ───────────────────────────────────────
@@ -779,7 +622,7 @@ log_handlers = [logging.StreamHandler(sys.stderr)]
 try:
     log_file = os.path.join(app_data_dir, "worker.log")
     os.makedirs(app_data_dir, mode=0o700, exist_ok=True)
-    log_handlers.append(logging.FileHandler(log_file, mode="a"))
+    log_handlers.append(logging.FileHandler(log_file, mode="a", encoding="utf-8"))
 except Exception as e:
     # Explicitly log warning to stderr if file logging fails
     sys.stderr.write(
@@ -825,6 +668,12 @@ def _migrate_legacy_startup_state() -> None:
     This ensures users upgrading from older versions don't lose their
     warmup state, while preserving the old file for rollback scenarios.
     """
+    # Idempotence guard (issue #38, F-047): if the unified flag already exists
+    # there is nothing to migrate - return before resolving the legacy location.
+    if os.path.exists(os.path.join(app_data_dir, "warmup-complete")):
+        logger.debug("startup-state migration skipped: unified warmup flag already present")
+        return
+
     # Only migrate if we're using a path different from the legacy location
     legacy_dir = _get_legacy_app_data_dir()
 
@@ -951,9 +800,6 @@ class CleanupManager:
 
     _cleanup_hooks: List[Callable[[], None]] = []
     _is_closing = False
-    # Track resources for leak detection
-    _tracked_resources: Dict[str, Dict[str, Any]] = {}
-    _resource_creation_times: Dict[str, float] = {}
 
     @classmethod
     def register_hook(cls, func: Callable[[], None]) -> None:
@@ -983,72 +829,6 @@ class CleanupManager:
             except Exception as e:
                 logger.error(f"Cleanup hook {i}/{len(cls._cleanup_hooks)} failed: {e}")
         logger.info("Cleanup hooks completed")
-
-    @classmethod
-    def track_resource(
-        cls, resource_type: str, resource_id: str, size_mb: float = 0.0
-    ) -> str:
-        """Track a resource for cleanup and leak detection.
-        Args:
-            resource_type: Type of resource (e.g., "audio_buffer", "model")
-            resource_id: Unique identifier for the resource
-            size_mb: Approximate memory size in MB
-        Returns:
-            Resource handle for later tracking
-        """
-        resource_key = f"{resource_type}:{resource_id}"
-        cls._tracked_resources[resource_key] = {
-            "type": resource_type,
-            "id": resource_id,
-            "size_mb": size_mb,
-            "created_at": time.time(),
-        }
-        cls._resource_creation_times[resource_key] = time.time()
-        logger.debug(f"Tracked resource: {resource_key} ({size_mb:.2f}MB)")
-        return resource_key
-
-    @classmethod
-    def untrack_resource(cls, resource_handle: str) -> None:
-        """Untrack a resource, removing it from tracking.
-        Args:
-            resource_handle: Resource handle returned by track_resource
-        """
-        if resource_handle in cls._tracked_resources:
-            del cls._tracked_resources[resource_handle]
-            del cls._resource_creation_times[resource_handle]
-            logger.debug(f"Untracked resource: {resource_handle}")
-
-    @classmethod
-    def report_memory_leaks(cls) -> Dict[str, Any]:
-        """Report on potential memory leaks by checking tracked resources.
-        Returns:
-            Dictionary with leak detection results
-        """
-        current_time = time.time()
-        leaked_resources = []
-        for resource_key, resource_info in cls._tracked_resources.items():
-            age = current_time - resource_info["created_at"]
-            if age > 60.0:  # Mark as leaked if resource exists for > 60 seconds
-                leaked_resources.append(
-                    {
-                        "key": resource_key,
-                        "type": resource_info["type"],
-                        "age_seconds": round(age, 2),
-                        "size_mb": round(resource_info["size_mb"], 2),
-                    }
-                )
-        return {
-            "total_tracked": len(cls._tracked_resources),
-            "potential_leaks": len(leaked_resources),
-            "leaked_resources": leaked_resources,
-        }
-
-    @classmethod
-    def clear_tracking(cls) -> None:
-        """Clear all resource tracking (useful after cleanup)."""
-        cls._tracked_resources.clear()
-        cls._resource_creation_times.clear()
-        logger.debug("Cleared all resource tracking")
 
 
 # ── Task 3.10: Metrics Observability ────────────────────────────────────────
@@ -1494,12 +1274,31 @@ def _get_temp_audio_base() -> Path:
     return Path(app_data_dir) / "temp_audio"
 
 
+# Staged-write debris from a kill between staged write and rename (issue #38,
+# F-045): the known sibling names the worker-side and main-side atomic writes
+# stage next to their final files in the shared app-data directory. Swept at
+# startup so debris never outlives the boot that finds it.
+_STALE_TMP_FILE_NAMES = (
+    "warmup-complete.tmp",
+    "user_vocab.json.tmp",
+    "worker.pid.tmp",
+)
+
+
 def _ensure_temp_audio_base() -> Path:
     """Create (worker-owned, issue #12) the temp_audio containment base.
 
     Under protocol v2 the main process writes no temp WAV files; this worker
-    owns the directory lifecycle (create at startup, sweep at shutdown)."""
+    owns the directory lifecycle (create at startup, sweep at shutdown).
+    Also sweeps staged .tmp siblings (F-045) so a killed atomic write leaves
+    no durable debris in the app-data directory."""
     base = _get_temp_audio_base()
+    sweep_dir = base.parent
+    for staged_name in _STALE_TMP_FILE_NAMES:
+        try:
+            (sweep_dir / staged_name).unlink(missing_ok=True)
+        except OSError as e:
+            logger.debug(f"startup tmp sweep skipped {sweep_dir / staged_name}: {e}")
     base.mkdir(parents=True, exist_ok=True)
     return base
 
@@ -3109,7 +2908,7 @@ def transcribe(
         Structure: {"text": str, "confidence": float, "latency_ms": int}
         Or error response: {"error": str, "code": str}
     """
-    global _last_audio_tail
+    global _last_audio_tail, _last_transcript
     # Issue #15: a new dictation session (first transcription after ready, or
     # a >2s gap since the previous request) must not inherit the previous
     # session's audio tail — cross-session audio bled into the next transcript.
@@ -3208,7 +3007,6 @@ def transcribe(
         )
     # Post-process via helper
     try:
-        global _last_transcript
         stitched_text = stitch_transcripts(_last_transcript, text)
         _last_transcript = text
         final_text = postprocess_results(stitched_text)
@@ -3240,15 +3038,6 @@ def warmup() -> None:
     """
     import numpy as np
 
-    # Migration: rename old flag file if it exists (Task 1.4)
-    old_flag_path = os.path.join(app_data_dir, "warmup_completed")
-    warmup_flag_path = os.path.join(app_data_dir, "warmup-complete")
-    if os.path.exists(old_flag_path) and not os.path.exists(warmup_flag_path):
-        try:
-            os.rename(old_flag_path, warmup_flag_path)
-            logger.info("Migrated warmup flag from old filename to new format")
-        except Exception as e:
-            logger.warning(f"Failed to migrate warmup flag: {e}")
     warmup_flag_path = os.path.join(app_data_dir, "warmup-complete")
     # Determine reference model file for staleness check based on active backend
     if INFERENCE_BACKEND == "sherpa":
@@ -3511,7 +3300,7 @@ def _emit_event(kind: str, **fields: Any) -> None:
 
 
 def _emit_backend_status(status: str, message: str, error: Optional[str] = None) -> None:
-    """Emit a backend-status event (loading/warming/error transitions)."""
+    """Emit a backend-status event. Only the "error" state is emitted today."""
     fields = {"status": status, "message": message}
     if error is not None:
         fields["error"] = error
