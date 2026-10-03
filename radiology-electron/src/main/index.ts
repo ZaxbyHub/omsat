@@ -203,7 +203,31 @@ async function writePidRecord(pid: number, exe: string): Promise<void> {
 			}),
 			"utf8",
 		);
-		renameSync(tmp, pidFile);
+		try {
+			renameSync(tmp, pidFile);
+		} catch (err) {
+			// PRR-001 (PR #54 review): the worker's startup .tmp sweep can unlink
+			// this staged file inside the microsecond write->rename window
+			// (sub-ms alignment of two independent multi-second timelines — the
+			// bounded identity exec vs the worker's import+model-load boot). One
+			// rewrite+rename self-heals it; any second failure falls through to
+			// the fail-safe catch below.
+			if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+				writeFileSync(
+					tmp,
+					serializePidRecord({
+						pid,
+						start_time: startTime,
+						exe,
+						session_token: SESSION_TOKEN,
+					}),
+					"utf8",
+				);
+				renameSync(tmp, pidFile);
+			} else {
+				throw err;
+			}
+		}
 	} catch (err) {
 		// Clean up the staged tmp so a failed rename cannot leave debris
 		// beside the real record (next spawn would overwrite it anyway).
@@ -263,7 +287,7 @@ function withErrorBoundary<A extends unknown[], T>(
 // The stale placeholder constant that used to sit here is gone: the pin of
 // record is EXPECTED_PYTHON_WORKER_HASH below, rewritten by
 // scripts/inject-worker-hash.js (PIN_PATTERN matches this exact declaration).
-const EXPECTED_PYTHON_WORKER_HASH = "85e817a40521c4630902223e709af84df7cb546587cec8d8dc80665d2f8cdcd8";
+const EXPECTED_PYTHON_WORKER_HASH = "6151f804ec96d4060e11ce40b4f30c2de0bcf6ed1a2b58254bd7ece94bb70883";
 
 // Helper function to verify Python worker script integrity
 async function verifyWorkerScriptIntegrity(

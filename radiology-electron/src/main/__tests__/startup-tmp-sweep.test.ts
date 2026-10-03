@@ -60,12 +60,18 @@ describe("sweepStagedTmpFiles (real index.ts export)", () => {
 		for (const name of STAGED) {
 			expect(existsSync(join(electronMock.userData, name))).toBe(false);
 		}
+		rmSync(electronMock.userData, { recursive: true, force: true });
 	});
 
 	it("keeps non-staged files, including a non-staged .tmp (no glob drift)", () => {
 		const keep = ["user_vocab.json", "worker.pid", "warmup-complete", "keep-me.txt", "keep-me.tmp"];
 		seed([...STAGED, ...keep]);
 		sweepStagedTmpFiles();
+		// Both directions asserted (PRR-011): a complete no-op sweep must fail
+		// the staged-gone assertions below, not just this test's keep checks.
+		for (const name of STAGED) {
+			expect(existsSync(join(electronMock.userData, name))).toBe(false);
+		}
 		for (const name of keep) {
 			// keep-me.tmp is the *.tmp-glob drift detector: the sweep is a
 			// fixed allowlist and must leave it in place.

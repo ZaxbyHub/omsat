@@ -1295,10 +1295,16 @@ def _ensure_temp_audio_base() -> Path:
     base = _get_temp_audio_base()
     sweep_dir = base.parent
     for staged_name in _STALE_TMP_FILE_NAMES:
+        staged_path = sweep_dir / staged_name
         try:
-            (sweep_dir / staged_name).unlink(missing_ok=True)
+            # Same precheck as _sweep_temp_audio: only regular files are
+            # swept. A directory (or junction) planted at a staged name is
+            # skipped deliberately, not discovered as an unlink OSError.
+            if staged_path.is_symlink() or not staged_path.is_file():
+                continue
+            staged_path.unlink()
         except OSError as e:
-            logger.debug(f"startup tmp sweep skipped {sweep_dir / staged_name}: {e}")
+            logger.debug(f"startup tmp sweep skipped {staged_path}: {e}")
     base.mkdir(parents=True, exist_ok=True)
     return base
 

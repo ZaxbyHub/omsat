@@ -100,3 +100,59 @@ def test_migration_skips_legacy_resolution_when_unified_flag_exists(tmp_path, mo
     # Must return early (F-047 idempotence guard) without touching the legacy
     # location at all.
     inference_worker._migrate_legacy_startup_state()
+
+
+def test_staged_tmp_allowlists_are_in_sync_across_worker_and_main():
+    """PRR-010: the TS STAGED_TMP_FILES and the Python _STALE_TMP_FILE_NAMES
+    must stay identical - drift would silently lose the cross-side redundancy
+    (each staged name is written by exactly one side, but BOTH sides sweep)."""
+    import re
+
+    index_ts = (
+        Path(__file__).resolve().parents[1] / "src" / "main" / "index.ts"
+    )
+    text = index_ts.read_text(encoding="utf-8")
+    block = re.search(
+        r"const STAGED_TMP_FILES = \[(.*?)\] as const;", text, re.S
+    )
+    assert block, "STAGED_TMP_FILES block not found in index.ts"
+    ts_names = tuple(sorted(re.findall(r'"([^"]+\.tmp)"', block.group(1))))
+    assert ts_names == tuple(sorted(STAGED_NAMES)), (
+        f"allowlist drift: index.ts {ts_names} != worker {STAGED_NAMES}"
+    )
+
+
+def test_startup_sweep_with_nonexistent_app_data_dir(tmp_path, monkeypatch):
+    """PRR-012 edge: sweeping when the app-data dir does not exist yet must
+    not raise - missing staged names are skipped, temp_audio is still created
+    (parents=True)."""
+    app_data = tmp_path / "not-created-yet" / "unified"
+    monkeypatch.setattr(inference_worker, "app_data_dir", str(app_data))
+
+    base = inference_worker._ensure_temp_audio_base()
+
+    assert base.is_dir()
+    assert base == app_data / "temp_audio"
+
+
+def test_startup_sweep_skips_directory_at_staged_name(tmp_path, monkeypatch):
+    """PRR-012 edge + PRR-006 pin: a DIRECTORY planted at a staged name is
+    skipped deliberately (regular-file precheck), startup proceeds, and the
+    directory survives (the sweep never deletes non-staged-write state)."""
+    app_data = tmp_path / "unified"
+    app_data.mkdir()
+    monkeypatch.setattr(inference_worker, "app_data_dir", str(app_data))
+    dir_at_name = app_data / "warmup-complete.tmp"
+    dir_at_name.mkdir()
+    (dir_at_name / "inside.txt").write_text("keep", encoding="utf-8")
+    # Seed only the staged names the planted directory does NOT occupy.
+    _seed(app_data, [n for n in STAGED_NAMES if n != "warmup-complete.tmp"])
+
+    base = inference_worker._ensure_temp_audio_base()
+
+    assert base.is_dir(), "startup must proceed past the planted directory"
+    assert dir_at_name.is_dir(), "directory at a staged name must be skipped, not deleted"
+    for name in STAGED_NAMES:
+        if name == "warmup-complete.tmp":
+            continue  # the planted directory occupies this name
+        assert not (app_data / name).exists(), f"{name} should still be swept"
