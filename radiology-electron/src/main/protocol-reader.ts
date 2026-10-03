@@ -15,6 +15,12 @@
 
 import { z } from "zod";
 
+// Issue #39 (F-023): the strict transcription-response schema moved to
+// src/shared/transcription-schema.ts (enum-enforced error codes + named skew
+// hatch) so the shared type-guard delegates to the SAME implementation.
+// Re-exported here to keep this module the reader-side contract surface.
+export { TranscriptionResponseSchema } from "../shared/transcription-schema";
+
 export const PROTOCOL_VERSION = 1;
 
 /**
@@ -55,19 +61,6 @@ export interface ProtocolEnvelope {
 // describe the shapes the handlers actually produce (getBackendInfo carries
 // cached status/message; backend-status also reports "error" states) and are
 // asserted at their construction sites in index.ts.
-export const TranscriptionResponseSchema = z
-	.object({
-		text: z.string().optional(),
-		confidence: z.number().nullable().optional(),
-		latency_ms: z.number().optional(),
-		backend: z.string().optional(),
-		error: z.string().optional(),
-		code: z.string().optional(),
-		// create_error_response (inference_worker.py) always attaches error_type
-		// to transcription failures — reject nothing real.
-		error_type: z.string().optional(),
-	})
-	.strict();
 
 export const BackendInfoResponseSchema = z
 	.object({

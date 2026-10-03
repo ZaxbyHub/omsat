@@ -79,6 +79,17 @@ function App(): JSX.Element {
       const status = { state: payload.status, message: payload.message };
       setBackendStatus(status);
       setBackendReady(status.state === 'ready');
+      // PR-review PRR-008 (issue #39 AC2): the mount-time getBackendInfo
+      // holds the ORIGINAL backend's device/model strings forever — after a
+      // mid-session backend flip (worker-reported truth), re-fetch so the
+      // StatusBar names the ACTIVE backend.
+      if (payload.status === 'ready') {
+        window.electronAPI.getBackendInfo().then((info) => {
+          if (mounted) setBackendInfo(info);
+        }).catch(() => {
+          // Keep the last known info; the next status event retries.
+        });
+      }
     };
 
     window.electronAPI.on('backend-status', handleStatus);

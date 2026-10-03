@@ -69,14 +69,16 @@ class TestCtcGreedyDecode(unittest.TestCase):
     def test_ctc_greedy_decode_normal_case(self):
         """Test normal operation with typical logits"""
         tokenizer = _StubTokenizer()
-        # 1x1x3 logits whose single frame argmaxes to token 1 with max 0.8
+        # 1x1x3 logits whose single frame argmaxes to token 1 with logit
+        # 0.8; issue #39 (F-037): confidence is the softmax max, not the raw
+        # logit value.
         logits = np.array([[[0.1, 0.8, 0.1]]], dtype=np.float32)
 
         result = ctc_greedy_decode(_OvStyleResult(logits), tokenizer)
         self.assertIsInstance(result, tuple)
         self.assertEqual(len(result), 2)
         self.assertEqual(result[0], "1")
-        self.assertAlmostEqual(result[1], 0.8)
+        self.assertAlmostEqual(result[1], 0.501713216304779)
 
 
 if __name__ == '__main__':

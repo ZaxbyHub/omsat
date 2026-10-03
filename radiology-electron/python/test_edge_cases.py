@@ -59,9 +59,12 @@ class TestCtcGreedyDecodeEdgeCases(unittest.TestCase):
         self.assertEqual(result, ("", 0.0))
 
         # Test 4: A single NON-blank frame decodes to exactly that token
+        # (issue #39 F-037: confidence is the softmax max of a one-hot 1.0
+        # over vocab 512, e^1 / (511 + e^1) — a probability, not the raw 1.0)
         test_logits = _one_hot_logits([5], vocab_size=512)
         result = ctc_greedy_decode(_OvStyleResult(test_logits), tokenizer)
-        self.assertEqual(result, ("5", 1.0))
+        self.assertEqual(result[0], "5")
+        self.assertAlmostEqual(result[1], 0.005291386507451534)
 
         # Test 5: None and empty-list inputs return the empty sentinel
         self.assertEqual(ctc_greedy_decode(None, tokenizer), ("", 0.0))

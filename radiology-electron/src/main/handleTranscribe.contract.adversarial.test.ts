@@ -9,14 +9,17 @@ describe('isValidTranscriptionResponse - Adversarial Tests', () => {
             text: 'test',
             error: 'error'
         };
-        
+
         // Add thousands of fields
         for (let i = 0; i < 1000; i++) {
             response[`field_${i}`] = `value_${i}`;
         }
-        
-        // Should still be valid (the function should not crash)
-        expect(isValidTranscriptionResponse(response)).toBe(true);
+
+        // Issue #39 (F-023): unified gate semantics — the strict schema is
+        // .strict(), so unknown extra keys are REJECTED (the pre-fix loose
+        // guard ignored them, disagreeing with the schema it was ANDed with).
+        // The guard must still not crash on a huge object.
+        expect(isValidTranscriptionResponse(response)).toBe(false);
     });
 
     it('test_malformed_json_with_special_chars', () => {
