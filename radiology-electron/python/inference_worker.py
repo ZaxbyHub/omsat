@@ -414,13 +414,18 @@ class LogRotator:
         """
         if not cls._log_file_path:
             return None
-        target = os.path.normcase(os.path.abspath(str(cls._log_file_path)))
+        # realpath (not just abspath+normcase): on Windows, Path.resolve()
+        # upstream expands 8.3 short names (e.g. GitHub runners' RUNNER~1),
+        # so the handler's baseFilename may be the LONG form while callers
+        # hold the SHORT form of the same file — string comparison misses;
+        # realpath canonicalizes both (CI-Windows finding, PR #55).
+        target = os.path.realpath(str(cls._log_file_path))
         for weak_ref in list(getattr(logging, "_handlerList", [])):
             handler = weak_ref()
             if handler is None:
                 continue
             base = getattr(handler, "baseFilename", "")
-            if base and os.path.normcase(os.path.abspath(base)) == target:
+            if base and os.path.realpath(base) == target:
                 return handler
         return None
 

@@ -318,7 +318,12 @@ def test_log_rotation_keeps_backup_and_live_file_written(monkeypatch):
     baseFilename) for its duration — the production instances and the
     production logging path, only re-attached so the file writes are live
     under pytest."""
-    worker_log = Path(os.environ["ELECTRON_USER_DATA_PATH"]) / "worker.log"
+    # resolve() the env form: the worker's _validate_user_data_path returns
+    # Path.resolve(), which expands Windows 8.3 short names (GitHub runners'
+    # RUNNER~1 temp prefix) — the handler's baseFilename is therefore the LONG
+    # form while the raw env var is the SHORT form (CI-Windows finding,
+    # PR #55; normcase alone cannot equate them).
+    worker_log = Path(os.environ["ELECTRON_USER_DATA_PATH"]).resolve() / "worker.log"
     assert worker_log.exists(), "worker.log was not created at import time"
     monkeypatch.setattr(iw.LogRotator, "_log_file_path", worker_log)
 
@@ -326,7 +331,7 @@ def test_log_rotation_keeps_backup_and_live_file_written(monkeypatch):
     for ref in list(getattr(logging, "_handlerList", [])):
         handler = ref()
         name = getattr(handler, "baseFilename", "") if handler else ""
-        if name and os.path.normcase(name) == os.path.normcase(str(worker_log)):
+        if name and os.path.realpath(name) == os.path.realpath(str(worker_log)):
             prod_handlers.append(handler)
     assert prod_handlers, (
         "the worker's FileHandler for worker.log was not found — cannot "

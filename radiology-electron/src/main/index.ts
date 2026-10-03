@@ -289,7 +289,7 @@ function withErrorBoundary<A extends unknown[], T>(
 // The stale placeholder constant that used to sit here is gone: the pin of
 // record is EXPECTED_PYTHON_WORKER_HASH below, rewritten by
 // scripts/inject-worker-hash.js (PIN_PATTERN matches this exact declaration).
-const EXPECTED_PYTHON_WORKER_HASH = "69fa8b1ad1240037ce51ce8e54ae1b563f02b9e085a176a4c66f5101d5d5900c";
+const EXPECTED_PYTHON_WORKER_HASH = "50516002de692dd5505be8b2db4c6b23280296533c549f123c00244b45511f0e";
 
 // Helper function to verify Python worker script integrity
 async function verifyWorkerScriptIntegrity(
