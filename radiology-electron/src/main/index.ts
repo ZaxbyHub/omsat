@@ -182,7 +182,9 @@ const lifecycleDeps: LifecycleDeps = {
  * (issue #37 F-013): identity capture shells out asynchronously, so callers
  * schedule this OFF the spawn-critical path (setImmediate void-call form).
  */
-async function writePidRecord(pid: number, exe: string): Promise<void> {
+// Exported for the pid-write-retry suite (PRR-001 pin): the retry path needs
+// direct driving with a mocked node:fs.
+export async function writePidRecord(pid: number, exe: string): Promise<void> {
 	const pidFile = getPidFile();
 	const tmp = `${pidFile}.tmp`;
 	try {

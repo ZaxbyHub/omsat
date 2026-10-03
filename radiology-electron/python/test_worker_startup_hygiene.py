@@ -16,7 +16,10 @@ test_legacy_migration_adversarial.py): this file runs inside the shared
 `pytest python/` interpreter where inference_worker is already imported.
 """
 
+import os
 from pathlib import Path
+
+import pytest
 
 import inference_worker
 
@@ -105,7 +108,10 @@ def test_migration_skips_legacy_resolution_when_unified_flag_exists(tmp_path, mo
 def test_staged_tmp_allowlists_are_in_sync_across_worker_and_main():
     """PRR-010: the TS STAGED_TMP_FILES and the Python _STALE_TMP_FILE_NAMES
     must stay identical - drift would silently lose the cross-side redundancy
-    (each staged name is written by exactly one side, but BOTH sides sweep)."""
+    (each staged name is written by exactly one side, but BOTH sides sweep).
+    Production-vs-production: the worker's live tuple is compared to the
+    tuple parsed out of index.ts (review round 3: a test-local literal made
+    the worker side drift-blind)."""
     import re
 
     index_ts = (
@@ -117,8 +123,9 @@ def test_staged_tmp_allowlists_are_in_sync_across_worker_and_main():
     )
     assert block, "STAGED_TMP_FILES block not found in index.ts"
     ts_names = tuple(sorted(re.findall(r'"([^"]+\.tmp)"', block.group(1))))
-    assert ts_names == tuple(sorted(STAGED_NAMES)), (
-        f"allowlist drift: index.ts {ts_names} != worker {STAGED_NAMES}"
+    worker_names = tuple(sorted(inference_worker._STALE_TMP_FILE_NAMES))
+    assert worker_names == ts_names, (
+        f"allowlist drift: index.ts {ts_names} != worker {worker_names}"
     )
 
 
@@ -136,9 +143,11 @@ def test_startup_sweep_with_nonexistent_app_data_dir(tmp_path, monkeypatch):
 
 
 def test_startup_sweep_skips_directory_at_staged_name(tmp_path, monkeypatch):
-    """PRR-012 edge + PRR-006 pin: a DIRECTORY planted at a staged name is
-    skipped deliberately (regular-file precheck), startup proceeds, and the
-    directory survives (the sweep never deletes non-staged-write state)."""
+    """PRR-012 edge: a DIRECTORY planted at a staged name is skipped (the
+    regular-file precheck keeps startup alive) and startup proceeds. This
+    pins the directory-skip OUTCOME, which held before and after the PRR-006
+    precheck (pre-fix via the OSError catch) - the precheck's discriminating
+    delta is pinned by test_startup_sweep_retains_symlink_at_staged_name."""
     app_data = tmp_path / "unified"
     app_data.mkdir()
     monkeypatch.setattr(inference_worker, "app_data_dir", str(app_data))
@@ -155,4 +164,43 @@ def test_startup_sweep_skips_directory_at_staged_name(tmp_path, monkeypatch):
     for name in STAGED_NAMES:
         if name == "warmup-complete.tmp":
             continue  # the planted directory occupies this name
+        assert not (app_data / name).exists(), f"{name} should still be swept"
+
+
+def test_startup_sweep_retains_reparse_point_at_staged_name(tmp_path, monkeypatch):
+    """PRR-006 discriminator (review round 3): the regular-file precheck's real
+    delta vs the old unconditional unlink(missing_ok=True) is that a reparse
+    point planted at a staged name is now RETAINED (the sibling
+    _sweep_temp_audio convention: never touch reparse points), where the old
+    path removed it. Windows uses a directory junction via _winapi (unprivileged,
+    and is_symlink() is False for it - the precheck skips it via is_file());
+    POSIX uses os.symlink. Pre-fix behavior removed the link (probed: unlink on
+    a junction succeeds, target intact); post-fix retains it - so the exists()
+    assertion below discriminates."""
+    import sys
+
+    app_data = tmp_path / "unified"
+    app_data.mkdir()
+    monkeypatch.setattr(inference_worker, "app_data_dir", str(app_data))
+    target_dir = tmp_path / "outside"
+    target_dir.mkdir()
+    link = app_data / "warmup-complete.tmp"
+    if sys.platform == "win32":
+        import _winapi
+
+        _winapi.CreateJunction(str(target_dir), str(link))
+    else:
+        os.symlink(str(target_dir), str(link), target_is_directory=True)
+
+    base = inference_worker._ensure_temp_audio_base()
+
+    assert base.is_dir(), "startup must proceed past the planted reparse point"
+    assert link.exists(), (
+        "reparse point at a staged name must be retained by the precheck "
+        "(the pre-fix sweep removed it - this assertion discriminates)"
+    )
+    assert target_dir.is_dir(), "the reparse point target must be untouched"
+    for name in STAGED_NAMES:
+        if name == "warmup-complete.tmp":
+            continue  # occupied by the retained link
         assert not (app_data / name).exists(), f"{name} should still be swept"
