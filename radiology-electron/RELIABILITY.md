@@ -262,6 +262,9 @@ OVERLAP_SAMPLES = 8000  // 0.5 seconds at 16kHz
 - Removes overlapping words (case-insensitive)
 - Handles redundant phrases (e.g., "mass was identified as a")
 
+**Crash Boundary (issue #38, audit F-074):** continuity is in-process only — a crash or forced restart mid-session loses the leading-audio overlap because the audio tail (0.5s on the OpenVINO path, 0.1s on sherpa) lives in worker memory and is never persisted.
+The first chunk after a restart is transcribed without a prepend (speech that started during the final pre-crash window, up to the tail length, may be missing); no cross-restart continuity is claimed.
+
 ---
 
 ## Vocabulary Caching
