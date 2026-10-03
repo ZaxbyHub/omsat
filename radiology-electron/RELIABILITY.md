@@ -210,7 +210,7 @@ forwards state to the renderer over the `backend-status` and
 | `event/ready` | worker → main | `timestamp` | Startup completed; main resolves worker-ready and declares the backend ready |
 | `event/progress` | worker → main → UI | `percent`, `message` | Startup progress milestones (forwarded as `backend-progress`) |
 | `event/backend-status` | worker → main → UI | `status`, `message`, optional `error` | Loading/warming/error transitions (forwarded as `backend-status`; an `error` status immediately fails startup) |
-| `event/backend-changed` | worker → main → UI | `from`, `to`, `reason` | Backend fallback flip: when the sherpa-onnx dependency is missing, the worker falls back to the openvino backend and emits this event; the main process surfaces it as a transient loading status (issue #15) |
+| `event/backend-changed` | worker → main → UI | `from`, `to`, `reason` | Backend fallback flip: when the sherpa-onnx dependency is missing, the worker falls back to the openvino backend and emits this event; the main process records the flip in its worker-reported backend truth and surfaces it through the durable cached backend-status path, so late-mounting renderers and getBackendInfo see the ACTIVE backend (issue #15; durable routing since issue #39) |
 | `event/metrics` | worker → main (log-only) | `trigger`, `metrics`, `errors`, `requests` snapshots | Operator-facing observability envelope, throttled by the worker to one per 30 s (periodic `ping` path); the final `shutdown` emission is sent directly, bypassing the throttle (issue #15) |
 
 Unknown event kinds are dropped by the main process with a warning, and

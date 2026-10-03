@@ -34,6 +34,7 @@ import {
 } from "electron";
 import { z } from "zod";
 import { resolveBackend } from "../shared/backend";
+import { isTranscriptionErrorCode } from "../shared/error-codes";
 import { isValidTranscriptionResponse, type TranscriptionResponse } from "../shared/types";
 import {
 	BackendInfoResponseSchema,
@@ -1402,6 +1403,10 @@ async function spawnWorkerRoutine(ctx: SpawnRoutineContext): Promise<void> {
 				const to = typeof payload.to === "string" ? payload.to : "unknown";
 				const reason = typeof payload.reason === "string" ? payload.reason : "";
 				console.warn(`[Main] Worker backend changed: ${from} -> ${to} (${reason})`);
+				// Deliberately exact-literal (PR-review PRR-004): the worker
+				// only ever emits canonical names, and resolveBackend would
+				// map a malformed `to` onto "openvino" — exact match is the
+				// conservative gate (reject rather than guess).
 				if (to === "sherpa" || to === "openvino") {
 					workerBackend = to;
 				}
@@ -1523,6 +1528,10 @@ async function spawnWorkerRoutine(ctx: SpawnRoutineContext): Promise<void> {
 		// F-002). The close handler's later finalize is an idempotent no-op.
 		workerState.finalizeWorker(s, "worker error");
 		backendReady = false;
+		// PR-review PRR-003: the dead worker's last reported backend must not
+		// linger in getBackendInfo while ready:false — reseed from env until
+		// the next worker reports its own truth.
+		workerBackend = resolveBackend(process.env.INFERENCE_BACKEND);
 		// No restart on error — base never restarted from the error path.
 	});
 
@@ -1537,6 +1546,9 @@ async function spawnWorkerRoutine(ctx: SpawnRoutineContext): Promise<void> {
 		// trigger set, without the skip-entirely cleanup hole (audit F-002).
 		const verdict = workerState.finalizeWorker(s, `worker exited (${code})`);
 		backendReady = false;
+		// PRR-003: same reseed as the error path — no dead worker's backend
+		// truth survives its own exit.
+		workerBackend = resolveBackend(process.env.INFERENCE_BACKEND);
 		if (!(verdict.firstFinalize && verdict.wasActive)) return;
 
 		if (shouldRestartWorker && restartAttempts < MAX_RESTART_ATTEMPTS) {
@@ -1806,6 +1818,9 @@ const handleRestartBackendWithErrorBoundary = withErrorBoundary(async () => {
 	restartAttempts = 0;
 	shouldRestartWorker = true;
 	backendReady = false;
+	// PRR-003: reseed before respawn so the pre-ready window reports the env
+	// request, not the previous worker's last state.
+	workerBackend = resolveBackend(process.env.INFERENCE_BACKEND);
 	await cleanupPreviousSession();
 	await spawnPythonWorker();
 	startWorkerHealthCheck();
@@ -1966,6 +1981,18 @@ async function handleTranscribe(
 			// result payloads, so this only trips on unexpected shapes.
 			if (!validateTranscriptionEnvelope(payload)) {
 				return { error: "Invalid response from backend" };
+			}
+			// Issue #39 skew hatch, warn half (PR-review PRR-002): an
+			// enum-unknown code parses through the schema's passthrough arm
+			// (skew must never kill traffic) but is flagged here so version
+			// skew is VISIBLE in the operator log instead of silent.
+			if (
+				typeof payload.code === "string" &&
+				!isTranscriptionErrorCode(payload.code)
+			) {
+				console.warn(
+					`[Main] Worker reported unknown transcription code "${payload.code}" — accepted via the skew hatch (newer worker than this build?)`,
+				);
 			}
 			return { ...payload, latency_ms: totalDuration } as unknown as TranscriptionResponse;
 		} finally {

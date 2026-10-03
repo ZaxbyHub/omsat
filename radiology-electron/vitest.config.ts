@@ -3,7 +3,11 @@ import { defineConfig } from 'vitest/config'
 export default defineConfig({
   test: {
     include: [
-      'src/main/__tests__/**/*.test.{ts,js}',
+      // PR-review PRR-001: src/main root-level *.test.ts files
+      // (handleTranscribe.contract*, handleTranscribe*, env-propagation)
+      // were never collected by the __tests__-only glob — the whole root
+      // set (6 files) is verified green under the widened include.
+      'src/main/**/*.test.{ts,js}',
       'src/renderer/__tests__/**/*.test.{ts,tsx}',
     ],
     // Per-glob projects so the renderer tests run under jsdom and the
@@ -12,7 +16,7 @@ export default defineConfig({
       {
         test: {
           name: 'main',
-          include: ['src/main/__tests__/**/*.test.{ts,js}'],
+          include: ['src/main/**/*.test.{ts,js}'],
           environment: 'node',
           globals: false,
         },
