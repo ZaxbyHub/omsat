@@ -1,3 +1,5 @@
+import { TranscriptionResponseSchema } from "./transcription-schema";
+
 export interface TranscriptionRequest {
   audio_path: string
 }
@@ -18,15 +20,18 @@ export interface BackendInfoResponse {
   ready: boolean
 }
 
+/**
+ * Fast-path type guard for transcription responses (issue #39, F-023): the
+ * pre-fix guard checked different things than the strict zod schema (it
+ * required text-or-error while the schema accepts an all-optional payload,
+ * and it ignored unknown keys the schema's .strict() rejects), so the two
+ * gates disagreed and the IPC boundary ANDed them.
+ *
+ * It now DELEGATES to the same schema implementation — one gate, one verdict,
+ * "strict wins" by construction rather than by mirroring. Kept as a function
+ * (not a bare re-export) so call sites keep a cheap `obj is` narrowing seam
+ * and the agreement stays pinned by error-code-contract.test.ts.
+ */
 export function isValidTranscriptionResponse(obj: unknown): obj is TranscriptionResponse {
-  if (typeof obj !== 'object' || obj === null) return false
-  const response = obj as Record<string, unknown>
-  // Check that response has either error or text (or both)
-  const hasText = typeof response.text === 'string'
-  const hasError = typeof response.error === 'string'
-  const hasCode = response.code === undefined || typeof response.code === 'string'
-  const hasConfidence = response.confidence === undefined || response.confidence === null || typeof response.confidence === 'number'
-  const hasLatency = response.latency_ms === undefined || typeof response.latency_ms === 'number'
-  const hasBackend = response.backend === undefined || typeof response.backend === 'string'
-  return (hasError || hasText) && hasCode && hasConfidence && hasLatency && hasBackend
+  return TranscriptionResponseSchema.safeParse(obj).success
 }

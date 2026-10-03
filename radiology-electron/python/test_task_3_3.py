@@ -1,18 +1,21 @@
-"""Tests for the production ctc_greedy_decode (inference_worker.py:1657-1720).
+"""Tests for the production ctc_greedy_decode (inference_worker.py).
 
-The real contract:
+The real contract (issue #39, F-037: confidence semantics are softmax
+probabilities — previously the mean of RAW per-frame logit maxima, which
+escaped [0, 1]):
 
 - returns a (text: str, confidence: float) tuple;
-- the blank token id is hard-coded to 0 (production :1702); the tokenizer is
+- the blank token id is hard-coded to 0; the tokenizer is
   only used for decoding and is called as
   tokenizer.decode(tokens, skip_special_tokens=True);
 - logits arrive either as an openvino-result-style object exposing a
-  ``.data`` ndarray (the shape production's own call site feeds it, of
-  (1, T, vocab) or (T, vocab)) or as a one-element list wrapping an
-  ndarray;
+  ``.data`` ndarray (a legacy wrapper shape production keeps accepting), as
+  an OVDict-style mapping, as a plain ndarray, or as a one-element list
+  wrapping an ndarray;
 - CTC collapsing merges consecutive duplicate tokens and drops blanks;
-- confidence is the mean of the RAW per-frame maxima over non-blank frames
-  (no softmax normalization);
+- confidence is the mean of the per-frame SOFTMAX maxima over non-blank
+  frames — a probability in [0, 1] (the worker reports this via its
+  confidence_is_probability status flag);
 - degenerate inputs (empty frames, all-blank, batch dimension > 1,
   all-zeros) return ("", 0.0).
 """
@@ -109,7 +112,10 @@ class TestVerification:
         result = ctc_greedy_decode(
             _OvLogits(make_logits([42])), JoiningTokenizer()
         )
-        assert result == ("42", 10.0)
+        # One-hot logit 10.0 over vocab 512: softmax max is
+        # e^10 / (511 + e^10) = 0.9773266...
+        assert result[0] == "42"
+        assert result[1] == pytest.approx(0.9773266433479069)
 
     def test_all_same_non_blank_token_collapses_to_one(self):
         result = ctc_greedy_decode(
@@ -119,31 +125,34 @@ class TestVerification:
 
 
 class TestConfidence:
-    def test_confidence_is_mean_raw_max_of_non_blank_frames(self):
-        # Frame maxima: 0.8 (token 1), 0.9 (blank -> excluded), 0.9 (token 1)
+    def test_confidence_is_mean_softmax_max_of_non_blank_frames(self):
+        # Issue #39 (F-037): frame maxima are softmax PROBABILITIES now.
+        # Frame maxima: e^0.8/(1+e^0.8) (token 1), 0.6900 (blank -> excluded),
+        # e^0.9/(e^0.1+e^0.9) (token 1) — mean of the two non-blank frames.
         logits = np.array(
             [[[0.0, 0.8], [0.9, 0.1], [0.1, 0.9]]]
         )
         text, confidence = ctc_greedy_decode(_OvLogits(logits), JoiningTokenizer())
         assert text == "1 1"  # token 1, blank separator, token 1 again
-        assert confidence == pytest.approx(0.85)  # mean(0.8, 0.9)
+        assert confidence == pytest.approx(0.6899744811276125)
 
     def test_confidence_excludes_blank_frames(self):
-        # Only one non-blank frame with max 0.8; the blank frame's 0.9 must
-        # not drag the average.
+        # Only one non-blank frame; the blank frame's higher raw logit must
+        # not drag the average (softmax max of [0.0, 0.8, 0.1] = 0.5139).
         logits = np.array([[[0.0, 0.8, 0.1], [0.9, 0.05, 0.05]]])
         text, confidence = ctc_greedy_decode(_OvLogits(logits), JoiningTokenizer())
         assert text == "1"
-        assert confidence == pytest.approx(0.8)
+        assert confidence == pytest.approx(0.5138972546178763)
 
-    def test_confidence_is_raw_max_not_softmax(self):
-        # Production reads maxima directly from the logits: a 1e30 logit
-        # yields a 1e30 confidence (finite, no NaN), not a softmaxed 1.0.
+    def test_confidence_is_softmax_probability_for_extreme_logits(self):
+        # Issue #39 (F-037): a 1e30 logit softmaxes to exactly 1.0
+        # (exp(-1e30) underflows to 0.0), so confidence stays a finite
+        # probability in [0, 1] instead of the raw 1e30 logit value.
         logits = np.array([[[0.0, 1e30], [1e30, 0.0]]])
         text, confidence = ctc_greedy_decode(_OvLogits(logits), JoiningTokenizer())
         assert text == "1"
         assert np.isfinite(confidence)
-        assert confidence == pytest.approx(1e30)
+        assert confidence == pytest.approx(1.0)
 
     def test_all_zero_logits_returns_empty(self):
         # Uniform zeros: argmax is index 0 (blank) on every frame.
@@ -174,7 +183,9 @@ class TestTokenizerContract:
         tokenizer = MagicMock()
         tokenizer.decode.return_value = "decoded text"
         result = ctc_greedy_decode(_OvLogits(make_logits([3, 4])), tokenizer)
-        assert result == ("decoded text", 10.0)
+        # Issue #39 (F-037): softmax max of a one-hot 10.0 over vocab 512.
+        assert result[0] == "decoded text"
+        assert result[1] == pytest.approx(0.9773266433479069)
         tokenizer.decode.assert_called_once_with([3, 4], skip_special_tokens=True)
 
     def test_magicmock_decode_return_value_used_verbatim(self):

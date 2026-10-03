@@ -79,9 +79,11 @@ class _DispatchLoopProtocolTest(unittest.TestCase):
     def test_dispatch_loop_emits_json_with_flush(self):
         """Every dispatch-loop response must be JSON-dumped with flush=True so
         the renderer gets the response without buffering across the pipe.
-        Enumerate the response-print calls in the stdin loop body and assert
-        each one passes flush=True — a global minimum count would not catch
-        a regression where one specific print loses flush."""
+        Issue #39 (F-030): every loop envelope write now goes through
+        _print_envelope_safely (which can never raise on a broken pipe), so
+        pin the helper CALLS in the loop body and the flush contract inside
+        the helper itself — a regression in either place loses flushing for
+        every loop write, which is exactly what this test guards."""
         import ast
 
         block = self._main_block()
@@ -93,21 +95,38 @@ class _DispatchLoopProtocolTest(unittest.TestCase):
         # Take everything from the loop start to the end of the function block.
         loop_body = block[loop_idx:]
         tree = ast.parse(loop_body)
-        # Every `print(...)` call inside the loop body.
+        # Every _print_envelope_safely(...) call inside the loop body.
         response_prints = [
             n for n in ast.walk(tree)
+            if isinstance(n, ast.Call)
+            and getattr(n.func, "id", None) == "_print_envelope_safely"
+        ]
+        self.assertGreaterEqual(
+            len(response_prints), 3,
+            f"dispatch loop has fewer than 3 _print_envelope_safely calls: {len(response_prints)}")
+        # The flush contract lives in the helper now: its own print must pass
+        # flush=True.
+        import inference_worker as _iw
+        with open(_iw.__file__, encoding="utf-8") as fh:
+            module_tree = ast.parse(fh.read())
+        helper_def = next(
+            n for n in module_tree.body
+            if isinstance(n, ast.FunctionDef) and n.name == "_print_envelope_safely"
+        )
+        helper_prints = [
+            n for n in ast.walk(helper_def)
             if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "print"
         ]
-        self.assertGreaterEqual(len(response_prints), 3,
-                               f"dispatch loop has fewer than 3 print calls: {len(response_prints)}")
-        # Each must have flush=True as a kwarg.
+        self.assertGreaterEqual(
+            len(helper_prints), 1,
+            "_print_envelope_safely no longer prints")
         missing = []
-        for call in response_prints:
+        for call in helper_prints:
             kw_names = {kw.arg for kw in call.keywords}
             if "flush" not in kw_names:
                 missing.append(ast.dump(call))
         self.assertEqual(missing, [],
-                         f"these dispatch-loop print calls lack flush=True: {missing}")
+                         f"the helper print calls lack flush=True: {missing}")
 
 
 if __name__ == "__main__":

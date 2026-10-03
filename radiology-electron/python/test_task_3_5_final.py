@@ -72,8 +72,9 @@ class TestTranscribeFunction(unittest.TestCase):
         result = ctc_greedy_decode(_OvStyleResult(logits), tokenizer)
 
         self.assertEqual(result[0], "1 2 3")
-        # every non-blank kept frame is a one-hot max of 1.0
-        self.assertAlmostEqual(result[1], 1.0)
+        # issue #39 (F-037): every non-blank kept frame's softmax max over
+        # vocab 8 with a one-hot logit of 1.0 is e / (7 + e) = 0.27971...
+        self.assertAlmostEqual(result[1], 0.2797080874443054)
         self.assertEqual(tokenizer.calls, [([1, 2, 3], True)])
 
         # A blank between two equal tokens resets the dedup: 2, blank, 2 -> 2 2
@@ -89,7 +90,8 @@ class TestTranscribeFunction(unittest.TestCase):
         result = ctc_greedy_decode(_OvStyleResult(logits), tokenizer)
 
         self.assertEqual(result[0], "1 2 3 4")
-        self.assertAlmostEqual(result[1], 1.0)
+        # issue #39 (F-037): softmax max over vocab 8, one-hot logit 1.0
+        self.assertAlmostEqual(result[1], 0.2797080874443054)
         self.assertEqual(tokenizer.calls, [([1, 2, 3, 4], True)])
 
     def test_extract_mel_features_simple(self):

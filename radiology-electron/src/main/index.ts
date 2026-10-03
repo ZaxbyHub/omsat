@@ -33,12 +33,12 @@ import {
 	systemPreferences,
 } from "electron";
 import { z } from "zod";
-import { isValidTranscriptionResponse } from "../shared/types";
+import { resolveBackend } from "../shared/backend";
+import { isValidTranscriptionResponse, type TranscriptionResponse } from "../shared/types";
 import {
 	BackendInfoResponseSchema,
 	BackendStatusResponseSchema,
 	ProtocolReader,
-	TranscriptionResponseSchema,
 	encodeAudioHeader,
 	encodeRequest,
 } from "./protocol-reader";
@@ -289,7 +289,7 @@ function withErrorBoundary<A extends unknown[], T>(
 // The stale placeholder constant that used to sit here is gone: the pin of
 // record is EXPECTED_PYTHON_WORKER_HASH below, rewritten by
 // scripts/inject-worker-hash.js (PIN_PATTERN matches this exact declaration).
-const EXPECTED_PYTHON_WORKER_HASH = "6151f804ec96d4060e11ce40b4f30c2de0bcf6ed1a2b58254bd7ece94bb70883";
+const EXPECTED_PYTHON_WORKER_HASH = "99d6162bf1663e333415591a5ac82f235d19a1d0c523a9db2549aa29e58a78d2";
 
 // Helper function to verify Python worker script integrity
 async function verifyWorkerScriptIntegrity(
@@ -485,14 +485,18 @@ console.error = (...args: unknown[]) => writeToLog("ERROR", ...args);
 
 /**
  * Boundary gate for transcription results (issue #12): every payload that
- * settles a transcribe request must be a valid TranscriptionResponse — both
- * the shared type-guard and the live Zod schema must accept it. The protocol
- * reader already drops schema-invalid results at dispatch; this re-check
- * pins the transcription contract at the IPC boundary.
+ * settles a transcribe request must be a valid TranscriptionResponse. The
+ * protocol reader already drops schema-invalid results at dispatch; this
+ * re-check pins the transcription contract at the IPC boundary.
+ *
+ * Issue #39 (F-023/F-170): ONE gate. The pre-fix body ANDed the loose shared
+ * guard with a second zod parse — two gates with disagreeing semantics, and
+ * the same payload zod-parsed twice. The shared guard now delegates to the
+ * strict schema (shared/transcription-schema.ts), so this single call is the
+ * strict verdict.
  */
 function validateTranscriptionEnvelope(payload: Record<string, unknown>): boolean {
-	if (!isValidTranscriptionResponse(payload)) return false;
-	return TranscriptionResponseSchema.safeParse(payload).success;
+	return isValidTranscriptionResponse(payload);
 }
 
 // Vocabulary schema + mutation primitive moved to ./vocabulary (issue #14)
@@ -513,15 +517,10 @@ interface StartupError {
 	source: string;
 }
 
-interface TranscriptionResponse {
-	text?: string;
-	confidence?: number;
-	latency_ms?: number;
-	error?: string;
-	code?: string;
-}
-
 // VocabularyData lives in ./vocabulary (single source, issue #14)
+// Issue #39 (F-170): the module-local TranscriptionResponse redeclaration
+// (narrower than the shared type) was deleted; the three former references
+// above use the shared TranscriptionResponse from ../shared/types.
 
 interface BackendInfoResponse {
 	runtime: string;
@@ -582,6 +581,12 @@ function sendBackendStatus(payload: { status: string; message: string; error?: u
 	mainWindow?.webContents.send("backend-status", payload);
 }
 
+// Issue #39 (F-086/F-088): backend TRUTH comes from the worker, not local env.
+// Seeded from the normalized env request (the best guess before the worker
+// reports), then overwritten by the worker's ready event (which carries its
+// active backend) and by backend-changed flips.
+let workerBackend = resolveBackend(process.env.INFERENCE_BACKEND);
+
 /**
  * Validated first-run detection aligned with Python-side expectations.
  *
@@ -620,7 +625,10 @@ function isFirstRun(): boolean {
 	// Check 3: Flag must be newer than model files (detects stale state)
 	// This aligns with Python-side logic that re-runs warmup when models update
 	try {
-		const activeBackend = process.env.INFERENCE_BACKEND ?? "sherpa";
+		// Issue #39 (F-086): resolveBackend normalizes exactly like the worker's
+		// own capture — a raw compare here branched to the OpenVINO file set for
+		// mixed-case values while the worker loaded sherpa.
+		const activeBackend = resolveBackend(process.env.INFERENCE_BACKEND);
 		const modelDirName = activeBackend === "sherpa" ? "medasr-onnx" : "medasr-openvino";
 		const modelDir = is.dev
 			? join(process.cwd(), "data", "models", modelDirName)
@@ -1297,8 +1305,9 @@ async function spawnWorkerRoutine(ctx: SpawnRoutineContext): Promise<void> {
 			// Backend selection: "sherpa" (default) or "openvino"
 			// Set INFERENCE_BACKEND=openvino in the environment to revert to
 			// the OpenVINO LASR-CTC backend. Both backends remain installed;
-			// only the active one loads its model at startup.
-			INFERENCE_BACKEND: process.env.INFERENCE_BACKEND ?? "sherpa",
+			// only the active one loads its model at startup. resolveBackend
+			// normalizes so the spawned worker and this process agree (F-086).
+			INFERENCE_BACKEND: resolveBackend(process.env.INFERENCE_BACKEND),
 			// sherpa-onnx thread count (default 2 — conservative for 4C/8T mobile i5)
 			SHERPA_NUM_THREADS: process.env.SHERPA_NUM_THREADS ?? "2",
 		},
@@ -1344,6 +1353,18 @@ async function spawnWorkerRoutine(ctx: SpawnRoutineContext): Promise<void> {
 		onEvent: (payload) => {
 			if (payload.kind === "ready") {
 				console.log("[Main] Worker ready signal received on stdout (envelope)");
+				// Issue #39 (F-088): the ready event carries the worker's ACTIVE
+				// backend — capture it so getBackendInfo reports worker truth,
+				// never a stale local-env guess (covers the sherpa→openvino
+				// fallback flip, which re-emits ready after flipping).
+				const reported = payload.backend;
+				if (typeof reported === "string") {
+					const resolved = resolveBackend(reported);
+					if (resolved !== reported.trim().toLowerCase()) {
+						console.warn(`[Main] Worker reported non-canonical backend ${reported!}; using ${resolved}`);
+					}
+					workerBackend = resolved;
+				}
 				backendReady = true;
 				restartAttempts = 0;
 				// Clear the startup timeout on its owning session
@@ -1373,16 +1394,18 @@ async function spawnWorkerRoutine(ctx: SpawnRoutineContext): Promise<void> {
 				}
 			} else if (payload.kind === "backend-changed") {
 				// Issue #15: the worker flipped inference backend (e.g. sherpa-onnx
-				// import failure → openvino). Surface the flip on the renderer's
-				// existing backend-status channel via a DIRECT send — deliberately
-				// not through sendBackendStatus, so the transient "loading" state
-				// is not cached into lastBackendStatus/getBackendInfo; the later
-				// ready event records the terminal state.
+				// import failure → openvino). Issue #39 (F-088): route through
+				// sendBackendStatus so the flip is DURABLE — cached into
+				// lastBackendStatus/getBackendInfo for late-mounting renderers —
+				// and update the backend truth the same way the ready event does.
 				const from = typeof payload.from === "string" ? payload.from : "unknown";
 				const to = typeof payload.to === "string" ? payload.to : "unknown";
 				const reason = typeof payload.reason === "string" ? payload.reason : "";
 				console.warn(`[Main] Worker backend changed: ${from} -> ${to} (${reason})`);
-				mainWindow?.webContents.send("backend-status", {
+				if (to === "sherpa" || to === "openvino") {
+					workerBackend = to;
+				}
+				sendBackendStatus({
 					status: "loading",
 					message: `Inference backend changed: ${from} → ${to} (${reason})`,
 				});
@@ -1974,8 +1997,11 @@ async function handleTranscribe(
 
 async function handleGetBackendInfo(): Promise<BackendInfoResponse> {
 	// Only report ready when worker has emitted "Worker ready"
-	const activeBackend = process.env.INFERENCE_BACKEND ?? "sherpa";
-	const isSherpa = activeBackend === "sherpa";
+	// Issue #39 (F-086/F-088): derive from the worker-reported backend truth
+	// (captured from the ready event / backend-changed flips), NOT local env —
+	// env-derived reporting named the wrong backend under mixed-case values
+	// and after the sherpa→openvino fallback.
+	const isSherpa = workerBackend === "sherpa";
 	const response = {
 		runtime: "Electron/Node",
 		device: isSherpa ? "CPU (sherpa-onnx)" : "CPU (OpenVINO)",

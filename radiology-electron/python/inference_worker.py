@@ -39,7 +39,12 @@ os.environ.setdefault("HF_HUB_OFFLINE", "1")
 # "openvino"            uses the OpenVINO LASR-CTC path (backend A).
 # Set INFERENCE_BACKEND=openvino in the environment to revert to backend A.
 # Passed from Electron main process via the worker spawn env.
-INFERENCE_BACKEND = os.getenv("INFERENCE_BACKEND", "sherpa").lower()
+# Issue #39 (F-086): canonicalize to the DISPATCH name — every downstream
+# compare is `== "sherpa"` else openvino, so the captured value must be one of
+# those two names (a set-but-empty or garbage value used to silently select the
+# OpenVINO path while ready/status could report the raw string).
+_raw_backend = (os.getenv("INFERENCE_BACKEND") or "sherpa").strip().lower()
+INFERENCE_BACKEND = "sherpa" if _raw_backend in ("", "sherpa") else "openvino"
 # ── Heavy ML imports (after thread pool caps are applied) ─────────────────────
 import numpy as np
 
@@ -401,6 +406,39 @@ class LogRotator:
                 logger.warning(f"[LOGROTATE] Failed to remove {old_file}: {e}")
 
     @classmethod
+    def _live_log_handler(cls) -> Optional[logging.FileHandler]:
+        """Find the root-logger FileHandler currently writing the live log.
+
+        Located by baseFilename with abspath+normcase normalization so
+        mixed-separator Windows paths still match (issue #39 F-038).
+        """
+        if not cls._log_file_path:
+            return None
+        target = os.path.normcase(os.path.abspath(str(cls._log_file_path)))
+        for weak_ref in list(getattr(logging, "_handlerList", [])):
+            handler = weak_ref()
+            if handler is None:
+                continue
+            base = getattr(handler, "baseFilename", "")
+            if base and os.path.normcase(os.path.abspath(base)) == target:
+                return handler
+        return None
+
+    @classmethod
+    def _reattach_log_handler(cls) -> None:
+        """Attach a fresh FileHandler for the (recreated) live log — exactly once."""
+        if not cls._log_file_path:
+            return
+        try:
+            fresh = logging.FileHandler(cls._log_file_path, mode="a", encoding="utf-8")
+            fresh.setFormatter(
+                logging.Formatter("%(asctime)s [%(levelname)s] %(message)s")
+            )
+            logging.getLogger().addHandler(fresh)
+        except OSError as e:
+            logger.warning(f"[LOGROTATE] Could not re-attach log handler: {e}")
+
+    @classmethod
     def _do_rotation(cls, reason: str) -> None:
         """Perform the actual log rotation.
         Args:
@@ -415,26 +453,47 @@ class LogRotator:
             backup_name = f"{cls._log_file_path.stem}.{timestamp}.log"
             backup_path = cls._log_file_path.parent / backup_name
 
-            # Rename current log to backup
-            cls._log_file_path.rename(backup_path)
+            # Issue #39 (F-038): the FileHandler used to keep its fd on the
+            # renamed file across rotation — on POSIX every post-rotation
+            # record landed on the backup while worker.log stayed empty and
+            # the size trigger never re-fired; on Windows the rename failed
+            # outright. Close and detach the live handler FIRST so the rename
+            # succeeds on both platforms, then re-attach a fresh handler on
+            # every path below (exactly once, in the finally).
+            live_handler = cls._live_log_handler()
+            if live_handler is not None:
+                try:
+                    logging.getLogger().removeHandler(live_handler)
+                finally:
+                    live_handler.close()
 
-            # Create new empty log file
-            cls._log_file_path.parent.mkdir(parents=True, exist_ok=True)
-            open(cls._log_file_path, "w", encoding="utf-8").close()
+            renamed = False
+            try:
+                # Rename current log to backup
+                cls._log_file_path.rename(backup_path)
+                # Create new empty log file
+                cls._log_file_path.parent.mkdir(parents=True, exist_ok=True)
+                open(cls._log_file_path, "w", encoding="utf-8").close()
+                renamed = True
+            finally:
+                cls._reattach_log_handler()
 
-            logger.info(f"[LOGROTATE] Rotated log file: {reason}")
-            logger.info(f"[LOGROTATE] Backup created: {backup_name}")
+            if renamed:
+                logger.info(f"[LOGROTATE] Rotated log file: {reason}")
+                logger.info(f"[LOGROTATE] Backup created: {backup_name}")
 
-            # Cleanup old backups if we have too many
-            backup_files = cls._get_backup_files()
-            if len(backup_files) > cls._backup_count:
-                cls._rotate_old_backups(backup_files)
+                # Cleanup old backups if we have too many
+                backup_files = cls._get_backup_files()
+                if len(backup_files) > cls._backup_count:
+                    cls._rotate_old_backups(backup_files)
 
         except Exception as e:
             # Issue #15 review (PRR-008): on Windows the rename fails while the
             # logging FileHandler holds the file open. Fall back to truncating
             # the live log in place so the size bound still holds; the next
-            # append starts from the (now empty) end of file.
+            # append starts from the (now empty) end of file. (Post-F-038 the
+            # handler is closed before the rename, so this path is nearly
+            # unreachable — kept as belt-and-braces for a foreign handle.)
             try:
                 if cls._log_file_path and cls._log_file_path.exists():
                     with open(cls._log_file_path, "w", encoding="utf-8"):
@@ -629,8 +688,17 @@ except Exception as e:
         f"Warning: Failed to create log file in {app_data_dir}: {e}. File logging will be disabled.\n"
     )
     pass  # Fallback to stderr only if file logging fails
+# Issue #39 (F-089): an unknown LOG_LEVEL used to fall back to INFO silently;
+# warn on stderr (the file handler does not exist yet) naming the value.
+_resolved_log_level = getattr(logging, log_level, None)
+if not isinstance(_resolved_log_level, int):
+    sys.stderr.write(
+        f"Warning: unknown LOG_LEVEL={log_level!r}; falling back to INFO\n"
+    )
+    sys.stderr.flush()
+    _resolved_log_level = logging.INFO
 logging.basicConfig(
-    level=getattr(logging, log_level, logging.INFO),
+    level=_resolved_log_level,
     format="%(asctime)s [%(levelname)s] %(message)s",
     handlers=log_handlers,
 )
@@ -1460,45 +1528,68 @@ def extract_mel_features(audio: np.ndarray) -> np.ndarray:
 
 
 def ctc_greedy_decode(logits: Any, tokenizer: Any) -> Tuple[str, float]:
-    """Greedy CTC decoder with optimized confidence estimation.
+    """Greedy CTC decoder with probability-normalized confidence (issue #39).
+
+    Resolves the input to an ndarray BEFORE any shape logic (type first, then
+    shape — the pre-fix code squeezed the batch dimension only for inputs that
+    were already ndarrays, so OpenVINO's OVDict output reached the decode loop
+    as a (1, T, V) array and plain ndarrays hit the ndarray.data memoryview
+    trap; audit F-172 / F-036).
+
     Args:
-        logits: Raw logits from model (can be ndarray or OVDict)
+        logits: Model output. Accepted shapes (in resolution order):
+            np.ndarray — used as-is (never touches ndarray.data).
+            mapping (dict/OVDict-like with .keys) — first output's array.
+            object with .data — legacy wrapper shape (kept for the existing
+                suite's mocks); np.asarray of its .data.
+            anything array-like — np.asarray conversion.
         tokenizer: PreTrainedTokenizerFast for decoding token IDs
     Returns:
-        Tuple of (text: str, confidence: float) decoded text and average confidence score
+        Tuple of (text: str, confidence: float) decoded text and the mean
+        softmax probability (max over the vocab axis) of the non-blank
+        frames — always within [0, 1] (issue #39, F-037; exposed to
+        consumers alongside the worker's confidence_is_probability flag).
     Raises:
         TypeError: If tokenizer is not provided
     """
-    # Handle both ndarray and OVDict return types
-    if hasattr(logits, "data"):
-        arr = logits.data
-    else:
+    # ── Type resolution BEFORE shape logic (F-172/F-036) ──────────────────────
+    if isinstance(logits, np.ndarray):
         arr = logits
+    elif isinstance(logits, dict) or hasattr(logits, "keys"):
+        values = list(logits.values())
+        if not values:
+            logger.error("CTC decode: logits mapping has no outputs")
+            return ("", 0.0)
+        arr = np.asarray(values[0])
+    elif hasattr(logits, "data"):
+        # Legacy `.data`-bearing wrapper (never a plain ndarray — caught above,
+        # so this cannot hit ndarray.data's memoryview).
+        arr = np.asarray(logits.data)
+    else:
+        arr = np.asarray(logits)
     # Validate input
     if arr is None:
         logger.error("CTC decode: logits is None")
         return ("", 0.0)
     # Extract batch 0, shape (T, vocab_size)
-    if isinstance(arr, np.ndarray):
-        if arr.ndim == 3 and arr.shape[0] == 1:
-            arr = arr[0]
-        elif arr.ndim != 2:
-            logger.error(f"CTC decode: Unexpected logits shape {arr.shape}")
-            return ("", 0.0)
-    else:
-        # Handle list or other types
-        if len(arr) == 1:
-            arr = arr[0]
-        elif not isinstance(arr, (list, tuple)) or len(arr) == 0:
-            logger.error("CTC decode: Empty logits array")
-            return ("", 0.0)
+    if arr.ndim == 3 and arr.shape[0] == 1:
+        arr = arr[0]
+    elif arr.ndim != 2:
+        logger.error(f"CTC decode: Unexpected logits shape {arr.shape}")
+        return ("", 0.0)
     # Empty array validation
     if arr.size == 0 or len(arr) == 0:
         return ("", 0.0)
-    # Use np.amax for clarity instead of arr.max(axis=-1)
-    max_probs = np.amax(arr, axis=-1)
-    # Use np.argmax for token selection instead of softmax loop
-    ids = arr.argmax(axis=-1)  # (T,)
+    # ── Confidence: softmax over the vocab axis (F-037) ──────────────────────
+    # Numerically stable: probs.max() <= 1.0 exactly (exp(-inf) underflow keeps
+    # the dominant logit's probability at 1/sum <= 1), so the returned mean is
+    # always within [0, 1] by construction.
+    z = arr - arr.max(axis=-1, keepdims=True)
+    probs = np.exp(z)
+    probs /= probs.sum(axis=-1, keepdims=True)
+    max_probs = probs.max(axis=-1)
+    # Use argmax over the same probabilities for token selection
+    ids = probs.argmax(axis=-1)  # (T,)
     # CTC greedy decode: remove consecutive duplicates and blanks (id=0)
     prev = None
     tokens = []
@@ -1774,7 +1865,9 @@ def compile_model(model_dir: Path, ov_config: dict, start_time: float) -> None:
     # warmup() is the single production writer, and it writes only after its
     # own warmup inference succeeds (with the retry logic applied uniformly
     # to both backends).
-    _emit_event("ready", timestamp=time.time())
+    # Issue #39 (F-088): the ready event carries the ACTIVE backend so main
+    # derives its backend reporting from the worker, not local env.
+    _emit_event("ready", timestamp=time.time(), backend=INFERENCE_BACKEND)
 
 
 def _load_sherpa_model() -> None:
@@ -1800,7 +1893,22 @@ def _load_sherpa_model() -> None:
             f"sherpa-onnx package not installed: {e}. "
             f"Run: pip install sherpa-onnx>=1.12.21"
         ) from e
-    num_threads = int(os.getenv("SHERPA_NUM_THREADS", min(4, os.cpu_count() or 2)))
+    # Issue #39 (F-087): a set-but-empty SHERPA_NUM_THREADS used to crash the
+    # loader with ValueError on int(""); guard the parse and fall back to the
+    # derived default (thread-count DERIVATION itself is owned by issue #25).
+    _raw_threads = os.getenv("SHERPA_NUM_THREADS")
+    _derived_threads = min(4, os.cpu_count() or 2)
+    if _raw_threads is None or _raw_threads.strip() == "":
+        num_threads = _derived_threads
+    else:
+        try:
+            num_threads = int(_raw_threads)
+        except ValueError:
+            logger.warning(
+                f"Ignoring non-numeric SHERPA_NUM_THREADS={_raw_threads!r}; "
+                f"using derived default ({_derived_threads})"
+            )
+            num_threads = _derived_threads
     _emit_progress(50, f"Building recognizer (num_threads={num_threads})...")
 
     # MedASR CTC only supports greedy_search (beam search aborts at C++ level)
@@ -1820,9 +1928,10 @@ def _load_sherpa_model() -> None:
     logger.info(f"System — backend: sherpa-onnx | num_threads: {num_threads}")
     # Issue #15: this loader no longer writes the warmup flag. The historical
     # write here recorded warmup completion BEFORE warmup() ran any inference,
-    # and warmup()'s valid-flag skip then suppressed the warmup entirely on
-    # the sherpa path. warmup() alone writes the flag, after real inference.
-    _emit_event("ready", timestamp=time.time())
+    # and warmup()'s valid-flag skip then suppressed the warmup entirely on the
+    # sherpa path. warmup() alone writes the flag, after real inference.
+    # Issue #39 (F-088): ready carries the ACTIVE backend name.
+    _emit_event("ready", timestamp=time.time(), backend=INFERENCE_BACKEND)
 
 
 def _log_system_info() -> None:
@@ -1850,11 +1959,20 @@ def _configure_openvino(ov_config: dict) -> None:
     Args:
         ov_config: OpenVINO configuration dictionary to modify.
     """
+    # Issue #39 (F-089): unknown values used to fall through to the tuned
+    # profile silently; warn so a typo is visible instead of silent.
     ov_config_mode = os.getenv("OV_CONFIG_MODE", "tuned")
     if ov_config_mode == "baseline":
         ov_config.update(OV_CONFIG_BASELINE)
         logger.info("Using OV_CONFIG_BASELINE configuration")
+    elif ov_config_mode == "tuned":
+        ov_config.update(OV_CONFIG_TUNED)
+        logger.info("Using OV_CONFIG_TUNED configuration")
     else:
+        logger.warning(
+            f"Ignoring unknown OV_CONFIG_MODE={ov_config_mode!r}; "
+            f"falling back to OV_CONFIG_TUNED"
+        )
         ov_config.update(OV_CONFIG_TUNED)
         logger.info("Using OV_CONFIG_TUNED configuration")
     logger.info(f"OpenVINO config being used: {ov_config}")
@@ -1995,6 +2113,13 @@ def load_model() -> None:
     global _model, _tokenizer
     # Dispatch to sherpa backend if requested
     if INFERENCE_BACKEND == "sherpa":
+        # Issue #39 (F-089): OV_CONFIG_MODE only configures the OpenVINO path;
+        # say so instead of letting a set value look effective under sherpa.
+        if os.getenv("OV_CONFIG_MODE"):
+            logger.info(
+                "OV_CONFIG_MODE is inert under the sherpa backend "
+                "(OpenVINO-only setting)"
+            )
         _load_sherpa_model()
         return
     if _model is not None and _tokenizer is not None:
@@ -2588,15 +2713,13 @@ def run_inference(audio: np.ndarray) -> Dict[str, Any]:
             raise ValueError("Audio array is empty or None")
         # Extract mel features
         mel_features = extract_mel_features(audio)
-        # Run inference
+        # Run inference; the OpenVINO result is an OVDict mapping — passed
+        # through to ctc_greedy_decode, which resolves type before shape
+        # (issue #39 F-172: the old hasattr(result, "data") probe passed the
+        # whole OVDict and the decode raised on every request).
         result = _model({"input_features": mel_features})
-        # Handle both dict and OVDict return types
-        if hasattr(result, "data"):
-            logits = result.data
-        else:
-            logits = result
         # Decode with CTC greedy
-        text, confidence = ctc_greedy_decode(logits, _tokenizer)
+        text, confidence = ctc_greedy_decode(result, _tokenizer)
         latency_ms = int((time.time() - start_time) * 1000)
         success = True
         # ── Task 3.10: Record metrics ─────────────────────────────────────────
@@ -3278,6 +3401,10 @@ def handle_status_request() -> Dict:
         "backend": INFERENCE_BACKEND,
         "uptime_seconds": uptime,
         "vocab_count": len(vocab),
+        # Issue #39 (F-037): confidence values are softmax probabilities in
+        # [0, 1] on the openvino path (sherpa reports confidence: None); the
+        # flag names the semantics so consumers never have to guess.
+        "confidence_is_probability": True,
     }
 
 
@@ -3285,6 +3412,34 @@ def handle_status_request() -> Dict:
 PROTOCOL_VERSION = 1
 _WORKER_EVENT_ID = "worker"
 _MAX_AUDIO_FRAME_BYTES = 100 * 1024 * 1024  # mirrors main's 100 MB guard
+# Issue #39 (F-019): the wire error-code vocabulary. Single source of truth is
+# src/shared/error-codes.ts (TS union + this frozenset mirror, same pattern as
+# _MAX_AUDIO_FRAME_BYTES above); the emit-site literals below intentionally
+# remain double-quoted strings and MUST stay members of this set.
+TRANSCRIPTION_ERROR_CODES = frozenset({
+    # worker-emitted
+    "AUDIO_FRAME_SHORT_READ",
+    "AUDIO_FRAME_TOO_LARGE",
+    "AUDIO_LOAD_FAILED",
+    "FATAL_ERROR",
+    "FILE_NOT_FOUND",
+    "INFERENCE_FAILED",
+    "INVALID_ACTION",
+    "INVALID_AUDIO_FRAME",
+    "INVALID_AUDIO_PATH",
+    "INVALID_ENVELOPE",
+    "INVALID_REQUEST_FORMAT",
+    "MODEL_LOAD_FAILED",
+    "PATH_OUTSIDE_SANDBOX",
+    "REQUEST_TOO_LARGE",
+    "WORKER_CRASH",
+    # synthesized by the Electron main process
+    "BUSY_TRY_LATER",
+    "INTERNAL_ERROR",
+    "INVALID_AUDIO",
+    "WORKER_EXITED",
+    "WORKER_STARTUP_TIMEOUT",
+})
 # Issue #15: hard cap on a single stdin envelope line, enforced before parsing
 _MAX_ENVELOPE_BYTES = 1024 * 1024
 # Issue #15: run the log rotator every N dispatched requests
@@ -3428,6 +3583,21 @@ def _read_envelope_line(stream: Any) -> tuple:
 
 def _error_envelope(req_id: str, code: str, error: str) -> Dict[str, Any]:
     return _envelope(req_id, "error", {"error": error, "code": code})
+
+
+def _print_envelope_safely(obj: Dict[str, Any]) -> None:
+    """Write one JSON envelope to stdout, never raising (issue #39, F-030).
+
+    Every dispatch-loop envelope write goes through here: a print on a
+    possibly-broken stdout pipe must not escape its (often except-arm) caller,
+    mask the original error, and kill the message loop. The worker's own
+    restart-on-exit path (main process) owns recovery when stdout is truly
+    dead; the loop only needs to stop the blast radius of one failed write.
+    """
+    try:
+        print(json.dumps(obj), flush=True)
+    except Exception as e:
+        logger.warning(f"Envelope could not be written to stdout: {e}")
 
 
 def _read_exact(n: int) -> Optional[bytes]:
@@ -3703,11 +3873,8 @@ def main() -> None:
             logger.warning(
                 f"Envelope line exceeded {_MAX_ENVELOPE_BYTES} bytes — rejected"
             )
-            print(
-                json.dumps(
-                    _error_envelope("unknown", "REQUEST_TOO_LARGE", "Request too large")
-                ),
-                flush=True,
+            _print_envelope_safely(
+                _error_envelope("unknown", "REQUEST_TOO_LARGE", "Request too large")
             )
             # Issue #15 review (PRR-003): an oversized line may have been an
             # audio header whose announced frame bytes follow it — without
@@ -3718,10 +3885,10 @@ def main() -> None:
             if recovered is not None:
                 validation_error = _envelope_validation_error(recovered)
                 if validation_error is not None:
-                    print(json.dumps(validation_error), flush=True)
+                    _print_envelope_safely(validation_error)
                 else:
                     response = handle_v2_request(recovered)
-                    print(json.dumps(response), flush=True)
+                    _print_envelope_safely(response)
                     if isinstance(response.get("payload"), dict) and response[
                         "payload"
                     ].get("shutdown"):
@@ -3734,7 +3901,7 @@ def main() -> None:
             request = json.loads(line.decode("utf-8", errors="replace"))
             validation_error = _envelope_validation_error(request)
             if validation_error is not None:
-                print(json.dumps(validation_error), flush=True)
+                _print_envelope_safely(validation_error)
                 continue
             req_id = request["id"]
             req_type = request["type"]
@@ -3750,24 +3917,18 @@ def main() -> None:
                     )
                 except (TranscriptionPathOutsideSandbox, OSError, RuntimeError) as e:
                     logger.warning(f"Request validation failed: {e}")
-                    print(
-                        json.dumps(
-                            _error_envelope(req_id, "PATH_OUTSIDE_SANDBOX", f"Invalid request format: {e}")
-                        ),
-                        flush=True,
+                    _print_envelope_safely(
+                        _error_envelope(req_id, "PATH_OUTSIDE_SANDBOX", f"Invalid request format: {e}")
                     )
                     continue
                 except ValueError as e:
                     logger.warning(f"Request validation failed: {e}")
-                    print(
-                        json.dumps(
-                            _error_envelope(req_id, "INVALID_REQUEST_FORMAT", f"Invalid request format: {e}")
-                        ),
-                        flush=True,
+                    _print_envelope_safely(
+                        _error_envelope(req_id, "INVALID_REQUEST_FORMAT", f"Invalid request format: {e}")
                     )
                     continue
             response = handle_v2_request(request)
-            print(json.dumps(response), flush=True)
+            _print_envelope_safely(response)
             if isinstance(response.get("payload"), dict) and response["payload"].get(
                 "shutdown"
             ):
@@ -3792,35 +3953,33 @@ def main() -> None:
                     # normal dispatch (shape + protocol version).
                     validation_error = _envelope_validation_error(recovered)
                     if validation_error is not None:
-                        print(json.dumps(validation_error), flush=True)
+                        _print_envelope_safely(validation_error)
                         continue
                     response = handle_v2_request(recovered)
-                    print(json.dumps(response), flush=True)
+                    _print_envelope_safely(response)
                     if isinstance(response.get("payload"), dict) and response[
                         "payload"
                     ].get("shutdown"):
                         break
         except json.JSONDecodeError as e:
             logger.error(f"Invalid request line received. Error: {e}")
-            print(
-                json.dumps(
-                    _error_envelope(
-                        "unknown", "INVALID_ENVELOPE", f"Malformed request line: {e}"
-                    )
-                ),
-                flush=True,
+            _print_envelope_safely(
+                _error_envelope(
+                    "unknown", "INVALID_ENVELOPE", f"Malformed request line: {e}"
+                )
             )
         except Exception as e:
             logger.exception(f"Fatal error processing request: {e}")
-            print(
-                json.dumps(
-                    _error_envelope(
-                        req_id if isinstance(req_id, str) else "unknown",
-                        "FATAL_ERROR",
-                        str(e),
-                    )
-                ),
-                flush=True,
+            # Issue #39 (F-030): this write sits INSIDE the except arm — a
+            # BrokenPipeError from the print itself used to escape the handler
+            # (an exception raised in an except block is not caught by the
+            # same try), killing the loop and masking the original error.
+            _print_envelope_safely(
+                _error_envelope(
+                    req_id if isinstance(req_id, str) else "unknown",
+                    "FATAL_ERROR",
+                    str(e),
+                )
             )
     # Issue #15 review (PRR-001): the cleanup hook was registered but nothing
     # ever invoked it (execute_hooks() lived only inside the function itself),

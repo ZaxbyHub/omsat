@@ -21,12 +21,15 @@ describe('isValidTranscriptionResponse', () => {
   });
 
   it('test_missing_text_and_error', () => {
-    /** Test that a response without text or error fields is rejected */
-    const invalidResponse = {
+    /** Issue #39 (F-023): unified gate semantics — the strict schema treats
+     * every field as optional, so a payload with neither text nor error (but
+     * valid optional fields) is ACCEPTED; the pre-fix loose guard's
+     * text-or-error requirement disagreed with the schema it was ANDed with. */
+    const response = {
       confidence: 0.95,
       latency_ms: 100
     };
-    expect(isValidTranscriptionResponse(invalidResponse)).toBe(false);
+    expect(isValidTranscriptionResponse(response)).toBe(true);
   });
 
   it('test_invalid_confidence', () => {
