@@ -104,6 +104,16 @@ class _DispatchLoopProtocolTest(unittest.TestCase):
         self.assertGreaterEqual(
             len(response_prints), 3,
             f"dispatch loop has fewer than 3 _print_envelope_safely calls: {len(response_prints)}")
+        # Issue #39 (impl-review r1, finding 3): the loop body must contain
+        # ZERO bare print calls — every write goes through the safe helper
+        # (an unguarded print inside an except arm is the F-030 defect class).
+        bare_prints = [
+            n for n in ast.walk(tree)
+            if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "print"
+        ]
+        self.assertEqual(
+            bare_prints, [],
+            "bare print() calls in the dispatch loop bypass _print_envelope_safely")
         # The flush contract lives in the helper now: its own print must pass
         # flush=True.
         import inference_worker as _iw

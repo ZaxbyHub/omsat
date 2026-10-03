@@ -24,6 +24,8 @@ import tempfile
 import types
 from pathlib import Path
 
+from collections.abc import Mapping
+
 import numpy as np
 import pytest
 
@@ -70,15 +72,35 @@ import inference_worker as iw  # noqa: E402  (isolation env set above)
 # ── Shared fixtures / fakes ──────────────────────────────────────────────────
 
 
-class _OVDictMock(dict):
-    """Production OpenVINO Results shape (F-172 repro): a dict subclass with a
-    POSITIONAL __getitem__ (obj[0] returns the first output's ndarray) and NO
-    .data attribute."""
+class _OVDictMock(Mapping):
+    """Production OpenVINO Results shape (F-172 repro): openvino's real
+    OVDict (python-runtime/.../openvino/utils/data_helpers/wrappers.py:32)
+    subclasses collections.abc.Mapping — NOT dict — with a POSITIONAL
+    __getitem__ (obj[0] returns the first output's ndarray) and NO .data
+    attribute. Reviewer finding (impl review r1): a dict-subclass mock
+    discriminates the wrong attribute — a partial fix keyed on
+    isinstance(x, dict) alone passes every gate while real OVDicts fall
+    through, so the mock must be a non-dict Mapping."""
+
+    def __init__(self, data):
+        self._data = dict(data)
 
     def __getitem__(self, key):
         if isinstance(key, int):
-            return list(self.values())[key]
-        return super().__getitem__(key)
+            return list(self._data.values())[key]
+        return self._data[key]
+
+    def __iter__(self):
+        return iter(self._data)
+
+    def __len__(self):
+        return len(self._data)
+
+    def keys(self):
+        return self._data.keys()
+
+    def values(self):
+        return self._data.values()
 
 
 class _DataWrapperMock:

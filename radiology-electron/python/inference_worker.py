@@ -1607,9 +1607,9 @@ def ctc_greedy_decode(logits: Any, tokenizer: Any) -> Tuple[str, float]:
         return ("", 0.0)
     # Decode token IDs to text
     text = tokenizer.decode(tokens, skip_special_tokens=True).strip()
-    # Compute confidence from max probabilities without forming full softmax matrix
+    # Confidence: mean of the per-frame softmax maxima over non-blank frames
+    # (max_probs is computed from the softmax above, so this is in [0, 1]).
     if non_blank_positions:  # Check if we have non-blank positions
-        # Use max probs directly, no need to compute full softmax
         confidence = float(max_probs[non_blank_positions].mean())
     else:
         confidence = 0.0

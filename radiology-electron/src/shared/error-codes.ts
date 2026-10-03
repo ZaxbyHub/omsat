@@ -6,8 +6,12 @@
  * Single source of truth: this module. The Python worker mirrors it as the
  * TRANSCRIPTION_ERROR_CODES frozenset (python/inference_worker.py, next to
  * the protocol section — same pattern as _MAX_AUDIO_FRAME_BYTES in
- * src/shared/protocol-limits.ts); the emit-site literals there must stay
- * members of this set (pinned by src/main/__tests__/error-code-contract.test.ts).
+ * src/shared/protocol-limits.ts). Known limitation (impl-review r1,
+ * disclosed in the trace): the frozen mirror test scans the worker source
+ * for the literals anywhere (the frozenset itself satisfies it), so the
+ * frozenset — not that scan — is the load-bearing python-side mirror;
+ * emit-site drift between the two is caught by review and CI's full-suite
+ * contract tests, not by an automated set-equality pin.
  */
 
 /** The 15 codes the Python worker emits on the wire. */
