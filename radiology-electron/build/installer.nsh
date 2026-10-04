@@ -102,42 +102,39 @@ FunctionEnd
 !include "nsDialogs.nsh"
 !include "LogicLib.nsh"
 !include "WinMessages.nsh"
+!include "FileFunc.nsh"
 
-;======================================================================
-; UNINSTALLER SECTIONS
-; These run when building the uninstaller executable
-;======================================================================
+; Opt-in data-wipe state. unDeleteUserData is captured by the page-leave
+; callback while the dialog is alive - NSD_GetState cannot be used in the
+; uninstall section, where the page's controls no longer exist.
+Var /GLOBAL unUserDataCheckbox
+Var /GLOBAL unDeleteUserData
+Var /GLOBAL unDeleteAppDataFlag
 
 ;----------------------------------------------------------------------
-; customUninstallHeader — inserted at top of uninstaller.nsi
-; Define text for custom page
+; customUnWelcomePage - electron-builder inserts this hook before the
+; install-mode and instfiles pages (assistedInstaller.nsh), so the options
+; page renders BEFORE the uninstall section runs and can gate the deletion.
+; It re-inserts the standard welcome page, then adds the options page.
+; UninstPage requires un.-prefixed callback functions; installer `Page`
+; commands never register in an uninstaller.
 ;----------------------------------------------------------------------
-!macro customUninstallHeader
-  ; Define text for our custom uninstall page
-  !define MUI_UNTEXT_CONFIRM_TITLE "Uninstall OMSAT-C"
-  !define MUI_UNTEXT_CONFIRM_SUBTEXT "Are you sure you want to remove OMSAT-C from your computer?"
+!macro customUnWelcomePage
+  !insertmacro MUI_UNPAGE_WELCOME
+  UninstPage custom un.UserDataPageCreate un.UserDataPageLeave
 !macroend
 
-;----------------------------------------------------------------------
-; customUninstallPage — inserted before unconfirm page
-; Shows checkbox to preserve user data
-;----------------------------------------------------------------------
-!macro customUninstallPage
-  Page custom unUserDataPageCreate unUserDataPageLeave
-!macroend
-
-; Custom page for user data option
-Function unUserDataPageCreate
-  ; Define a persistent variable for the checkbox handle
-  Var /global unUserDataCheckbox
-
+; Uninstall options page. The checkbox starts UNCHECKED: nothing is deleted
+; unless the user opts in here or passes --delete-app-data (see below).
+Function un.UserDataPageCreate
   nsDialogs::Create 1018
   Pop $0
-  StrCmp $0 error 0 +2
+  ${If} $0 == error
     Abort
+  ${EndIf}
 
   ; Title
-  ${NSD_CreateLabel} 0 0 100% 24u "Uninstall Options"
+  ${NSD_CreateLabel} 0 0 100% 24u "Uninstall OMSAT-C"
   Pop $1
   CreateFont $2 "Segoe UI" 14 700
   SendMessage $1 ${WM_SETFONT} $2 0
@@ -164,43 +161,49 @@ Function unUserDataPageCreate
   CreateFont $2 "Segoe UI" 9 400
   SendMessage $1 ${WM_SETFONT} $2 0
 
-  ; Note: DO NOT check the box by default (leave unchecked for safety)
-  ; The checkbox starts unchecked
-
   nsDialogs::Show
 FunctionEnd
 
-Function unUserDataPageLeave
-  ; No validation needed, just capture the checkbox state
-  ; The state is stored in $uninstallUserData
+; Page leave callback - the last point the checkbox control is alive.
+Function un.UserDataPageLeave
+  ${NSD_GetState} $unUserDataCheckbox $unDeleteUserData
 FunctionEnd
 
 ;----------------------------------------------------------------------
-; customUninstall — inserted in uninstaller.nsh AFTER files extracted
-  ; But BEFORE actual deletion, runs in uninstall section
+; customUnInstall - runs inside the uninstall section, before file removal.
+; Two opt-in inputs: the checkbox captured by un.UserDataPageLeave, or
+; electron-builder's silent-uninstall convention --delete-app-data
+; (app-builder-lib uninstaller.nsh), which keeps this macro self-contained
+; and testable when no page ever ran.
+;
+; Deletion targets mirror electron-builder's own deleteAppDataOnUninstall
+; block: the product-name directory and the package.json-name directory
+; Electron actually uses for userData/cache/profile data. The legacy
+; pre-rename directory is intentionally NOT touched.
 ;----------------------------------------------------------------------
-!macro customUninstall
-  ; Check if user wants to delete data
-  ${NSD_GetState} $unUserDataCheckbox $0
-  
-  ; If checked ($0 == 1), delete data
-  StrCmp $0 1 0 +6
-    ; Delete user data directory
+!macro customUnInstall
+  StrCpy $unDeleteAppDataFlag "0"
+  ClearErrors
+  ${GetParameters} $R0
+  ${GetOptions} $R0 "--delete-app-data" $R1
+  ${IfNot} ${Errors}
+    StrCpy $unDeleteAppDataFlag "1"
+  ${EndIf}
+
+  ${If} $unDeleteUserData == "1"
+  ${OrIf} $unDeleteAppDataFlag == "1"
     SetDetailsPrint both
     DetailPrint "Deleting user data..."
-    
-    ; Remove user data directory recursively (radiology-electron)
-    RMDir /r "$APPDATA\radiology-electron"
-    
+    RMDir /r "$APPDATA\${APP_FILENAME}"
+    !ifdef APP_PRODUCT_FILENAME
+      RMDir /r "$APPDATA\${APP_PRODUCT_FILENAME}"
+    !endif
+    RMDir /r "$APPDATA\${APP_PACKAGE_NAME}"
     DetailPrint "User data deleted."
-    Goto endUserDataCheck
-    
-  ; Else: keep data
-  SetDetailsPrint both
-  DetailPrint "Preserving user data..."
-  DetailPrint "User data kept at $APPDATA\radiology-electron"
-  
-  endUserDataCheck:
+  ${Else}
+    SetDetailsPrint both
+    DetailPrint "Preserving user data."
+  ${EndIf}
 !macroend
 
 !endif ; !ifndef BUILD_UNINSTALLER

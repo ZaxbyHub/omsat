@@ -52,7 +52,10 @@ VERSION = read_version()
 
 INSTALLER_DIR = ELECTRON_DIR / "release" / VERSION
 INSTALLER_NAME = f"OMSAT-C-{VERSION}-setup.exe"
-OUTPUT_MANIFEST = PROJECT_ROOT / "INSTALLER_MANIFEST.md"
+# The manifest is a build-time byproduct emitted next to the artifacts it
+# describes (electron-builder output: release/<version>/); the directory is
+# gitignored. Docs cite this exact path and name this script as the generator.
+OUTPUT_MANIFEST = ELECTRON_DIR / "release" / "INSTALLER_MANIFEST.md"
 OUTPUT_JSON = PROJECT_ROOT / "dist" / "installer_manifest.json"
 
 

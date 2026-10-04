@@ -133,9 +133,12 @@ rm -f "$scan"
 
 # P15: the shipped app is asar-packaged — extraResources land at the
 # resources ROOT (resources\python-runtime\, resources\data\); no
-# resources\app\ directory exists in any install (final-critic finding)
+# resources\app\ directory exists in any install (final-critic finding).
+# M-1 (issue #42): the install-test suite is a .ps1 the md-only scan never
+# covered — scripts/test_install.ps1 is now in the same predicate.
 scan=$(mktemp)
 grep -rn 'resources[\\/]app[\\/]' docs RELEASE_NOTES.md PERFORMANCE.md PROJECT_RETROSPECTIVE.md REMEDIATION_REPORT.md RUNTIME_MANIFEST.md radiology-electron/*.md 2>/dev/null > "$scan"
+grep -n 'resources[\\/]app[\\/]' scripts/test_install.ps1 2>/dev/null >> "$scan"
 hits=$(wc -l < "$scan")
 [ "$hits" -eq 0 ] || v "docs carry the impossible resources-app install prefix ($hits lines): $(head -1 "$scan")"
 rm -f "$scan"
@@ -147,6 +150,18 @@ sed -n '/^## \[Unreleased\]/,/^## /p' CHANGELOG.md 2>/dev/null | sed '$d' > "$sc
 if [ -s "$scan" ] && grep -inE '"1\.0\.15"|will be (re-)?downloaded|downloads the model|python 3\.13|config\.json|[\\/]vocabularies([\\/ "]|$)|[\\/]cache([\\/ "]|$)' "$scan" >/dev/null 2>&1; then
   v "forward-looking [Unreleased] CHANGELOG block contains doc-truth violation patterns (quoted 1.0.15 / download promise / python 3.13 / phantom userData paths)"
 fi
+rm -f "$scan"
+
+# P17: installer-manifest references cite the emitted path (M-1, issue #42).
+# INSTALLER_MANIFEST.md is a build-time byproduct at
+# radiology-electron/release/INSTALLER_MANIFEST.md (gitignored, written by
+# scripts/build_and_verify_installer.py and scripts/verify_installer.py) —
+# never a repo file a doc can cite bare.
+scan=$(mktemp)
+grep -rn 'INSTALLER_MANIFEST' docs RELEASE_NOTES.md --include='*.md' 2>/dev/null \
+  | grep -v 'radiology-electron/release/INSTALLER_MANIFEST.md' > "$scan"
+hits=$(wc -l < "$scan")
+[ "$hits" -eq 0 ] || v "INSTALLER_MANIFEST references not tied to the emitted release path ($hits lines): $(head -1 "$scan")"
 rm -f "$scan"
 
 if [ "$fail" -eq 0 ]; then
