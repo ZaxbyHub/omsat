@@ -82,8 +82,9 @@ export const VocabularyResponseSchema = z
 // UI never worked. validateVocabularyAction now builds the object shape.
 export const VocabularyActionSchema = z.enum(["get", "add", "delete"]);
 export const VocabularyAddInputSchema = z.object({
-	spoken: z.string().min(1).max(100),
-	correct: z.string().min(1).max(100),
+	// Issue #40 (F-082): aligned with the worker's MAX_TERM_LENGTH = 80.
+	spoken: z.string().min(1).max(80),
+	correct: z.string().min(1).max(80),
 });
 export const VocabularyDeleteInputSchema = z.object({
 	spoken: z.string().min(1),
@@ -218,9 +219,32 @@ export function createVocabularyStore(options: VocabularyStoreOptions) {
 	): Promise<VocabularySnapshot> {
 		const next = normalize(fn(getVocabulary()));
 		const tmpPath = `${vocabPath}.tmp`;
+		// Issue #40 review (PRR-027): the worker reads user_vocab.json from the
+		// authority path, so on Windows the rename can momentarily hit a
+		// sharing violation while a read handle is open. Bounded retry with a
+		// short backoff — same pattern as the pid-write retry (issue #38).
+		const RENAME_ATTEMPTS = 3;
+		const RENAME_RETRY_DELAY_MS = 25;
 		try {
 			deps.writeTextFile(tmpPath, JSON.stringify(next, null, 2));
-			deps.renameFile(tmpPath, vocabPath);
+			let renamed = false;
+			let lastRenameError: unknown = undefined;
+			for (let attempt = 1; attempt <= RENAME_ATTEMPTS && !renamed; attempt++) {
+				try {
+					deps.renameFile(tmpPath, vocabPath);
+					renamed = true;
+				} catch (err) {
+					lastRenameError = err;
+					if (attempt < RENAME_ATTEMPTS) {
+						await new Promise((r) =>
+							setTimeout(r, RENAME_RETRY_DELAY_MS * attempt),
+						);
+					}
+				}
+			}
+			if (!renamed) {
+				throw lastRenameError;
+			}
 		} catch (err) {
 			// Staged-tmp hygiene (mirrors writePidRecord): a failed write or
 			// rename must not leave debris beside the real file. The original

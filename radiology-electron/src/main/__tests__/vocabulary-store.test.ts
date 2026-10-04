@@ -27,7 +27,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, renameSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createVocabularyStore } from '../vocabulary';
+import { createVocabularyStore, type VocabularyDeps } from '../vocabulary';
 
 type VocabularyStore = ReturnType<typeof createVocabularyStore>;
 
@@ -76,6 +76,83 @@ afterEach(() => {
 });
 
 describe('vocabulary store runtime contract (issue #14)', () => {
+	it('test_vocab_rename_retries_through_a_worker_read_sharing_violation (issue #40 PRR-027)', async () => {
+		// The worker opens user_vocab.json (authority path), so on Windows the
+		// rename can momentarily hit a sharing violation while a read handle
+		// is open. The bounded retry must absorb a transient failure and still
+		// land exactly one notify, in the write -> rename -> cache -> notify order.
+		currentDir = makeTmpDir();
+		const vocabPath = join(currentDir, 'user_vocab.json');
+		const log: LogEntry[] = [];
+		const base = makeRecordingDeps(log);
+		let renameCalls = 0;
+		const deps: VocabularyDeps = {
+			...base,
+			unlinkFile: () => {},
+			renameFile(from, to) {
+				renameCalls += 1;
+				if (renameCalls <= 2) {
+					// Windows ERROR_SHARING_VIOLATION shape.
+					const err = new Error(
+						'EPERM: operation not permitted, rename',
+					) as NodeJS.ErrnoException;
+					err.code = 'EPERM';
+					throw err;
+				}
+				base.renameFile(from, to);
+			},
+		};
+		const notifyWorker = vi.fn();
+		const store = createVocabularyStore({ vocabPath, notifyWorker, deps });
+
+		await store.mutateVocabulary((v) => ({
+			...v,
+			corrections: { ...v.corrections, cadiac: 'cardiac' },
+		}));
+
+		expect(renameCalls).toBe(3);
+		expect(notifyWorker).toHaveBeenCalledTimes(1);
+		const onDisk = JSON.parse(readFileSync(vocabPath, 'utf8'));
+		expect(onDisk.corrections['cadiac']).toBe('cardiac');
+		expect(existsSync(`${vocabPath}.tmp`)).toBe(false);
+	});
+
+	it('test_vocab_rename_retry_exhaustion_preserves_original_and_throws (issue #40 PRR-027)', async () => {
+		currentDir = makeTmpDir();
+		const vocabPath = join(currentDir, 'user_vocab.json');
+		writeFileSync(
+			vocabPath,
+			JSON.stringify({ version: '1.0', corrections: { keep: 'me' } }),
+			'utf8',
+		);
+		const base = makeRecordingDeps([]);
+		const deps: VocabularyDeps = {
+			...base,
+			unlinkFile: (path) => rmSync(path, { force: true }),
+			renameFile() {
+				const err = new Error(
+					'EPERM: operation not permitted, rename',
+				) as NodeJS.ErrnoException;
+				err.code = 'EPERM';
+				throw err;
+			},
+		};
+		const notifyWorker = vi.fn();
+		const store = createVocabularyStore({ vocabPath, notifyWorker, deps });
+
+		await expect(
+			store.mutateVocabulary((v) => ({
+				...v,
+				corrections: { ...v.corrections, never: 'lands' },
+			})),
+		).rejects.toThrow();
+		expect(notifyWorker).not.toHaveBeenCalled();
+		// Original bytes intact, staged tmp cleaned up.
+		const onDisk = JSON.parse(readFileSync(vocabPath, 'utf8'));
+		expect(onDisk.corrections['keep']).toBe('me');
+		expect(existsSync(`${vocabPath}.tmp`)).toBe(false);
+	});
+
 	it('test_vocab_mutation_refreshes_cache', async () => {
 		currentDir = makeTmpDir();
 		const vocabPath = join(currentDir, 'user_vocab.json');

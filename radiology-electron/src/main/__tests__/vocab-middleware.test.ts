@@ -21,11 +21,20 @@ describe('validateVocabularyAction middleware (issue #14 F9/F4)', () => {
 		expect(result.sanitized).toEqual(['cadiac', 'cardiac']);
 	});
 
-	it('rejects an over-length add term (the 100-char cap must survive the object-shape fix)', () => {
-		const long = 'x'.repeat(101);
+	it('rejects an over-length add term (the 80-char cap must survive the object-shape fix)', () => {
+		// Issue #40 (F-082): caps aligned at 80 across main (zod + handler)
+		// and the worker (MAX_TERM_LENGTH); 81 chars is the first rejection.
+		const long = 'x'.repeat(81);
 		const result = validateVocabularyAction('add', long, 'cardiac');
 		expect(result.valid).toBe(false);
 		expect(result.sanitized).toBeUndefined();
+	});
+
+	it('accepts a term of exactly 80 characters (the aligned cap boundary)', () => {
+		const atCap = 'x'.repeat(80);
+		const result = validateVocabularyAction('add', atCap, 'cardiac');
+		expect(result.valid).toBe(true);
+		expect(result.sanitized).toEqual([atCap, 'cardiac']);
 	});
 
 	it('rejects an empty add term', () => {

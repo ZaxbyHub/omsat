@@ -290,7 +290,7 @@ function withErrorBoundary<A extends unknown[], T>(
 // The stale placeholder constant that used to sit here is gone: the pin of
 // record is EXPECTED_PYTHON_WORKER_HASH below, rewritten by
 // scripts/inject-worker-hash.js (PIN_PATTERN matches this exact declaration).
-const EXPECTED_PYTHON_WORKER_HASH = "50516002de692dd5505be8b2db4c6b23280296533c549f123c00244b45511f0e";
+const EXPECTED_PYTHON_WORKER_HASH = "0d2bc58c05b9cf7f15b2fa08c1d4e11e7e8a8602e56bd429c396911465b47909";
 
 // Helper function to verify Python worker script integrity
 async function verifyWorkerScriptIntegrity(
@@ -2094,7 +2094,7 @@ function notifyPythonWorkerVocabChanged(): void {
  *
  * CRUD operations:
  * - 'get': Reads user_vocab.json from userData, validates structure (must have version and corrections fields)
- * - 'add': Adds new correction term, validates input types and length (max 100 chars), sanitizes control chars
+ * - 'add': Adds new correction term, validates input types and length (max 80 chars), sanitizes control chars
  * - 'delete': Removes existing correction term if present
  *
  * Validation:
@@ -2148,8 +2148,9 @@ async function handleVocabulary(
 		}
 
 		// SECURITY: Limit term length to prevent abuse
-		if (spoken.length > 100 || correct.length > 100) {
-			return { error: "Term too long (max 100 characters)" };
+		// Issue #40 (F-082): aligned with the zod schema and worker cap (80).
+		if (spoken.length > 80 || correct.length > 80) {
+			return { error: "Term too long (max 80 characters)" };
 		}
 
 		// SECURITY: Sanitize control characters
