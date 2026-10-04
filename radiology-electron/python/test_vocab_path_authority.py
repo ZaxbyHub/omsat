@@ -80,8 +80,12 @@ def test_electron_user_data_path_missing_falls_back_to_legacy_chain(
     fake_appdata.mkdir()
     legacy_file = fake_appdata / "radiology-electron" / "user_vocab.json"
     monkeypatch.setattr(iw, "app_data_dir", str(empty_dir))
+    # APPDATA is honored by the legacy chain on BOTH platforms (the code reads
+    # the env var directly), so the expectation below is platform-neutral.
+    # NOTE: never monkeypatch os.name here — pathlib.Path dispatches on it at
+    # instantiation, and WindowsPath on the ubuntu CI leg raises
+    # NotImplementedError (pytest INTERNALERROR, PR #56 CI round 2).
     monkeypatch.setenv("APPDATA", str(fake_appdata))
-    monkeypatch.setattr(os, "name", "nt")
     # (a) No file anywhere: the default resolution is the AUTHORITY dir —
     # exactly where main will write the file.
     assert iw.get_user_vocab_path() == empty_dir / "user_vocab.json"
