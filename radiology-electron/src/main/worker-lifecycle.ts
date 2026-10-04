@@ -542,6 +542,31 @@ export interface LogEngine {
 	droppedCount(): number;
 }
 
+// Abort a drain after this many consecutive failed appends, keeping the
+// batch queued (retried on the next enqueue). Bounds the in-loop retry under
+// synchronous scheduleTick implementations and permanent failures.
+const MAX_CONSECUTIVE_APPEND_FAILURES = 3;
+
+/**
+ * Admission filter for worker stderr chunks (issue #41 F-052) — the same
+ * PHI shape the stdout path applies to protocol lines (a `{`-prefixed
+ * envelope may carry transcription text and is never persisted), plus a
+ * size bound so a raw multi-KB traceback cannot reach main.log in full.
+ * Chunk-shaped by design: chunks arrive per stderr write; an envelope line
+ * INTERIOR to a multi-line chunk passes (the stdout-side protocol reader is
+ * the line-shaped gate). Returns null to drop, otherwise the admitted text.
+ */
+export function filterWorkerStderr(chunk: string): string | null {
+	if (chunk.startsWith("{")) {
+		return null; // envelope-shaped — may carry PHI (issue #12 rule, mirrored)
+	}
+	const MAX_STDERR_CHUNK_CHARS = 2000;
+	if (chunk.length > MAX_STDERR_CHUNK_CHARS) {
+		return chunk.slice(0, MAX_STDERR_CHUNK_CHARS) + "[...clipped]";
+	}
+	return chunk;
+}
+
 export function createLogEngine(opts: {
 	append: (line: string) => Promise<void>;
 	scheduleTick: (fn: () => void) => void;
@@ -558,6 +583,8 @@ export function createLogEngine(opts: {
 	let draining = false;
 	let dropped = 0;
 	let lastReportedDrop = 0;
+	let writeFailures = 0;
+	let lastReportedWriteFailure = 0;
 
 	const reportDrop = (): void => {
 		// Rate-limited SYNCHRONOUS report: a queued warning could itself be
@@ -574,15 +601,54 @@ export function createLogEngine(opts: {
 		if (draining) return;
 		draining = true;
 		try {
+			// Issue #41 F-010: a failed append used to lose its batch (spliced
+			// off, reported, gone). The batch is now re-enqueued at the head
+			// (original order preserved) and retried inside the same drain
+			// after one scheduleTick yield. The consecutive-failure cap ends
+			// the loop with the batch RETAINED — mandatory for termination
+			// when scheduleTick is synchronous (an uncapped in-loop retry
+			// recurses forever in microtasks) and under a permanent failure.
+			let consecutiveFailures = 0;
 			while (queue.length > 0) {
 				const batch = queue.splice(0, batchSize);
 				try {
 					await opts.append(batch.join(""));
+					consecutiveFailures = 0;
 				} catch (err) {
 					const msg = err instanceof Error ? err.message : String(err);
-					opts.syncError(`[File write failed]: ${msg}`);
+					// Re-queue at the head, then keep FIFO order intact by
+					// dropping from the TAIL past the hard bound (counted +
+					// reported through the same rate-limited overflow path).
+					// Policy note: enqueue-side overflow drops the incoming
+					// OLDEST line to protect recent diagnostics; this side
+					// drops the queued NEWEST lines to preserve the write
+					// order of already-accepted lines.
+					queue.unshift(...batch);
+					while (queue.length > maxEntries) {
+						queue.pop();
+						dropped += 1;
+						reportDrop();
+					}
+					// Rate-limited synchronous report on its own counter, so
+					// write failures never suppress overflow reports (and
+					// fire on the FIRST failure, not only past an interval).
+					writeFailures += 1;
+					if (
+						writeFailures === 1 ||
+						writeFailures - lastReportedWriteFailure >= dropReportInterval
+					) {
+						lastReportedWriteFailure = writeFailures;
+						opts.syncError(
+							`[File write failed] batch retained for retry: ${msg}`,
+						);
+					}
+					consecutiveFailures += 1;
+					if (consecutiveFailures >= MAX_CONSECUTIVE_APPEND_FAILURES) {
+						break; // batch stays queued; the next enqueue retries it
+					}
 				}
-				// Yield between batches so a burst of writes cannot starve the loop.
+				// Yield between batches so a burst of writes cannot starve the
+				// loop (also the retry delay after a failed append).
 				await new Promise<void>((resolve) => opts.scheduleTick(resolve));
 			}
 		} finally {

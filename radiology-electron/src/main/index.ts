@@ -8,6 +8,7 @@ import {
 	createStartupLineBuffer,
 	cleanupStaleWorker,
 	escalateKillTree,
+	filterWorkerStderr,
 	parsePidRecord,
 	serializePidRecord,
 	waitForExit,
@@ -290,7 +291,7 @@ function withErrorBoundary<A extends unknown[], T>(
 // The stale placeholder constant that used to sit here is gone: the pin of
 // record is EXPECTED_PYTHON_WORKER_HASH below, rewritten by
 // scripts/inject-worker-hash.js (PIN_PATTERN matches this exact declaration).
-const EXPECTED_PYTHON_WORKER_HASH = "0d2bc58c05b9cf7f15b2fa08c1d4e11e7e8a8602e56bd429c396911465b47909";
+const EXPECTED_PYTHON_WORKER_HASH = "c378901a88a244b78cb19801a9d34afe9557175f1f29ec5da2341b0e81644198";
 
 // Helper function to verify Python worker script integrity
 async function verifyWorkerScriptIntegrity(
@@ -331,7 +332,12 @@ async function verifyWorkerScriptIntegrity(
 
 /**
  * Reports this process's self-CPU% and RSS (resident set size)
- * Uses node:os memory info + process.cpuUsage() deltas — no external deps.
+ * RSS is read from process.memoryUsage().rss — THIS process's resident set,
+ * not the system-wide figure (issue #41 F-050: the previous body computed
+ * totalmem() - freemem() and labeled it RSS, so operators diagnosing an OOM
+ * read whole-machine memory as this app's footprint and the >100MB delta
+ * gate tracked every other program's allocations).
+ * Uses process.cpuUsage() deltas — no external deps.
  * Logs CPU% and memory periodically (every 30 seconds)
  * Uses console.log only when threshold exceeded (>10% CPU or >100MB RSS change)
  *
@@ -343,7 +349,10 @@ async function verifyWorkerScriptIntegrity(
  */
 let lastCpuUsage: NodeJS.CpuUsage | null = null;
 let lastMetricsAtMs = 0;
-function reportProcessMetrics(): void {
+// Exported for the metrics-truth suite (issue #41 F-050; same pattern as
+// sweepStagedTmpFiles): the 30s interval drives the real function in
+// production, the test drives it directly against mocked memory sources.
+export function reportProcessMetrics(): void {
 	try {
 		const now = Date.now();
 		const usage = process.cpuUsage();
@@ -360,19 +369,23 @@ function reportProcessMetrics(): void {
 		lastCpuUsage = usage;
 		lastMetricsAtMs = now;
 
-		// Get memory info
-		const freeMemory = freemem();
-		const totalMemory = totalmem();
-		const usedMemory = totalMemory - freeMemory;
-		const usedMemoryMB = Math.round(usedMemory / (1024 * 1024));
-		const memoryDelta = Math.abs(usedMemoryMB - lastReportedMemoryMB);
+		// Process truth: this process's RSS (issue #41 F-050)
+		const memory = process.memoryUsage();
+		const rssMB = Math.round(memory.rss / (1024 * 1024));
+		const memoryDelta = Math.abs(rssMB - lastReportedMemoryMB);
+
+		// System-wide context on its own honestly-labeled line (the
+		// freemem/totalmem figure stays off the RSS line so the label can
+		// never lie again).
+		const sysUsedMB = Math.round((totalmem() - freemem()) / (1024 * 1024));
 
 		// Log only when threshold exceeded (>10% CPU or >100MB RSS change)
 		if (cpuPercentage > 10 || memoryDelta > 100) {
 			console.log(
-				`[Main] Process Metrics - CPU: ${cpuPercentage.toFixed(2)}%, RSS: ${usedMemoryMB}MB`,
+				`[Main] Process Metrics - CPU: ${cpuPercentage.toFixed(2)}%, RSS: ${rssMB}MB`,
 			);
-			lastReportedMemoryMB = usedMemoryMB;
+			console.log(`[Main] Process Metrics - SYS_USED: ${sysUsedMB}MB`);
+			lastReportedMemoryMB = rssMB;
 		}
 	} catch (err) {
 		console.warn("[Main] Failed to report process metrics:", err);
@@ -439,6 +452,13 @@ function getMainLogFile(): string {
 // Initialize vocabulary (eager startup load; mutations keep the same cache live)
 vocabularyStore.load();
 
+// main.log size bound (issue #41 F-051): the durable operator log rotates at
+// the same 10 MB policy worker.log uses — one generation (the previous .old
+// is replaced; libuv's MoveFileEx replaces the rename target), checked in
+// the append path so the bound re-arms on every batch.
+const MAIN_LOG_MAX_BYTES = 10 * 1048576;
+const MAIN_LOG_ROTATED_NAME = "main.log.old";
+
 // Override console methods to also write to file
 const originalConsoleError = console.error;
 const originalConsoleWarn = console.warn;
@@ -447,8 +467,27 @@ const originalConsoleWarn = console.warn;
 // batches, drops oldest past a hard bound with a synchronous rate-limited
 // report, and keeps a single write path on append failure. INFO lines are
 // file-only; warn/error still echo to the real console (single console write).
-const logEngine = createLogEngine({
-	append: (line) => fs.appendFile(getMainLogFile(), line),
+// Exported for the log-admission suite (issue #41 F-051): writeToLog is the
+// production writer into this engine; the rotation test seeds an oversized
+// main.log and drives the real append path through it.
+export const logEngine = createLogEngine({
+	// Rotation is inlined here (not a helper call): the size check and rename
+	// must stay lexically in this append path — the bound is part of the write
+	// contract, and a silent catch keeps a persistently failing rename from
+	// re-entering the queue via console.warn (self-amplifying in the very sink
+	// this bounds).
+	append: (line) => {
+		const logPath = getMainLogFile();
+		try {
+			if (statSync(logPath).size > MAIN_LOG_MAX_BYTES) {
+				renameSync(logPath, join(dirname(logPath), MAIN_LOG_ROTATED_NAME));
+			}
+		} catch {
+			// best-effort: a rename under a Windows file lock retries on the
+			// next batch; the append itself reports its own failures.
+		}
+		return fs.appendFile(logPath, line);
+	},
 	scheduleTick: (fn) => setImmediate(fn),
 	syncError: (message) => originalConsoleError(message),
 });
@@ -464,9 +503,13 @@ function writeToLog(level: string, ...args: unknown[]) {
 	// (it duplicates the terminal/output stream — E-LOG-001).
 	logEngine.enqueue(logLine);
 
-	// Also log warnings and errors to console immediately
-	if (level === "ERROR") originalConsoleError.apply(console, args);
-	else if (level === "WARN") originalConsoleWarn.apply(console, args);
+	// Echo warnings and errors to the console only where a console exists
+	// (issue #41 F-011: packaged Windows builds have none, so the write was
+	// dead there). main.log remains the operator surface either way.
+	if (!app.isPackaged) {
+		if (level === "ERROR") originalConsoleError.apply(console, args);
+		else if (level === "WARN") originalConsoleWarn.apply(console, args);
+	}
 }
 
 console.log = (...args: unknown[]) => writeToLog("INFO", ...args);
@@ -1329,17 +1372,19 @@ async function spawnWorkerRoutine(ctx: SpawnRoutineContext): Promise<void> {
 	let session: WorkerSession | null = null;
 	const reader = new ProtocolReader({
 		onRawLine: (line) => {
-			if (stdoutLineCount < MAX_STARTUP_STDOUT_LINES) {
-				stdoutLineCount++;
-				// Diagnostics only: never persist protocol envelopes — a result
-				// envelope carries transcription text (PHI) and protocol data is
-				// not diagnostic. Non-JSON lines (banners, DIAG) still log.
-				if (!line.startsWith("{")) {
+			// Count and ring-capture EVERY line (issue #41 F-053: both used to
+			// sit inside the 50-line gate, so the timeout report undercounted
+			// totals and "last N" described a ring that only ever saw the
+			// first 50 lines). The gate now throttles the console echo only;
+			// the ring self-filters envelopes (PHI never enters).
+			stdoutLineCount++;
+			startupLines.add(line);
+			if (!line.startsWith("{")) {
+				if (stdoutLineCount <= MAX_STARTUP_STDOUT_LINES) {
 					console.log(`[Python Out] ${line}`);
-					startupLines.add(line);
-					if (stdoutLineCount === MAX_STARTUP_STDOUT_LINES) {
-						console.log("[Python Out] ... (stdout logging throttled after 50 lines)");
-					}
+				}
+				if (stdoutLineCount === MAX_STARTUP_STDOUT_LINES) {
+					console.log("[Python Out] ... (stdout logging throttled after 50 lines)");
 				}
 			}
 		},
@@ -1484,10 +1529,13 @@ async function spawnWorkerRoutine(ctx: SpawnRoutineContext): Promise<void> {
 		);
 		// Log the captured startup stdout (issue #9 E-OBS-001): the lines
 		// that explain the hang, not just how many of them there were.
+		// Wording matches reality since F-053: the count is the true total
+		// (counted for every line), the ring really holds the LAST captured
+		// non-envelope lines, and the console echo cap is disclosed.
 		const captured = startupLines.lines();
 		if (stdoutLineCount > 0) {
 			console.log(
-				`[Main] Captured ${stdoutLineCount} stdout lines before timeout; last ${captured.length} non-envelope lines:\n${startupLines.text()}`,
+				`[Main] Captured ${stdoutLineCount} stdout lines before timeout; last ${captured.length} non-envelope lines (console echo capped at ${MAX_STARTUP_STDOUT_LINES}):\n${startupLines.text()}`,
 			);
 		}
 		// Disable restart: timing out means JIT is still running; restarting would compound CPU pressure
@@ -1512,9 +1560,16 @@ async function spawnWorkerRoutine(ctx: SpawnRoutineContext): Promise<void> {
 
 	// Python logging stays on stderr (issue #12: it is no longer parsed for
 	// control flow — readiness/progress/status arrive as structured stdout
-	// envelopes routed through the protocol reader above).
+	// envelopes routed through the protocol reader above). The stderr stream
+	// passes the SAME admission shape as stdout (issue #41 F-052): an
+	// envelope-shaped chunk may carry transcription text (PHI) and is never
+	// persisted, and an oversized chunk is clipped before it reaches
+	// console.error -> writeToLog -> main.log.
 	child.stderr?.on("data", (data) => {
-		console.error(`[Python Err] ${data.toString()}`);
+		const admitted = filterWorkerStderr(data.toString());
+		if (admitted !== null) {
+			console.error(`[Python Err] ${admitted}`);
+		}
 	});
 
 	child.on("error", (err) => {
