@@ -40,18 +40,39 @@ def _reset_tracer():
 
 
 def _seed_transcribe_env():
-    """Model-ready, VAD pass-through: only run_inference/vad_filter vary."""
-    iw.load_model = lambda: None
-    iw.INFERENCE_BACKEND = "sherpa"
-    iw._recognizer = object()
-    iw._tokenizer = None
-    iw._model = None
-    iw.vad_filter = lambda audio: audio
-    # New-session boundary state must not carry between tests.
-    iw._last_transcription_activity = None
-    iw._last_transcription_activity_mono = None
-    iw._last_audio_tail = None
-    iw._last_transcript = ""
+    """Model-ready, VAD pass-through: only run_inference/vad_filter vary.
+
+    Every replaced attribute is registered for restoration by the caller —
+    direct module-attribute assignment here previously LEAKED into later
+    test files (reviewer finding 1, PR review round 1): a following suite
+    that drives the real load_model inherited the no-op lambda and failed
+    in canonical collection order.
+    """
+    _replace(iw, "load_model", lambda: None)
+    _replace(iw, "INFERENCE_BACKEND", "sherpa")
+    _replace(iw, "_recognizer", object())
+    _replace(iw, "_tokenizer", None)
+    _replace(iw, "_model", None)
+    _replace(iw, "vad_filter", lambda audio: audio)
+    _replace(iw, "_last_transcription_activity", None)
+    _replace(iw, "_last_transcription_activity_mono", None)
+    _replace(iw, "_last_audio_tail", None)
+    _replace(iw, "_last_transcript", "")
+
+
+_REPLACED = []
+
+
+def _replace(obj, name, value):
+    """Replace an attribute and register its original for restoration."""
+    _REPLACED.append((obj, name, getattr(obj, name)))
+    setattr(obj, name, value)
+
+
+def _restore_replaced():
+    while _REPLACED:
+        obj, name, original = _REPLACED.pop()
+        setattr(obj, name, original)
 
 
 class TracerFailurePathTests(unittest.TestCase):
@@ -62,6 +83,7 @@ class TracerFailurePathTests(unittest.TestCase):
         self._patcher = mock.patch.object(iw.time, "monotonic", self._clock.monotonic)
         self._patcher.start()
         self.addCleanup(self._patcher.stop)
+        self.addCleanup(_restore_replaced)
         self.audio = np.zeros(1600, dtype=np.float32)
 
     def _record(self):
@@ -69,10 +91,10 @@ class TracerFailurePathTests(unittest.TestCase):
         return iw.RequestTracer._last_requests[0]
 
     def test_failed_inference_error_dict_records_success_false_and_latency(self):
-        iw.run_inference = lambda audio: {
+        _replace(iw, "run_inference", lambda audio: {
             "error": "decoder exploded",
             "code": "UNIT_FAILED",
-        }
+        })
         result = iw.transcribe(audio_data=self.audio)
 
         # The response contract is unchanged: the raw error dict surfaces.
@@ -91,7 +113,7 @@ class TracerFailurePathTests(unittest.TestCase):
         def _boom(audio):
             raise RuntimeError("session died")
 
-        iw.run_inference = _boom
+        _replace(iw, "run_inference", _boom)
         result = iw.transcribe(audio_data=self.audio)
 
         self.assertEqual(result.get("code"), "INFERENCE_FAILED")
@@ -106,7 +128,7 @@ class TracerFailurePathTests(unittest.TestCase):
         def _vad_boom(audio):
             raise RuntimeError("vad crashed")
 
-        iw.vad_filter = _vad_boom
+        _replace(iw, "vad_filter", _vad_boom)
         with self.assertRaises(RuntimeError):
             iw.transcribe(audio_data=self.audio)
 
@@ -118,7 +140,7 @@ class TracerFailurePathTests(unittest.TestCase):
         self.assertEqual(sum(iw.RequestTracer._latency_distribution.values()), 1)
 
     def test_success_path_still_closes_exactly_once(self):
-        iw.run_inference = lambda audio: {"text": "hello", "confidence": 0.9}
+        _replace(iw, "run_inference", lambda audio: {"text": "hello", "confidence": 0.9})
         result = iw.transcribe(audio_data=self.audio)
 
         # postprocess_results capitalizes the first letter — the transcript
