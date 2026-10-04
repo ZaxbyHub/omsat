@@ -290,7 +290,7 @@ function withErrorBoundary<A extends unknown[], T>(
 // The stale placeholder constant that used to sit here is gone: the pin of
 // record is EXPECTED_PYTHON_WORKER_HASH below, rewritten by
 // scripts/inject-worker-hash.js (PIN_PATTERN matches this exact declaration).
-const EXPECTED_PYTHON_WORKER_HASH = "f5d9e38ab3526e0eb194adab956d540bd5a48186273d98ed9135982bd4cd0a78";
+const EXPECTED_PYTHON_WORKER_HASH = "694cb1470a379f8ae5d84b12588b1a709520c6e376f075eced8f01091bc31c67";
 
 // Helper function to verify Python worker script integrity
 async function verifyWorkerScriptIntegrity(
@@ -2094,7 +2094,7 @@ function notifyPythonWorkerVocabChanged(): void {
  *
  * CRUD operations:
  * - 'get': Reads user_vocab.json from userData, validates structure (must have version and corrections fields)
- * - 'add': Adds new correction term, validates input types and length (max 100 chars), sanitizes control chars
+ * - 'add': Adds new correction term, validates input types and length (max 80 chars), sanitizes control chars
  * - 'delete': Removes existing correction term if present
  *
  * Validation:

@@ -2066,10 +2066,14 @@ def manage_model_cache(hf_home: str) -> dict:
         Updated OpenVINO configuration dictionary with CACHE_DIR if valid.
     """
     # Issue #40 (F-054): single validation entry point. _setup_cache_directory
-    # creates the dir, runs validate_and_cleanup_ov_cache (which unlinks
-    # zero-byte/unreadable files in place — the historical os.remove branch
-    # here could never delete a non-empty directory, and the separate
-    # _has_corrupted_cache pre-scan doubled the walk), and probes writability.
+    # creates the dir, runs validate_and_cleanup_ov_cache (which resolves
+    # zero-byte and unreadable-size corruption in place — the historical
+    # os.remove branch here could never delete a non-empty directory, and the
+    # separate _has_corrupted_cache pre-scan doubled the walk), and probes
+    # writability. Disclosed narrowing vs the old inline walk: a file whose
+    # size reads fine but whose CONTENT is unreadable is only unlinked when
+    # the predicate already fired; left in place it degrades to a kernel
+    # recompile, never to a wrong transcription.
     return _setup_cache_directory(hf_home, {})
 
 
