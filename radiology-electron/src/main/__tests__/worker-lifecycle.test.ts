@@ -840,7 +840,10 @@ describe('bounded log engine', () => {
 		engine.enqueue('a\n');
 		engine.enqueue('b\n');
 		await new Promise((r) => setTimeout(r, 10));
-		expect(engine.pendingCount()).toBe(0); // bounded queue drains, errors reported
+		// Issue #41 F-010: a failed batch is RETAINED for retry (capped at 3
+		// consecutive attempts per drain), not silently lost — so the two
+		// enqueued lines stay pending instead of draining to 0.
+		expect(engine.pendingCount()).toBe(2);
 		expect(syncErrors.join('\n')).toMatch(/disk full/);
 	});
 });
@@ -1019,7 +1022,7 @@ describe('waitForExit double-event (review follow-ups)', () => {
 });
 
 describe('log engine recovery (review follow-ups)', () => {
-	it('drains again after an append failure once writes recover', async () => {
+	it('retains the failed batch and writes it first once writes recover', async () => {
 		const writes: string[] = [];
 		let failNext = true;
 		const engine = createLogEngine({
@@ -1038,7 +1041,10 @@ describe('log engine recovery (review follow-ups)', () => {
 		engine.enqueue('recovered\n');
 		await new Promise((r) => setTimeout(r, 5));
 
-		expect(writes).toStrictEqual(['recovered\n']);
+		// Issue #41 F-010: the failed batch is re-enqueued at the head, so the
+		// recovery drain writes it FIRST, in original order. batchSize 2
+		// splices both retained lines into one joined append segment.
+		expect(writes).toStrictEqual(['lost\nrecovered\n']);
 		expect(engine.pendingCount()).toBe(0);
 	});
 });

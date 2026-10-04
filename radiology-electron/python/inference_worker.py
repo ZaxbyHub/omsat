@@ -3112,113 +3112,148 @@ def transcribe(
     request_id = RequestTracer.start_request(action="transcribe")
     start = time.monotonic()
     request_latency_ms = 0
+    # Issue #41 (F-028): end_request is NOT stats-idempotent — every call
+    # adds to _latency_distribution and _total_latency_ms even though the
+    # record dict merely updates — so every path closes the request exactly
+    # once through this helper, and the FATAL wrap below only closes when no
+    # inner arm already did.
+    request_closed = False
 
-    # Load model (lazy)
-    try:
-        load_model()
-        _model_ready = (
-            (_recognizer is not None)
-            if INFERENCE_BACKEND == "sherpa"
-            else (_tokenizer is not None and _model is not None)
-        )
-        if not _model_ready:
-            RequestTracer.end_request(
-                request_id, 0, success=False, error="Model not loaded"
-            )
-            return create_error_response(
-                "Model not loaded", error_type="MODEL_LOAD", code="MODEL_LOAD_FAILED"
-            )
-    except Exception as e:
-        RequestTracer.record_error(request_id, str(e))
-        RequestTracer.end_request(request_id, 0, success=False, error=str(e))
-        return create_error_response(
-            str(e), error_type="MODEL_LOAD", code="MODEL_LOAD_FAILED"
-        )
-    # Load & resample audio via helper (or take the preprocessed frame array)
-    try:
-        if audio_data is not None:
-            audio = audio_data
+    def _close_request(
+        success: bool, error: Optional[str] = None, latency_ms: Optional[int] = None
+    ) -> None:
+        nonlocal request_closed, request_latency_ms
+        if request_closed:
+            return
+        request_closed = True
+        if latency_ms is None:
+            request_latency_ms = int((time.monotonic() - start) * 1000)
         else:
-            audio = preprocess_audio(audio_path, pcm_data)
-    except Exception as e:
-        logger.error(f"[transcribe] Audio load failed: {e}")
-        RequestTracer.record_error(request_id, str(e))
-        request_latency_ms = int((time.monotonic() - start) * 1000)
+            request_latency_ms = latency_ms
+        if error is not None:
+            RequestTracer.record_error(request_id, error)
         RequestTracer.end_request(
-            request_id,
-            request_latency_ms,
-            success=False,
-            error=f"Audio load failed: {str(e)}",
+            request_id, request_latency_ms, success=success, error=error
         )
-        return create_error_response(
-            f"Audio load failed: {str(e)}", error_type="AUDIO", code="AUDIO_LOAD_FAILED"
-        )
-    # VAD gate — skip transcription if no speech detected
-    filtered = vad_filter(audio)
-    if filtered is None:
-        request_latency_ms = int((time.monotonic() - start) * 1000)
-        RequestTracer.end_request(request_id, request_latency_ms, success=True)
+
+    # Issue #41 (F-028): the whole post-start body is wrapped so an escape
+    # from anywhere after start_request (e.g. vad_filter, which runs outside
+    # any inner try) closes the tracer with success=False before propagating
+    # to the dispatch loop's FATAL arm — a failed request can no longer stay
+    # open at the seeded success=True / latency 0 defaults and bias
+    # average_latency_ms.
+    try:
+        # Load model (lazy)
+        try:
+            load_model()
+            _model_ready = (
+                (_recognizer is not None)
+                if INFERENCE_BACKEND == "sherpa"
+                else (_tokenizer is not None and _model is not None)
+            )
+            if not _model_ready:
+                _close_request(success=False, error="Model not loaded", latency_ms=0)
+                return create_error_response(
+                    "Model not loaded",
+                    error_type="MODEL_LOAD",
+                    code="MODEL_LOAD_FAILED",
+                )
+        except Exception as e:
+            _close_request(success=False, error=str(e), latency_ms=0)
+            return create_error_response(
+                str(e), error_type="MODEL_LOAD", code="MODEL_LOAD_FAILED"
+            )
+        # Load & resample audio via helper (or take the preprocessed frame array)
+        try:
+            if audio_data is not None:
+                audio = audio_data
+            else:
+                audio = preprocess_audio(audio_path, pcm_data)
+        except Exception as e:
+            _close_request(success=False, error=f"Audio load failed: {str(e)}")
+            logger.error(f"[transcribe] Audio load failed: {e}")
+            return create_error_response(
+                f"Audio load failed: {str(e)}",
+                error_type="AUDIO",
+                code="AUDIO_LOAD_FAILED",
+            )
+        # VAD gate — skip transcription if no speech detected
+        filtered = vad_filter(audio)
+        if filtered is None:
+            _close_request(success=True)
+            return {
+                "text": "",
+                "confidence": 0.0,
+                "latency_ms": request_latency_ms,
+                "backend": INFERENCE_BACKEND,
+            }
+        audio = filtered
+
+        # Handle audio overlap (prepends tail from previous chunk to avoid losing
+        # phonemes at chunk boundaries, e.g. "CPU" → "PU" when "C" is in prev chunk).
+        # CTC models use a smaller overlap (100ms) vs attention models (500ms) because
+        # large overlaps cause stuttering with CTC but small ones prevent boundary cuts.
+        # (_last_audio_tail's global declaration is at the top of this function,
+        # alongside the issue-15 session-boundary reset.)
+        current_audio = audio
+        if INFERENCE_BACKEND == "sherpa":
+            tail_samples = int(16000 * 0.1)  # 100ms — just enough for leading consonants
+        else:
+            tail_samples = int(16000 * 0.5)  # 500ms — attention models need more context
+        if _last_audio_tail is not None and len(_last_audio_tail) > 0:
+            audio = np.concatenate([_last_audio_tail, current_audio])
+        if len(current_audio) > tail_samples:
+            _last_audio_tail = current_audio[-tail_samples:].copy()
+        else:
+            # Audio chunk is shorter than tail_samples - don't store as tail
+            # to avoid duplicating entire chunk in next concatenation
+            _last_audio_tail = None
+        # Run inference via helper
+        try:
+            inference_result = run_inference(audio)
+            if "error" in inference_result:
+                # Issue #41 (F-028): close the tracer BEFORE logging — a
+                # broken logger must not cost the request its failure record.
+                _close_request(
+                    success=False,
+                    error=str(inference_result.get("error") or "inference failed"),
+                )
+                return inference_result
+            text = inference_result["text"]
+            confidence = inference_result["confidence"]
+        except Exception as e:
+            _close_request(success=False, error=f"Inference failed: {str(e)}")
+            logger.error(f"[transcribe] Inference failed: {e}")
+            return create_error_response(
+                f"Inference failed: {str(e)}",
+                error_type="INFERENCE",
+                code="INFERENCE_FAILED",
+            )
+        # Post-process via helper
+        try:
+            stitched_text = stitch_transcripts(_last_transcript, text)
+            _last_transcript = text
+            final_text = postprocess_results(stitched_text)
+        except Exception as e:
+            logger.warning(f"[transcribe] Post-processing failed (non-fatal): {e}")
+            final_text = stitched_text if "stitched_text" in locals() else text
+            confidence = 0.0
+
+        # Update latency and complete request tracing
+        _close_request(success=True)
+
         return {
-            "text": "",
-            "confidence": 0.0,
+            "text": final_text,
+            "confidence": confidence,
             "latency_ms": request_latency_ms,
             "backend": INFERENCE_BACKEND,
         }
-    audio = filtered
-
-    # Handle audio overlap (prepends tail from previous chunk to avoid losing
-    # phonemes at chunk boundaries, e.g. "CPU" → "PU" when "C" is in prev chunk).
-    # CTC models use a smaller overlap (100ms) vs attention models (500ms) because
-    # large overlaps cause stuttering with CTC but small ones prevent boundary cuts.
-    # (_last_audio_tail's global declaration is at the top of this function,
-    # alongside the issue-15 session-boundary reset.)
-    current_audio = audio
-    if INFERENCE_BACKEND == "sherpa":
-        tail_samples = int(16000 * 0.1)  # 100ms — just enough for leading consonants
-    else:
-        tail_samples = int(16000 * 0.5)  # 500ms — attention models need more context
-    if _last_audio_tail is not None and len(_last_audio_tail) > 0:
-        audio = np.concatenate([_last_audio_tail, current_audio])
-    if len(current_audio) > tail_samples:
-        _last_audio_tail = current_audio[-tail_samples:].copy()
-    else:
-        # Audio chunk is shorter than tail_samples - don't store as tail
-        # to avoid duplicating entire chunk in next concatenation
-        _last_audio_tail = None
-    # Run inference via helper
-    try:
-        inference_result = run_inference(audio)
-        if "error" in inference_result:
-            return inference_result
-        text = inference_result["text"]
-        confidence = inference_result["confidence"]
     except Exception as e:
-        logger.error(f"[transcribe] Inference failed: {e}")
-        return create_error_response(
-            f"Inference failed: {str(e)}",
-            error_type="INFERENCE",
-            code="INFERENCE_FAILED",
-        )
-    # Post-process via helper
-    try:
-        stitched_text = stitch_transcripts(_last_transcript, text)
-        _last_transcript = text
-        final_text = postprocess_results(stitched_text)
-    except Exception as e:
-        logger.warning(f"[transcribe] Post-processing failed (non-fatal): {e}")
-        final_text = stitched_text if "stitched_text" in locals() else text
-        confidence = 0.0
-
-    # Update latency and complete request tracing
-    request_latency_ms = int((time.monotonic() - start) * 1000)
-    RequestTracer.end_request(request_id, request_latency_ms, success=True)
-
-    return {
-        "text": final_text,
-        "confidence": confidence,
-        "latency_ms": request_latency_ms,
-        "backend": INFERENCE_BACKEND,
-    }
+        # FATAL escape: close the tracer (no-op when an inner arm already
+        # closed) before the dispatch loop's generic handler emits the
+        # FATAL_ERROR envelope.
+        _close_request(success=False, error=str(e))
+        raise
 
 
 def warmup() -> None:
