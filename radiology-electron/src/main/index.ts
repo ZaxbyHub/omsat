@@ -453,11 +453,16 @@ function getMainLogFile(): string {
 vocabularyStore.load();
 
 // main.log size bound (issue #41 F-051): the durable operator log rotates at
-// the same 10 MB policy worker.log uses — one generation (the previous .old
-// is replaced; libuv's MoveFileEx replaces the rename target), checked in
-// the append path so the bound re-arms on every batch.
+// the same 10 MB size threshold worker.log enforces — one generation (the
+// previous .old is replaced; libuv's MoveFileEx replaces the rename target),
+// checked in the append path so the bound re-arms on every batch.
 const MAIN_LOG_MAX_BYTES = 10 * 1048576;
 const MAIN_LOG_ROTATED_NAME = "main.log.old";
+// Rotation failures are reported rate-limited through the PRE-OVERRIDE
+// console error: it never re-enters the queue (so a persistently failing
+// rename cannot self-amplify), but the bound's lapse is no longer invisible.
+const ROTATION_FAILURE_REPORT_INTERVAL_MS = 60_000;
+let lastRotationFailureReportedAt = 0;
 
 // Override console methods to also write to file
 const originalConsoleError = console.error;
@@ -465,26 +470,32 @@ const originalConsoleWarn = console.warn;
 
 // Bounded async log queue (issue #9 E-MEM-001 / #10 E-LOG-001): drains in
 // batches, drops oldest past a hard bound with a synchronous rate-limited
-// report, and keeps a single write path on append failure. INFO lines are
-// file-only; warn/error still echo to the real console (single console write).
+// report, and on append failure retains the batch at the queue head with an
+// in-loop bounded retry (issue #41 F-010). INFO lines are file-only in every
+// build; WARN/ERROR echo to the real console only where one exists (F-011).
 // Exported for the log-admission suite (issue #41 F-051): writeToLog is the
 // production writer into this engine; the rotation test seeds an oversized
 // main.log and drives the real append path through it.
 export const logEngine = createLogEngine({
 	// Rotation is inlined here (not a helper call): the size check and rename
 	// must stay lexically in this append path — the bound is part of the write
-	// contract, and a silent catch keeps a persistently failing rename from
-	// re-entering the queue via console.warn (self-amplifying in the very sink
-	// this bounds).
+	// contract. A failure is reported (rate-limited) through the pre-override
+	// console rather than console.warn, which would re-enter the queue and
+	// self-amplify in the very sink this bounds.
 	append: (line) => {
 		const logPath = getMainLogFile();
 		try {
 			if (statSync(logPath).size > MAIN_LOG_MAX_BYTES) {
 				renameSync(logPath, join(dirname(logPath), MAIN_LOG_ROTATED_NAME));
 			}
-		} catch {
-			// best-effort: a rename under a Windows file lock retries on the
-			// next batch; the append itself reports its own failures.
+		} catch (err) {
+			const now = Date.now();
+			if (now - lastRotationFailureReportedAt >= ROTATION_FAILURE_REPORT_INTERVAL_MS) {
+				lastRotationFailureReportedAt = now;
+				originalConsoleError(
+					`[Main] main.log rotation failed (retries next batch; 10 MB bound not enforced while failing): ${err}`,
+				);
+			}
 		}
 		return fs.appendFile(logPath, line);
 	},
@@ -1125,6 +1136,12 @@ async function probePythonExecutable(
 				if (output.toLowerCase().includes("python")) {
 					resolve({ valid: true });
 				} else {
+					// Admit the probe output through the same stderr admission
+					// shape as the worker stream (issue #41 F-052): this reason is
+					// logged via console.warn -> writeToLog -> main.log, so
+					// envelope-shaped output is suppressed and long output is
+					// clipped before it reaches the durable sink.
+					const safeOutput = filterWorkerStderr(output) ?? "[envelope-shaped output suppressed]";
 					// Differentiate between corrupted file and other execution issues
 					if (code !== 0) {
 						resolve({
@@ -1134,7 +1151,7 @@ async function probePythonExecutable(
 					} else {
 						resolve({
 							valid: false,
-							reason: `Output does not contain 'Python': ${output}`,
+							reason: `Output does not contain 'Python': ${safeOutput}`,
 						});
 					}
 				}
@@ -1358,7 +1375,9 @@ async function spawnWorkerRoutine(ctx: SpawnRoutineContext): Promise<void> {
 	});
 	lastWorkerGroupKillAllowed = posixDetached;
 
-	// Track early stdout lines for diagnostics (capped to avoid flooding)
+	// Track early stdout lines for diagnostics — counting and ring capture are
+	// unconditional for the whole session; only the [Python Out] log write is
+	// throttled after 50 lines (issue #41 F-053).
 	let stdoutLineCount = 0;
 	const MAX_STARTUP_STDOUT_LINES = 50;
 	// Ring of non-JSON startup lines for the timeout report (issue #9
@@ -1375,8 +1394,10 @@ async function spawnWorkerRoutine(ctx: SpawnRoutineContext): Promise<void> {
 			// Count and ring-capture EVERY line (issue #41 F-053: both used to
 			// sit inside the 50-line gate, so the timeout report undercounted
 			// totals and "last N" described a ring that only ever saw the
-			// first 50 lines). The gate now throttles the console echo only;
-			// the ring self-filters envelopes (PHI never enters).
+			// first 50 lines). The 50-line throttle now applies only to the
+			// [Python Out] log write (these are INFO lines — main.log in every
+			// build, never a raw console echo); the ring self-filters envelopes
+			// (PHI never enters).
 			stdoutLineCount++;
 			startupLines.add(line);
 			if (!line.startsWith("{")) {
@@ -1531,11 +1552,11 @@ async function spawnWorkerRoutine(ctx: SpawnRoutineContext): Promise<void> {
 		// that explain the hang, not just how many of them there were.
 		// Wording matches reality since F-053: the count is the true total
 		// (counted for every line), the ring really holds the LAST captured
-		// non-envelope lines, and the console echo cap is disclosed.
+		// non-envelope lines, and the [Python Out] log-write cap is disclosed.
 		const captured = startupLines.lines();
 		if (stdoutLineCount > 0) {
 			console.log(
-				`[Main] Captured ${stdoutLineCount} stdout lines before timeout; last ${captured.length} non-envelope lines (console echo capped at ${MAX_STARTUP_STDOUT_LINES}):\n${startupLines.text()}`,
+				`[Main] Captured ${stdoutLineCount} stdout lines before timeout; last ${captured.length} non-envelope lines (stdout logging capped at ${MAX_STARTUP_STDOUT_LINES}):\n${startupLines.text()}`,
 			);
 		}
 		// Disable restart: timing out means JIT is still running; restarting would compound CPU pressure
@@ -1561,10 +1582,13 @@ async function spawnWorkerRoutine(ctx: SpawnRoutineContext): Promise<void> {
 	// Python logging stays on stderr (issue #12: it is no longer parsed for
 	// control flow — readiness/progress/status arrive as structured stdout
 	// envelopes routed through the protocol reader above). The stderr stream
-	// passes the SAME admission shape as stdout (issue #41 F-052): an
-	// envelope-shaped chunk may carry transcription text (PHI) and is never
+	// gets its own admission filter (issue #41 F-052): a chunk SHAPED like an
+	// envelope (leading `{`) may carry transcription text (PHI) and is never
 	// persisted, and an oversized chunk is clipped before it reaches
-	// console.error -> writeToLog -> main.log.
+	// console.error -> writeToLog -> main.log. Chunk-shaped by design: an
+	// envelope line INTERIOR to a multi-line chunk passes (the stdout-side
+	// protocol reader is the line-shaped gate; no worker stderr writer emits
+	// envelope-shaped chunks).
 	child.stderr?.on("data", (data) => {
 		const admitted = filterWorkerStderr(data.toString());
 		if (admitted !== null) {

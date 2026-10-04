@@ -32,27 +32,39 @@ import { createLogEngine, filterWorkerStderr } from "../worker-lifecycle";
 const indexSrc = readFileSync(join(__dirname, "..", "index.ts"), "utf8");
 
 describe("observability-truth guardrail (issue #41 class)", () => {
-	it("G1: RSS-labeled lines source process.memoryUsage, not os freemem/totalmem", () => {
+	it("G1: the RSS label interpolates the memoryUsage-derived variable, never an os-derived expression", () => {
 		const fnStart = indexSrc.indexOf("function reportProcessMetrics");
 		const body = indexSrc.slice(fnStart, fnStart + 2200);
 		expect(body.includes("process.memoryUsage()")).toBe(true);
+		// The RSS template must interpolate the rssMB variable (sourced from
+		// memory.rss), so the base shape (a variable fed by
+		// totalmem() - freemem()) cannot carry the label (review PRR-201).
+		expect(body.includes("const rssMB = Math.round(memory.rss")).toBe(true);
+		expect(/RSS: \$\{rssMB\}MB/.test(body)).toBe(true);
 		for (const line of body.split("\n")) {
 			if (line.includes("RSS:")) {
-				expect(line.includes("freemem")).toBe(false);
-				expect(line.includes("totalmem")).toBe(false);
+				expect(line.includes("totalmem()")).toBe(false);
+				expect(line.includes("freemem()")).toBe(false);
 			}
 		}
 	});
 
-	it("G2: the worker stderr forwarder consults filterWorkerStderr before console.error", () => {
+	it("G2: the worker stderr forwarder consults filterWorkerStderr and drops null before console.error", () => {
 		// The WORKER forwarder is the LAST stderr hook in the file (earlier
-		// ones are version-probe children whose output never reaches a
-		// durable sink); anchor there, not at the first occurrence.
+		// ones are version-probe children whose output is admitted through the
+		// same filter before it can reach a durable sink); anchor there, not
+		// at the first occurrence.
 		const hookIdx = indexSrc.lastIndexOf("child.stderr?.on(");
 		expect(hookIdx).toBeGreaterThan(-1);
 		const region = indexSrc.slice(hookIdx, hookIdx + 400);
 		expect(region.includes("filterWorkerStderr")).toBe(true);
 		expect(region.indexOf("filterWorkerStderr")).toBeLessThan(
+			region.indexOf("console.error"),
+		);
+		// The null-drop is load-bearing at the wiring: without the guard, every
+		// envelope-shaped chunk logs the literal "null" (review PRR-214).
+		expect(region.includes("admitted !== null")).toBe(true);
+		expect(region.indexOf("admitted !== null")).toBeLessThan(
 			region.indexOf("console.error"),
 		);
 	});

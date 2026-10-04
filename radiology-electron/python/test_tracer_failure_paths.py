@@ -2,9 +2,13 @@
 
 Real-import style (K-3 precedent): the production ``transcribe`` is driven
 with its collaborators monkeypatched, a controllable monotonic clock, and a
-reset ``RequestTracer``, pinning that every failure shape -- error-dict
-return, raised exception, and a FATAL escape from outside the inner arms --
-closes the request with ``success=False`` and measured latency > 0.
+reset ``RequestTracer``, pinning that the inference failure shapes -- error
+dict return, raised exception, and a FATAL escape from outside the inner
+arms -- close the request with ``success=False`` and measured latency > 0,
+that the exactly-once close guard survives a raising logger, and that the
+success path still closes exactly once. (The audio-load and model-load
+failure arms are covered by ``test_vocab_path_authority.py`` and the
+response-contract suites respectively.)
 
 Run: python -m pytest python/test_tracer_failure_paths.py -q
 """
@@ -138,6 +142,43 @@ class TracerFailurePathTests(unittest.TestCase):
         self.assertIn("vad crashed", record["error"] or "")
         self.assertGreater(record["latency_ms"], 0)
         self.assertEqual(sum(iw.RequestTracer._latency_distribution.values()), 1)
+
+    def test_double_close_guard_survives_a_raising_logger(self):
+        """Review PRR-207: a logger raising from the failure arm AFTER the
+        close must not double-count stats — the FATAL wrap's close no-ops on
+        request_closed. Removing the guard makes this test fail with 2
+        distribution buckets for one request."""
+
+        class _RaisingLogger:
+            def error(self, *args, **kwargs):
+                raise RuntimeError("logger exploded")
+
+            def exception(self, *args, **kwargs):
+                raise RuntimeError("logger exploded")
+
+            def warning(self, *args, **kwargs):
+                pass
+
+            def info(self, *args, **kwargs):
+                pass
+
+            def debug(self, *args, **kwargs):
+                pass
+
+        def _boom(audio):
+            raise RuntimeError("session died")
+
+        _replace(iw, "run_inference", _boom)
+        _replace(iw, "logger", _RaisingLogger())
+        # The inner arm closes, then its logger.error raises; the escape is
+        # caught by the FATAL wrap whose close must no-op.
+        with self.assertRaises(RuntimeError):
+            iw.transcribe(audio_data=self.audio)
+
+        record = self._record()
+        self.assertFalse(record["success"])
+        self.assertEqual(sum(iw.RequestTracer._latency_distribution.values()), 1)
+        self.assertEqual(iw.RequestTracer._total_latency_ms, record["latency_ms"])
 
     def test_success_path_still_closes_exactly_once(self):
         _replace(iw, "run_inference", lambda audio: {"text": "hello", "confidence": 0.9})
