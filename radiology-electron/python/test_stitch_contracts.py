@@ -67,6 +67,15 @@ class TestNoOverlapByteIdentity:
         assert result == "pain"
         assert "  " not in result
 
+    def test_assessment_and_plan_stripped_when_in_both_texts(self):
+        # PRR-028: a SECOND listed phrase keeps a strip-fires pin (in both
+        # texts, real overlap) so removing it from the phrase list fails a test.
+        previous = "note assessment and plan word"
+        current = "word assessment and plan unchanged"
+        result = stitch_transcripts(previous, current)
+        assert result == "unchanged"
+        assert "  " not in result
+
     def test_only_first_listed_phrase_stripped_when_both_in_both_texts(self):
         # Break exclusivity (plan-critic round-2 advisory): TWO listed phrases
         # present in BOTH texts — exactly one strip fires per stitch (the first

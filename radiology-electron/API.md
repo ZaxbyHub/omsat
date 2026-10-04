@@ -213,7 +213,7 @@ Adds a custom vocabulary correction.
 
 **Validation:**
 - Both parameters must be strings
-- Maximum 100 characters per term
+- Maximum 80 characters per term
 - Control characters removed (0x00-0x1F, 0x7F)
 
 **Returns:**

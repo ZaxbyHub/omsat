@@ -886,9 +886,12 @@ _worker_start_time = None
 
 # ── Task 3.6: Cleanup Lifecycle Hooks ───────────────────────────────────────
 class CleanupManager:
-    """Manages cleanup lifecycle hooks for resources.
-    Provides hooks for resource cleanup to prevent memory leaks
-    and ensure proper shutdown of all resources.
+    """Exit-path hook executor (issue #40 F-033).
+
+    The historical register_hook API is deleted (its only caller was the
+    self-registration removed by F-033), so _cleanup_hooks is currently empty;
+    the class remains as the guarded executor invoked from _cleanup_on_exit's
+    final section.
     """
 
     _cleanup_hooks: List[Callable[[], None]] = []
@@ -896,9 +899,9 @@ class CleanupManager:
 
     @classmethod
     def execute_hooks(cls) -> None:
-        """Execute all registered cleanup hooks in order.
-        Logs errors but doesn't raise exceptions to prevent
-        shutdown from failing due to one bad hook.
+        """Execute any registered cleanup hooks in order (currently none —
+        see the class docstring). Logs errors but doesn't raise exceptions to
+        prevent shutdown from failing due to one bad hook.
         """
         if cls._is_closing:
             return
@@ -1095,7 +1098,9 @@ class ErrorTracker:
     def get_stats(cls) -> Dict[str, Any]:
         """Get error statistics.
         Returns:
-            Dictionary with error counts and recent errors
+            Dictionary with error counts only (total_errors, errors_by_type,
+            recent_errors_count) — verbatim message bodies never leave the
+            tracker boundary (worker.log is the designated text sink).
         """
         # Issue #40 (F-040): counts only — verbatim message bodies never
         # leave the tracker boundary (worker.log remains the text sink).
@@ -2296,9 +2301,10 @@ def invalidate_abbreviations_cache() -> None:
 
 
 def load_user_vocab(force_reload: bool = False) -> Dict[str, str]:
-    """Load user vocabulary with caching based on file modification time.
+    """Load user vocabulary with caching keyed on file mtime AND size
+    (issue #40 F-085 — same-key discipline as the abbreviations cache).
     Performance optimizations:
-    - Checks mtime before opening file
+    - Checks mtime+size before opening the file
     - Returns cached dict directly if valid
     - Minimal error handling to preserve performance
     """
@@ -2359,10 +2365,13 @@ def invalidate_vocab_cache() -> None:
 
 
 def expand_abbreviations(text: str, abbrevs: Dict[str, str]) -> str:
-    """Expand abbreviations with case-insensitive matching.
-    Matches abbreviations regardless of case (e.g., "hpi", "HPI", "Hpi" all match).
-    The abbreviation key itself is NOT expanded inline — only standalone words
-    that match an abbreviation key get replaced with the expansion.
+    """Expand abbreviations with exact-case-first matching (issue #40 F-091).
+    A standalone word matching an abbreviation key by EXACT case is replaced
+    with that key's expansion; case variants with no exact key fall back to
+    the uppercase map, which keeps the LONGER expansion on a collision (so
+    with the shipped asset "pt" -> "patient" while "PT"/"Pt" ->
+    "prothrombin time"). The abbreviation key itself is NOT expanded
+    inline — only standalone words that match get replaced.
 
     Punctuation attached to the word is stripped for matching and reattached after.
     """
@@ -2546,12 +2555,12 @@ def stitch_transcripts(
         - Punctuation is stripped from words before comparison to handle minor
           transcription differences (e.g., "mass." vs "mass")
         - Finds the longest matching overlap sequence
-    Special-case cleanup:
-        - Contains a hardcoded list of redundant phrases that may appear in the
-          stitched result even after standard overlap removal
-        - These phrases are stripped to handle situations where medical
-          terminology order varies between chunks (e.g., "liver mass" vs
-          "mass in the liver")
+    Special-case cleanup (issue #40 F-034 — overlap-branch only):
+        - Runs ONLY when a real overlap was removed, and strips a hardcoded
+          redundant phrase only when it appears in BOTH the stitched result
+          AND the previous transcript (first match, whitespace collapsed)
+        - A phrase occurring only in the current chunk is clinical content,
+          not duplication, and survives
     Args:
         previous (str): The transcript from the previous audio chunk. The function
             examines the last 'overlap_words' words of this transcript.
@@ -2571,7 +2580,7 @@ def stitch_transcripts(
         >>> previous = "The patient has a liver mass."
         >>> current = "Mass was identified as a 2cm lesion."
         >>> stitch_transcripts(previous, current)
-        "2cm lesion."
+        "was identified as a 2cm lesion."
     Note:
         - The original case of words in 'current' is preserved in the output
         - Only exact word matches (after case-insensitive, punctuation-stripped
@@ -3789,8 +3798,9 @@ def handle_v2_request(request: Dict[str, Any]) -> Dict[str, Any]:
 
 def main() -> None:
     """Main entry point for the inference worker process.
-    Runs message loop with extracted handlers.
-    Registers cleanup hooks for proper resource cleanup.
+    Runs message loop with extracted handlers. Registers the exit cleanup
+    with atexit (single registration owner, issue #40 F-033) and calls it
+    explicitly after the dispatch loop.
     """
     global _worker_start_time, INFERENCE_BACKEND
     _worker_start_time = time.monotonic()
@@ -3811,7 +3821,7 @@ def main() -> None:
     # (_cleanup_on_exit) self-registration is gone — the handler itself calls
     # execute_hooks(), so registering it as a hook was latent recursion.
     atexit.register(_cleanup_on_exit)
-    logger.info("Cleanup hooks registered")
+    logger.info("Exit cleanup registered (atexit)")
 
     # ── Task 3.17: Initialize Log Rotator ───────────────────────────────────────
     # Configure log rotation for the worker log file
@@ -4040,7 +4050,7 @@ def main() -> None:
     # Issue #15 review (PRR-001): the cleanup hook was registered but nothing
     # ever invoked it (execute_hooks() lived only inside the function itself),
     # so the exit path never ran in production. Run it explicitly on the
-    # graceful-exit path; the atexit registration below covers abnormal exits.
+    # graceful-exit path; the atexit registration in main() covers abnormal exits.
     _cleanup_on_exit()
 
 
@@ -4057,8 +4067,9 @@ def _cleanup_on_exit() -> None:
     now individually guarded (one failing section must not skip the rest) and
     the function runs to completion in both model states. Wired (PRR-001
     review finding): main() calls it after the dispatch loop ends, and main()
-    also registers it with atexit for abnormal exits; the guard below makes
-    the double registration a single execution.
+    registers it with atexit for abnormal exits; the guard below makes those
+    two call paths a single execution (issue #40 F-033 removed the third,
+    hook-based registration).
     """
     global _cleanup_completed
     if _cleanup_completed:

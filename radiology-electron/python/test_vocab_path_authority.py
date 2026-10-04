@@ -67,12 +67,34 @@ def test_invalidate_vocab_cache_clears_sticky_resolved_path(tmp_path, monkeypatc
     assert iw.get_user_vocab_path().parent.resolve() == new_dir.resolve()
 
 
-def test_electron_user_data_path_missing_falls_back_to_legacy_chain(tmp_path, monkeypatch):
+def test_electron_user_data_path_missing_falls_back_to_legacy_chain(
+    tmp_path, monkeypatch
+):
+    # When the authority file is MISSING, resolution falls through to the
+    # legacy chain. Production reads the import-resolved app_data_dir global,
+    # so patch it to an empty dir; APPDATA is patched too so the legacy
+    # chain's first candidate is deterministic inside tmp_path.
     empty_dir = tmp_path / "empty-userdata"
     empty_dir.mkdir()
-    monkeypatch.setenv("ELECTRON_USER_DATA_PATH", str(empty_dir))
-    resolved = iw.get_user_vocab_path()
-    assert empty_dir not in resolved.parents or resolved.parent != empty_dir
+    fake_appdata = tmp_path / "appdata"
+    fake_appdata.mkdir()
+    legacy_file = fake_appdata / "radiology-electron" / "user_vocab.json"
+    monkeypatch.setattr(iw, "app_data_dir", str(empty_dir))
+    monkeypatch.setenv("APPDATA", str(fake_appdata))
+    monkeypatch.setattr(os, "name", "nt")
+    # (a) No file anywhere: the default resolution is the AUTHORITY dir —
+    # exactly where main will write the file.
+    assert iw.get_user_vocab_path() == empty_dir / "user_vocab.json"
+    # (b) Only the legacy candidate exists: it is read (back-compat).
+    legacy_file.parent.mkdir(parents=True)
+    legacy_file.write_text('{"corrections": {"a": "b"}}', encoding="utf-8")
+    iw.invalidate_vocab_cache()
+    assert iw.get_user_vocab_path() == legacy_file.resolve()
+    # (c) Both exist: the authority candidate wins (F-084 precedence).
+    authority_file = empty_dir / "user_vocab.json"
+    authority_file.write_text('{"corrections": {"c": "d"}}', encoding="utf-8")
+    iw.invalidate_vocab_cache()
+    assert iw.get_user_vocab_path() == authority_file.resolve()
 
 
 # ── F-091: exact-case abbreviation lookup wins ────────────────────────────────
@@ -95,10 +117,10 @@ def test_mixed_case_uses_longer_expansion_fallback():
 
 # ── F-035 / F-039: session gate ───────────────────────────────────────────────
 
-def _drive_gate_once(iw, tmp_path):
+def _drive_gate_once(iw, tmp_path, monkeypatch):
     missing = str(tmp_path / "missing-audio.wav")
-    iw.SHERPA_MODEL_DIR = tmp_path / "no-sherpa"
-    iw.MODEL_DIR = tmp_path / "no-ov"
+    monkeypatch.setattr(iw, "SHERPA_MODEL_DIR", tmp_path / "no-sherpa")
+    monkeypatch.setattr(iw, "MODEL_DIR", tmp_path / "no-ov")
     return iw.transcribe(audio_path=missing)
 
 
@@ -106,7 +128,7 @@ def test_session_boundary_resets_transcript_state(tmp_path, monkeypatch):
     monkeypatch.setattr(iw, "_last_transcript", "PRIOR SESSION TAIL WORDS")
     monkeypatch.setattr(iw, "_last_audio_tail", iw.np.zeros(8, dtype="float32"))
     monkeypatch.setattr(iw, "_last_transcription_activity", time.time() - 3600.0)
-    resp = _drive_gate_once(iw, tmp_path)
+    resp = _drive_gate_once(iw, tmp_path, monkeypatch)
     assert resp.get("code") == "MODEL_LOAD_FAILED"
     assert iw._last_audio_tail is None
     assert iw._last_transcript == ""
@@ -116,86 +138,79 @@ def test_same_session_preserves_state(tmp_path, monkeypatch):
     monkeypatch.setattr(iw, "_last_audio_tail", iw.np.zeros(4, dtype="float32"))
     monkeypatch.setattr(iw, "_last_transcription_activity", time.time())
     monkeypatch.setattr(iw, "_last_transcription_activity_mono", time.monotonic())
-    _drive_gate_once(iw, tmp_path)
+    _drive_gate_once(iw, tmp_path, monkeypatch)
     assert iw._last_audio_tail is not None
 
 
-def test_backward_clock_still_resets_session():
-    real_time, real_mono, real_perf = time.time, time.monotonic, time.perf_counter
+def test_backward_clock_still_resets_session(monkeypatch):
     clock = {"wall": 5010.0, "mono": 5010.0}
-    try:
-        time.time = lambda: clock["wall"]
-        time.monotonic = lambda: clock["mono"]
-        time.perf_counter = lambda: clock["mono"]
-        iw._last_transcription_activity = 5000.0
-        iw._last_transcription_activity_mono = None
-        clock["wall"] = 5010.0
-        clock["mono"] = 5010.0
-        assert iw._is_new_transcription_session() is True
-        iw._last_transcription_activity = 5000.0
-        clock["wall"] = 4990.0
-        clock["mono"] = 5010.0
-        assert iw._is_new_transcription_session() is True
-    finally:
-        time.time, time.monotonic, time.perf_counter = real_time, real_mono, real_perf
-        iw._last_transcription_activity = None
-        iw._last_transcription_activity_mono = None
+    monkeypatch.setattr(time, "time", lambda: clock["wall"])
+    monkeypatch.setattr(time, "monotonic", lambda: clock["mono"])
+    monkeypatch.setattr(time, "perf_counter", lambda: clock["mono"])
+    iw._last_transcription_activity = 5000.0
+    iw._last_transcription_activity_mono = None
+    clock["wall"] = 5010.0
+    clock["mono"] = 5010.0
+    assert iw._is_new_transcription_session() is True
+    iw._last_transcription_activity = 5000.0
+    clock["wall"] = 4990.0
+    clock["mono"] = 5010.0
+    assert iw._is_new_transcription_session() is True
+    iw._last_transcription_activity = None
+    iw._last_transcription_activity_mono = None
 
 
-def test_session_continuity_without_reseeding():
+def test_session_continuity_without_reseeding(monkeypatch):
     # Plan-critic blocker 1 pin: two consecutive unseeded calls — the first
     # starts a session, the second is the SAME session. Guards against
-    # call-site clock gaming that would reset state on every request.
+    # call-site clock gaming that would reset state on every request. The
+    # monotonic clock is FIXED (not reseeded between calls) so the same-session
+    # property is what makes the second call False; a real-clock version of
+    # this test would flake on a >2s stall between the two statements.
+    real_mono = time.monotonic
+    monkeypatch.setattr(time, "monotonic", lambda: 7000.0)
+    monkeypatch.setattr(time, "perf_counter", lambda: 7000.0)
     iw._last_transcription_activity = None
     iw._last_transcription_activity_mono = None
     try:
         assert iw._is_new_transcription_session() is True
         assert iw._is_new_transcription_session() is False
     finally:
+        monkeypatch.setattr(time, "monotonic", real_mono)
         iw._last_transcription_activity = None
         iw._last_transcription_activity_mono = None
 
 
-def test_monotonic_gap_opens_new_session():
-    real_time, real_mono = time.time, time.monotonic
+def test_monotonic_gap_opens_new_session(monkeypatch):
     clock = {"wall": 9000.0, "mono": 9000.0}
-    try:
-        time.time = lambda: clock["wall"]
-        time.monotonic = lambda: clock["mono"]
-        iw._is_new_transcription_session()
-        clock["wall"] = 9001.0
-        clock["mono"] = 9003.5  # > gap on the monotonic clock alone
-        assert iw._is_new_transcription_session() is True
-    finally:
-        time.time, time.monotonic = real_time, real_mono
-        iw._last_transcription_activity = None
-        iw._last_transcription_activity_mono = None
+    monkeypatch.setattr(time, "time", lambda: clock["wall"])
+    monkeypatch.setattr(time, "monotonic", lambda: clock["mono"])
+    iw._is_new_transcription_session()
+    clock["wall"] = 9001.0
+    clock["mono"] = 9003.5  # > gap on the monotonic clock alone
+    assert iw._is_new_transcription_session() is True
+    iw._last_transcription_activity = None
+    iw._last_transcription_activity_mono = None
 
 
 # ── F-039: throttle and latency clocks ────────────────────────────────────────
 
 def test_throttle_survives_backward_wall(monkeypatch):
-    real_time, real_mono, real_perf = time.time, time.monotonic, time.perf_counter
     clock = {"wall": 1000.0, "mono": 1000.0}
+    monkeypatch.setattr(time, "time", lambda: clock["wall"])
+    monkeypatch.setattr(time, "monotonic", lambda: clock["mono"])
+    monkeypatch.setattr(time, "perf_counter", lambda: clock["mono"])
     emits = []
     monkeypatch.setattr(iw, "_emit_metrics_event", lambda trig: emits.append(trig))
-    try:
-        time.time = lambda: clock["wall"]
-        time.monotonic = lambda: clock["mono"]
-        time.perf_counter = lambda: clock["mono"]
-        iw._last_metrics_emit = None
-        iw._maybe_emit_metrics("t-first")
-        assert len(emits) == 1
-        iw._last_metrics_emit = 1000.0
-        clock["wall"] = 995.0
-        clock["mono"] = 1040.0
-        iw._maybe_emit_metrics("t-backward")
-        assert len(emits) == 2
-    finally:
-        time.time, time.monotonic, time.perf_counter = (
-            real_time, real_mono, real_perf,
-        )
-        iw._last_metrics_emit = None
+    iw._last_metrics_emit = None
+    iw._maybe_emit_metrics("t-first")
+    assert len(emits) == 1
+    iw._last_metrics_emit = 1000.0
+    clock["wall"] = 995.0
+    clock["mono"] = 1040.0
+    iw._maybe_emit_metrics("t-backward")
+    assert len(emits) == 2
+    iw._last_metrics_emit = None
 
 
 def test_request_latency_survives_backward_wall(tmp_path, monkeypatch):
@@ -253,23 +268,19 @@ def test_term_cap_80_enforced_worker_side():
 
 # ── F-097: retention ──────────────────────────────────────────────────────────
 
-def test_retention_keeps_backup_count_minus_one(tmp_path):
+def test_retention_keeps_backup_count_minus_one(tmp_path, monkeypatch):
     logdir = tmp_path
-    orig = iw.LogRotator._log_file_path
-    iw.LogRotator._log_file_path = logdir / "worker.log"
-    try:
-        for i in range(1, 7):
-            f = logdir / ("worker.20260101_00000%d.log" % i)
-            f.write_text("x", encoding="utf-8")
-            os.utime(f, (1000 + i, 1000 + i))
-        backups = iw.LogRotator._get_backup_files()
-        assert len(backups) == 6
-        iw.LogRotator._rotate_old_backups(backups)
-        remaining = sorted(logdir.glob("worker.*.log"))
-        assert len(remaining) == iw.LogRotator._backup_count - 1
-        assert "worker.20260101_000006.log" in [p.name for p in remaining]
-    finally:
-        iw.LogRotator._log_file_path = orig
+    monkeypatch.setattr(iw.LogRotator, "_log_file_path", logdir / "worker.log")
+    for i in range(1, 7):
+        f = logdir / ("worker.20260101_00000%d.log" % i)
+        f.write_text("x", encoding="utf-8")
+        os.utime(f, (1000 + i, 1000 + i))
+    backups = iw.LogRotator._get_backup_files()
+    assert len(backups) == 6
+    iw.LogRotator._rotate_old_backups(backups)
+    remaining = sorted(logdir.glob("worker.*.log"))
+    assert len(remaining) == iw.LogRotator._backup_count - 1
+    assert "worker.20260101_000006.log" in [p.name for p in remaining]
 
 
 # ── F-085: cache key ──────────────────────────────────────────────────────────
@@ -377,20 +388,60 @@ def test_ov_cache_single_validation_pass_per_load(tmp_path, monkeypatch):
     counts, compiled, hf_root = _drive_load_model_counting(iw, monkeypatch, tmp_path)
     assert counts["setup"] == 1
     assert counts["validate"] == 1
-    assert counts["corrupt"] <= 1
+    # F-054 contract: exactly ONE corrupted-scan per load on this path —
+    # "<= 1" would admit a regression that removes the scan entirely.
+    assert counts["corrupt"] == 1
     assert len(compiled) == 1
     cache_dir = compiled[0].get("CACHE_DIR", "")
     assert cache_dir and str(Path(hf_root).resolve()) in str(Path(cache_dir).resolve())
 
 
 def test_hf_home_invalid_skips_cache_setup(tmp_path, monkeypatch):
+    # F-054 guard half (impl-review r1): with an INVALID hf_home the load
+    # path must not touch the cache directory at all. Drive the REAL
+    # load_model with its model boundary faked, counting cache-setup calls.
     monkeypatch.setattr(iw, "hf_home", None)
     assert iw._is_hf_home_valid() is False
-    called = {"n": 0}
-    monkeypatch.setattr(
-        iw, "_setup_cache_directory",
-        lambda *a, **k: called.__setitem__("n", called["n"] + 1),
+    calls = {"setup": 0, "compiled": []}
+
+    def counting_setup(*a, **k):
+        calls["setup"] += 1
+        return {}
+
+    def fake_compile_model(model_dir, ov_config, start_time):
+        calls["compiled"].append(dict(ov_config))
+        iw._model = object()
+        iw._tokenizer = object()
+
+    monkeypatch.setattr(iw, "_setup_cache_directory", counting_setup)
+    monkeypatch.setattr(iw, "INFERENCE_BACKEND", "openvino")
+    monkeypatch.setattr(iw, "MODEL_DIR", tmp_path / "modeldir")
+    monkeypatch.setattr(iw, "_mel_filter_bank", object())
+    monkeypatch.setattr(iw, "_model", None)
+    monkeypatch.setattr(iw, "_tokenizer", None)
+    monkeypatch.setattr(iw, "validate_model_files", lambda md: None)
+    monkeypatch.setattr(iw, "compile_model", fake_compile_model)
+    iw.load_model()
+    assert calls["setup"] == 0  # invalid hf_home -> NO cache setup at all
+    assert calls["compiled"] == [{}]  # empty ov_config, no CACHE_DIR key
+
+
+def test_abbreviation_collision_warns_on_load(tmp_path, monkeypatch, caplog):
+    # PRR-029: the F-091 load-time collision detection warns naming both keys.
+    abbrev_file = tmp_path / "abbreviations.json"
+    abbrev_file.write_text(
+        '{"pt": "patient", "PT": "prothrombin time", "ecg": "electrocardiogram"}',
+        encoding="utf-8",
     )
-    # The load_model guard: invalid hf_home -> no cache setup, empty config.
-    assert iw._is_hf_home_valid() is False
-    assert called["n"] == 0
+    monkeypatch.setattr(iw, "ABBREV_PATH", abbrev_file)
+    iw.invalidate_abbreviations_cache()
+    import logging
+
+    with caplog.at_level(logging.WARNING, logger="inference_worker"):
+        abbrevs = iw.load_abbreviations()
+    iw.invalidate_abbreviations_cache()
+    assert abbrevs["pt"] == "patient"
+    collision_lines = [
+        r.message for r in caplog.records if "case collision" in r.message
+    ]
+    assert collision_lines and "'pt'" in collision_lines[0] and "'PT'" in collision_lines[0]
