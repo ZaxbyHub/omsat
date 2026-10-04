@@ -290,7 +290,7 @@ function withErrorBoundary<A extends unknown[], T>(
 // The stale placeholder constant that used to sit here is gone: the pin of
 // record is EXPECTED_PYTHON_WORKER_HASH below, rewritten by
 // scripts/inject-worker-hash.js (PIN_PATTERN matches this exact declaration).
-const EXPECTED_PYTHON_WORKER_HASH = "50516002de692dd5505be8b2db4c6b23280296533c549f123c00244b45511f0e";
+const EXPECTED_PYTHON_WORKER_HASH = "f5d9e38ab3526e0eb194adab956d540bd5a48186273d98ed9135982bd4cd0a78";
 
 // Helper function to verify Python worker script integrity
 async function verifyWorkerScriptIntegrity(
@@ -2148,8 +2148,9 @@ async function handleVocabulary(
 		}
 
 		// SECURITY: Limit term length to prevent abuse
-		if (spoken.length > 100 || correct.length > 100) {
-			return { error: "Term too long (max 100 characters)" };
+		// Issue #40 (F-082): aligned with the zod schema and worker cap (80).
+		if (spoken.length > 80 || correct.length > 80) {
+			return { error: "Term too long (max 80 characters)" };
 		}
 
 		// SECURITY: Sanitize control characters

@@ -396,8 +396,11 @@ class LogRotator:
         Args:
             backup_files: List of existing backup files
         """
-        # Keep backup_count - 1 files (we'll create a new one on rotation)
-        files_to_delete = backup_files[:-1]
+        # Issue #40 (F-097): keep exactly backup_count - 1 files — the new
+        # backup created by rotation brings the total back to backup_count.
+        # max(0, ...) keeps the standalone formula safe for tiny inputs.
+        keep = max(0, len(backup_files) - (cls._backup_count - 1))
+        files_to_delete = backup_files[:keep]
         for old_file in files_to_delete:
             try:
                 old_file.unlink()
@@ -825,33 +828,50 @@ _last_audio_tail = None
 # Vocabulary cache
 _user_vocab_cache = None
 _user_vocab_mtime = 0
+_user_vocab_size = -1
 _user_vocab_path = None
 _vocab_regex_cache: dict = {}  # Pre-compiled patterns keyed by lowercased wrong term
 # Abbreviations cache (issue #15: mtime+size keyed per the issue design)
 _abbreviations_cache = None  # type: Optional[Dict[str, str]]
 _abbreviations_mtime = 0.0
 _abbreviations_size = -1
-# Transcription session tracking (issue #15: audio-tail session boundary)
+# Transcription session tracking (issue #15: audio-tail session boundary;
+# issue #40 F-039: the gap decision reads a monotonic companion clock and a
+# backward wall step acts as a boundary guard)
 _last_transcription_activity = None  # type: Optional[float]
+_last_transcription_activity_mono = None  # type: Optional[float]
 # Operator-facing metrics emission throttle (issue #15)
 _last_metrics_emit = None  # type: Optional[float]
 
 
-def _is_new_transcription_session(now: Optional[float] = None) -> bool:
+def _is_new_transcription_session(
+    now: Optional[float] = None, mono_now: Optional[float] = None
+) -> bool:
     """Return True when this transcription starts a new session (issue #15).
 
     A session boundary is the first transcription ever (e.g. the first request
-    after ready) or a gap of more than _TRANSCRIPTION_SESSION_GAP_SECONDS
-    since the previous transcription request. Records the arrival time either
-    way; transcribe() resets _last_audio_tail on a True return so audio from
-    a previous dictation session never bleeds into the next transcript.
+    after ready), a gap of more than _TRANSCRIPTION_SESSION_GAP_SECONDS on the
+    monotonic companion clock, or a backward wall-clock step (NTP correction).
+    Records the arrival time (both clocks) either way; on a True return
+    transcribe() resets _last_audio_tail AND _last_transcript so neither audio
+    nor text state from a previous dictation session bleeds into the next.
     """
-    global _last_transcription_activity
+    global _last_transcription_activity, _last_transcription_activity_mono
+    if mono_now is None:
+        mono_now = time.monotonic()
     if now is None:
         now = time.time()
-    last = _last_transcription_activity
+    prev_wall = _last_transcription_activity
+    last_mono = _last_transcription_activity_mono
     _last_transcription_activity = now
-    return last is None or (now - last) > _TRANSCRIPTION_SESSION_GAP_SECONDS
+    _last_transcription_activity_mono = mono_now
+    if last_mono is None:
+        return True
+    if (mono_now - last_mono) > _TRANSCRIPTION_SESSION_GAP_SECONDS:
+        return True
+    # Issue #40 (F-039): a backward wall step (NTP correction) is itself a
+    # session boundary — the wall pair cannot be trusted for elapsed time.
+    return prev_wall is not None and (now - prev_wall) < 0
 
 # ── Phase 1: Medical spell checker ────────────────────────────────────────────
 _symspell = None  # SymSpell instance, or False (load failed/unavailable)
@@ -873,15 +893,6 @@ class CleanupManager:
 
     _cleanup_hooks: List[Callable[[], None]] = []
     _is_closing = False
-
-    @classmethod
-    def register_hook(cls, func: Callable[[], None]) -> None:
-        """Register a cleanup hook to be called on shutdown.
-        Args:
-            func: Function to call during cleanup (takes no arguments)
-        """
-        cls._cleanup_hooks.append(func)
-        logger.debug(f"Registered cleanup hook: {func.__name__}")
 
     @classmethod
     def execute_hooks(cls) -> None:
@@ -1068,11 +1079,13 @@ class ErrorTracker:
             code: Machine-readable error code
         """
         cls._error_counts[error_type] = cls._error_counts.get(error_type, 0) + 1
+        # Issue #40 (F-040): truncate at the tracker boundary — the
+        # in-memory ring never holds more than 200 chars of any message.
         error_record = {
             "type": error_type,
-            "msg": error_msg[:500],
+            "msg": error_msg[:200],
             "code": code,
-        }  # Truncate long messages
+        }
         cls._last_errors.append(error_record)
         if len(cls._last_errors) > cls._max_errors_to_store:
             cls._last_errors.pop(0)
@@ -1084,10 +1097,12 @@ class ErrorTracker:
         Returns:
             Dictionary with error counts and recent errors
         """
+        # Issue #40 (F-040): counts only — verbatim message bodies never
+        # leave the tracker boundary (worker.log remains the text sink).
         return {
             "total_errors": sum(cls._error_counts.values()),
             "errors_by_type": cls._error_counts.copy(),
-            "recent_errors": cls._last_errors.copy(),
+            "recent_errors_count": len(cls._last_errors),
         }
 
     @classmethod
@@ -1635,6 +1650,14 @@ def get_user_vocab_path() -> Path:
     # Define safe base directories (prefixes) and their corresponding candidate paths
     # Each tuple: (base_prefix, candidate_path_relative_to_prefix)
     candidate_configs = []
+    # Issue #40 (F-084): main writes userData/user_vocab.json and exports its
+    # location via ELECTRON_USER_DATA_PATH (resolved+validated into the module
+    # global app_data_dir at import). That file is the authority — try it
+    # FIRST, before the legacy chain below.
+    if app_data_dir:
+        base = Path(app_data_dir).resolve()
+        candidate = base / "user_vocab.json"
+        candidate_configs.append((base, candidate))
     # Windows: APPDATA\radiology-electron
     appdata = os.getenv("APPDATA")
     if appdata:
@@ -1853,8 +1876,8 @@ def compile_model(model_dir: Path, ov_config: dict, start_time: float) -> None:
     )
     _log_system_info()
     _configure_openvino(ov_config)
-    if _is_hf_home_valid():
-        ov_config = _setup_cache_directory(hf_home, ov_config)
+    # Issue #40 (F-054): the caller (load_model) already resolved ov_config
+    # through manage_model_cache — no second setup pass here.
     logger.info(f"Compiling OpenVINO model from: {model_dir / 'openvino_model.xml'}...")
     _ov_core = _OVCore()
     _model = _ov_core.compile_model(
@@ -1863,7 +1886,7 @@ def compile_model(model_dir: Path, ov_config: dict, start_time: float) -> None:
     _emit_progress(75, "Model compiled — running warmup inference...")
     _warmup_inference(_model)
     _emit_progress(90, "Warmup complete — model ready")
-    elapsed = time.time() - start_time
+    elapsed = time.monotonic() - start_time
     logger.info(f"Model loaded successfully in {elapsed:.2f}s")
     logger.info("=" * 60)
     # Issue #15: this loader no longer writes the warmup flag either —
@@ -1888,7 +1911,7 @@ def _load_sherpa_model() -> None:
     _emit_progress(0, "Loading sherpa-onnx MedASR model...")
     _emit_progress(10, "Initializing sherpa-onnx engine...")
     logger.info(f"Loading sherpa-onnx MedASR model from: {SHERPA_MODEL_DIR}")
-    start = time.time()
+    start = time.monotonic()
     validate_sherpa_model_files(SHERPA_MODEL_DIR)
     _emit_progress(30, "Model files validated — importing sherpa_onnx...")
     try:
@@ -1928,7 +1951,7 @@ def _load_sherpa_model() -> None:
     # Note: hotwords.txt is used for post-processing vocabulary biasing instead
     if HOTWORDS_PATH.exists():
         logger.info(f"Hotwords vocabulary loaded ({HOTWORDS_PATH})")
-    elapsed = time.time() - start
+    elapsed = time.monotonic() - start
     _emit_progress(90, f"sherpa-onnx recognizer ready in {elapsed:.2f}s")
     logger.info(f"System — backend: sherpa-onnx | num_threads: {num_threads}")
     # Issue #15: this loader no longer writes the warmup flag. The historical
@@ -2042,27 +2065,12 @@ def manage_model_cache(hf_home: str) -> dict:
     Returns:
         Updated OpenVINO configuration dictionary with CACHE_DIR if valid.
     """
-    ov_cache_dir = os.path.join(hf_home, "ov_cache")
-    ov_config = {}
-    # Create cache directory on first run so OpenVINO can cache compiled kernels
-    # immediately, reducing the number of live compilation processes and making
-    # interrupted first-run compilations resumable on the next launch.
-    if not os.path.exists(ov_cache_dir):
-        logger.info(
-            f"OpenVINO cache directory does not exist, creating: {ov_cache_dir}"
-        )
-        return _setup_cache_directory(hf_home, ov_config)
-    # Check for corrupted files
-    if _has_corrupted_cache(ov_cache_dir):
-        logger.warning(f"OpenVINO cache is corrupted: {ov_cache_dir}")
-        try:
-            if os.path.exists(ov_cache_dir):
-                os.remove(ov_cache_dir)
-        except OSError:
-            pass
-        return _setup_cache_directory(hf_home, ov_config)
-    # Setup cache directory
-    return _setup_cache_directory(hf_home, ov_config)
+    # Issue #40 (F-054): single validation entry point. _setup_cache_directory
+    # creates the dir, runs validate_and_cleanup_ov_cache (which unlinks
+    # zero-byte/unreadable files in place — the historical os.remove branch
+    # here could never delete a non-empty directory, and the separate
+    # _has_corrupted_cache pre-scan doubled the walk), and probes writability.
+    return _setup_cache_directory(hf_home, {})
 
 
 def _has_corrupted_cache(ov_cache_dir: str) -> bool:
@@ -2129,14 +2137,14 @@ def load_model() -> None:
         return
     if _model is not None and _tokenizer is not None:
         return
-    # Cache validation at startup
-    if _is_hf_home_valid():
-        manage_model_cache(hf_home)
+    # Issue #40 (F-054): cache setup happens exactly once per load, in the
+    # compile block below (the historical early manage_model_cache call ran
+    # the validation walk twice per load).
     logger.info("=" * 60)
     _emit_progress(0, "Loading model...")
     _emit_progress(10, "Initializing AI engine...")
     logger.info(f"Loading LASR-CTC medical model from local directory: {MODEL_DIR}")
-    start = time.time()
+    start = time.monotonic()
     # Ensure model directory exists
     if not MODEL_DIR.exists():
         logger.info(f"Creating model directory: {MODEL_DIR}")
@@ -2178,28 +2186,27 @@ def validate_and_cleanup_ov_cache(cache_dir: str) -> bool:
             shutil.rmtree(cache_dir, ignore_errors=True)
             os.makedirs(cache_dir, mode=0o700, exist_ok=True)
             return False
-        # Check for corrupted cache files (common with killed processes)
-        # Look for incomplete or zero-byte files
-        corrupted_found = False
-        for root, dirs, files in os.walk(cache_dir):
-            for file in files:
-                filepath = os.path.join(root, file)
-                try:
-                    # Check for zero-byte files (incomplete writes)
-                    if os.path.getsize(filepath) == 0:
-                        logger.warning(f"Removing zero-byte cache file: {filepath}")
-                        os.unlink(filepath)
-                        corrupted_found = True
-                    # Check for files that can't be read
-                    with open(filepath, "rb") as f:
-                        f.read(1)
-                except (OSError, IOError) as e:
-                    logger.warning(f"Removing corrupted cache file {filepath}: {e}")
+        # Issue #40 (F-054): one corrupted-scan predicate. _has_corrupted_cache
+        # walks the tree once; only when it reports corruption does the
+        # cleanup walk run (clean dirs cost a single pass).
+        corrupted_found = _has_corrupted_cache(cache_dir)
+        if corrupted_found:
+            for root, dirs, files in os.walk(cache_dir):
+                for file in files:
+                    filepath = os.path.join(root, file)
                     try:
-                        os.unlink(filepath)
-                        corrupted_found = True
-                    except (OSError, IOError):
-                        pass
+                        if os.path.getsize(filepath) == 0:
+                            logger.warning(f"Removing zero-byte cache file: {filepath}")
+                            os.unlink(filepath)
+                        else:
+                            with open(filepath, "rb") as f:
+                                f.read(1)
+                    except (OSError, IOError) as e:
+                        logger.warning(f"Removing corrupted cache file {filepath}: {e}")
+                        try:
+                            os.unlink(filepath)
+                        except (OSError, IOError):
+                            pass
         if corrupted_found:
             logger.info("OpenVINO cache cleanup completed")
             return False
@@ -2254,6 +2261,18 @@ def load_abbreviations() -> Dict[str, str]:
             abbrevs = data["abbreviations"]
         else:
             abbrevs = data
+        # Issue #40 (F-091): warn once per load about keys that collide
+        # under upper-casing; expand_abbreviations resolves them exact-case
+        # first and by longer expansion in the fallback map.
+        by_upper: Dict[str, List[str]] = {}
+        for k in abbrevs:
+            by_upper.setdefault(k.upper(), []).append(k)
+        for upper_k, keys in by_upper.items():
+            if len(keys) > 1:
+                logger.warning(
+                    f"Abbreviation case collision under '{upper_k}': {keys} - "
+                    "exact-case match wins per input; fallback uses the longer expansion"
+                )
         _abbreviations_cache = abbrevs
         _abbreviations_mtime = current_mtime
         _abbreviations_size = current_size
@@ -2279,7 +2298,7 @@ def load_user_vocab(force_reload: bool = False) -> Dict[str, str]:
     - Returns cached dict directly if valid
     - Minimal error handling to preserve performance
     """
-    global _user_vocab_cache, _user_vocab_mtime, _user_vocab_path
+    global _user_vocab_cache, _user_vocab_mtime, _user_vocab_size, _user_vocab_path
     vocab_path = get_user_vocab_path()
     # If file doesn't exist, return empty dict
     if not vocab_path.exists():
@@ -2287,13 +2306,17 @@ def load_user_vocab(force_reload: bool = False) -> Dict[str, str]:
             logger.info("user_vocab.json no longer exists, clearing cache")
             _user_vocab_cache = None
             _user_vocab_mtime = 0
+            _user_vocab_size = -1
         return {}
     # Check if we need to reload
-    current_mtime = vocab_path.stat().st_mtime
+    stat = vocab_path.stat()
+    current_mtime = stat.st_mtime
+    current_size = stat.st_size
     if (
         not force_reload
         and _user_vocab_cache is not None
         and current_mtime == _user_vocab_mtime
+        and current_size == _user_vocab_size
     ):
         # ── Task 3.10: Record cache hit ─────────────────────────────────────
         LoggerHelper.log_cache_operation("GET", "user_vocab", hit=True)
@@ -2306,6 +2329,7 @@ def load_user_vocab(force_reload: bool = False) -> Dict[str, str]:
             data = json.load(f)
             _user_vocab_cache = data.get("corrections", {})
             _user_vocab_mtime = current_mtime
+            _user_vocab_size = current_size
             _user_vocab_path = vocab_path
             logger.info(
                 f"Loaded {len(_user_vocab_cache)} vocabulary corrections from {vocab_path}"
@@ -2318,9 +2342,14 @@ def load_user_vocab(force_reload: bool = False) -> Dict[str, str]:
 
 def invalidate_vocab_cache() -> None:
     """Invalidate the vocabulary cache to force reload on next access."""
-    global _user_vocab_cache, _user_vocab_mtime, _vocab_regex_cache
+    global _user_vocab_cache, _user_vocab_mtime, _user_vocab_size
+    global _user_vocab_path, _vocab_regex_cache
     _user_vocab_cache = None
     _user_vocab_mtime = 0
+    _user_vocab_size = -1
+    # Issue #40 (F-084): drop the sticky resolved path too, so a changed
+    # ELECTRON_USER_DATA_PATH re-resolves on the next load.
+    _user_vocab_path = None
     _vocab_regex_cache = {}  # Clear compiled patterns when vocab changes
     logger.info("Vocabulary cache and regex cache invalidated")
 
@@ -2335,17 +2364,29 @@ def expand_abbreviations(text: str, abbrevs: Dict[str, str]) -> str:
     """
     if not text or not abbrevs:
         return text
-    # Build a case-insensitive lookup (uppercase key → expansion)
-    upper_map = {k.upper(): v for k, v in abbrevs.items()}
+    # Issue #40 (F-091): exact-case match wins FIRST ("pt" -> "patient",
+    # "PT" -> "prothrombin time"); the uppercase map is only a fallback for
+    # case variants with no exact key. Per upper-collision the fallback keeps
+    # the entry whose expansion is longer (deterministic; warned at load).
+    upper_map: Dict[str, str] = {}
+    for k, v in abbrevs.items():
+        upper_k = k.upper()
+        existing = upper_map.get(upper_k)
+        if existing is None or len(v) > len(existing):
+            upper_map[upper_k] = v
     words = text.split()
     result = []
     for w in words:
         # Strip trailing punctuation for lookup
         stripped = w.rstrip(".,;:!?)-")
         trailing = w[len(stripped) :]
-        upper_w = stripped.upper()
-        if upper_w in upper_map:
-            result.append(upper_map[upper_w] + trailing)
+        exact = abbrevs.get(stripped)
+        if exact is not None:
+            result.append(exact + trailing)
+            continue
+        fallback = upper_map.get(stripped.upper())
+        if fallback is not None:
+            result.append(fallback + trailing)
         else:
             result.append(w)
     return " ".join(result)
@@ -2517,9 +2558,11 @@ def stitch_transcripts(
             false positives for repetitive speech patterns.
     Returns:
         str: The stitched transcript. If no overlap is detected, returns 'current'
-            unchanged. If overlap is found, returns 'current' with the overlapping
-            prefix removed and original case preserved. Special-case phrases are
-            stripped from the result if present.
+            unchanged (byte-identical — no phrase cleanup runs). If overlap is
+            found, returns 'current' with the overlapping prefix removed and
+            original case preserved; a redundant phrase is then stripped only
+            when it appears in BOTH the stitched result and 'previous'
+            (whitespace collapsed).
     Example:
         >>> previous = "The patient has a liver mass."
         >>> current = "Mass was identified as a 2cm lesion."
@@ -2551,23 +2594,23 @@ def stitch_transcripts(
     # Remove overlapping words (from original words list to preserve original case)
     if max_overlap > 0:
         stitched = " ".join(curr_words[max_overlap:])
+        # Issue #40 (F-034): redundant-phrase cleanup only applies on a REAL
+        # overlap (the docstring contract) AND only when the phrase repeats
+        # content from the previous transcript — a non-overlapping chunk that
+        # merely contains a listed phrase is clinical content, not duplication.
+        # First match wins (unchanged); whitespace is collapsed after the strip.
+        for phrase in [
+            "patient presents with",
+            "patient was noted to have",
+            "was noted to have",
+            "was observed to have",
+            "assessment and plan",
+        ]:
+            if phrase in stitched and phrase in previous:
+                stitched = " ".join(stitched.replace(phrase, "").split())
+                break
     else:
         stitched = current
-    # Special-case handling: if the stitched result still contains a phrase
-    # that repeats content from the previous transcript (e.g., "mass was identified as a"),
-    # strip that redundant segment. This improves stitching for medical reports where
-    # the order of words may differ ("liver mass" vs "mass in the liver").
-    # Remove redundant phrases
-    for phrase in [
-        "patient presents with",
-        "patient was noted to have",
-        "was noted to have",
-        "was observed to have",
-        "assessment and plan",
-    ]:
-        if phrase in stitched:
-            stitched = stitched.replace(phrase, "").strip()
-            break
     if stitched != current:
         logger.debug(f"Stitched {max_overlap} words, cleaned up redundant phrase")
     return stitched
@@ -2671,7 +2714,7 @@ def _run_sherpa_inference(audio: np.ndarray) -> Dict[str, Any]:
     Returns:
         Dict with text, confidence (always None), latency_ms
     """
-    start_time = time.time()
+    start_time = time.monotonic()
     try:
         if audio is None or len(audio) == 0:
             raise ValueError("Audio array is empty or None")
@@ -2688,7 +2731,7 @@ def _run_sherpa_inference(audio: np.ndarray) -> Dict[str, Any]:
         stream.accept_waveform(16000, audio)
         _recognizer.decode_streams([stream])
         text = stream.result.text
-        latency_ms = int((time.time() - start_time) * 1000)
+        latency_ms = int((time.monotonic() - start_time) * 1000)
         MetricsCollector.record_inference(latency_ms, success=True)
         return {"text": text, "confidence": None, "latency_ms": latency_ms}
     except Exception as e:
@@ -2710,7 +2753,7 @@ def run_inference(audio: np.ndarray) -> Dict[str, Any]:
     # Dispatch to sherpa backend
     if INFERENCE_BACKEND == "sherpa":
         return _run_sherpa_inference(audio)
-    start_time = time.time()
+    start_time = time.monotonic()
     success = False
     try:
         # Validate audio input
@@ -2725,7 +2768,7 @@ def run_inference(audio: np.ndarray) -> Dict[str, Any]:
         result = _model({"input_features": mel_features})
         # Decode with CTC greedy
         text, confidence = ctc_greedy_decode(result, _tokenizer)
-        latency_ms = int((time.time() - start_time) * 1000)
+        latency_ms = int((time.monotonic() - start_time) * 1000)
         success = True
         # ── Task 3.10: Record metrics ─────────────────────────────────────────
         MetricsCollector.record_inference(latency_ms, success=True)
@@ -3048,9 +3091,13 @@ def transcribe(
     # session's audio tail — cross-session audio bled into the next transcript.
     if _is_new_transcription_session():
         _last_audio_tail = None
+        # Issue #40 (F-035): a new session inherits no prior-session TEXT
+        # state either — cross-session stitching could delete the new
+        # session's leading words on a boundary match.
+        _last_transcript = ""
     # ── Task 3.13: Request Tracing ───────────────────────────────────────────────
     request_id = RequestTracer.start_request(action="transcribe")
-    start = time.time()
+    start = time.monotonic()
     request_latency_ms = 0
 
     # Load model (lazy)
@@ -3083,7 +3130,7 @@ def transcribe(
     except Exception as e:
         logger.error(f"[transcribe] Audio load failed: {e}")
         RequestTracer.record_error(request_id, str(e))
-        request_latency_ms = int((time.time() - start) * 1000)
+        request_latency_ms = int((time.monotonic() - start) * 1000)
         RequestTracer.end_request(
             request_id,
             request_latency_ms,
@@ -3096,7 +3143,7 @@ def transcribe(
     # VAD gate — skip transcription if no speech detected
     filtered = vad_filter(audio)
     if filtered is None:
-        request_latency_ms = int((time.time() - start) * 1000)
+        request_latency_ms = int((time.monotonic() - start) * 1000)
         RequestTracer.end_request(request_id, request_latency_ms, success=True)
         return {
             "text": "",
@@ -3150,7 +3197,7 @@ def transcribe(
         confidence = 0.0
 
     # Update latency and complete request tracing
-    request_latency_ms = int((time.time() - start) * 1000)
+    request_latency_ms = int((time.monotonic() - start) * 1000)
     RequestTracer.end_request(request_id, request_latency_ms, success=True)
 
     return {
@@ -3217,7 +3264,7 @@ def warmup() -> None:
     last_error = None
 
     for attempt in range(1, max_retries + 1):
-        start_time = time.time()
+        start_time = time.monotonic()
         try:
             dummy_audio = np.zeros(16000, dtype=np.float32)
             if INFERENCE_BACKEND == "sherpa":
@@ -3231,7 +3278,7 @@ def warmup() -> None:
                 # must exercise the same model contract as serving (the
                 # historical positional call validated a different one).
                 result = _model({"input_features": mel_features})
-            warmup_ms = int((time.time() - start_time) * 1000)
+            warmup_ms = int((time.monotonic() - start_time) * 1000)
             logger.info(f"WARMUP_MS={warmup_ms}")
             logger.debug("Warming up...")
             _emit_progress(80, "Warming up engine...")
@@ -3394,7 +3441,7 @@ def handle_status_request() -> Dict:
     Returns:
         JSON response dict
     """
-    uptime = int(time.time() - _worker_start_time) if _worker_start_time else 0
+    uptime = int(time.monotonic() - _worker_start_time) if _worker_start_time else 0
     vocab = load_user_vocab()
     if INFERENCE_BACKEND == "sherpa":
         model_loaded = _recognizer is not None
@@ -3501,7 +3548,7 @@ def _metrics_snapshot() -> Dict[str, Any]:
         snapshot["errors"] = {
             "total_errors": stats.get("total_errors", 0),
             "errors_by_type": dict(stats.get("errors_by_type", {})),
-            "recent_errors_count": len(stats.get("recent_errors", [])),
+            "recent_errors_count": stats.get("recent_errors_count", 0),
         }
     except Exception:
         snapshot["errors"] = {"error": "unavailable"}
@@ -3541,7 +3588,7 @@ def _emit_metrics_event(trigger: str) -> None:
 def _maybe_emit_metrics(trigger: str) -> None:
     """Emit an event/metrics envelope, throttled to once per interval (issue #15)."""
     global _last_metrics_emit
-    now = time.time()
+    now = time.monotonic()
     if (
         _last_metrics_emit is not None
         and (now - _last_metrics_emit) < _METRICS_EMIT_INTERVAL_SECONDS
@@ -3742,7 +3789,7 @@ def main() -> None:
     Registers cleanup hooks for proper resource cleanup.
     """
     global _worker_start_time, INFERENCE_BACKEND
-    _worker_start_time = time.time()
+    _worker_start_time = time.monotonic()
     logger.info("=" * 60)
     logger.info("Inference worker process started")
     logger.info(f"Python version: {sys.version}")
@@ -3753,12 +3800,12 @@ def main() -> None:
     for p in sys.path:
         logger.info(f"  {p}")
     # ── Task 3.6: Register Cleanup Lifecycle Hooks ───────────────────────────────
-    # Register cleanup hooks for proper resource management
-    CleanupManager.register_hook(_cleanup_on_exit)
-    # Issue #15 review (PRR-001): guarantee the exit path runs even when the
-    # dispatch loop exits abnormally (stdin EOF/crash path). The re-entrancy
-    # guard on _cleanup_on_exit makes this a single execution alongside the
-    # explicit post-loop call.
+    # Issue #40 (F-033): single registration owner. atexit covers abnormal
+    # exits (stdin EOF/crash path) and main() calls _cleanup_on_exit
+    # explicitly after the dispatch loop; the re-entrancy guard keeps it a
+    # single execution. The historical CleanupManager.register_hook
+    # (_cleanup_on_exit) self-registration is gone — the handler itself calls
+    # execute_hooks(), so registering it as a hook was latent recursion.
     atexit.register(_cleanup_on_exit)
     logger.info("Cleanup hooks registered")
 

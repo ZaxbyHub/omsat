@@ -82,8 +82,9 @@ export const VocabularyResponseSchema = z
 // UI never worked. validateVocabularyAction now builds the object shape.
 export const VocabularyActionSchema = z.enum(["get", "add", "delete"]);
 export const VocabularyAddInputSchema = z.object({
-	spoken: z.string().min(1).max(100),
-	correct: z.string().min(1).max(100),
+	// Issue #40 (F-082): aligned with the worker's MAX_TERM_LENGTH = 80.
+	spoken: z.string().min(1).max(80),
+	correct: z.string().min(1).max(80),
 });
 export const VocabularyDeleteInputSchema = z.object({
 	spoken: z.string().min(1),
