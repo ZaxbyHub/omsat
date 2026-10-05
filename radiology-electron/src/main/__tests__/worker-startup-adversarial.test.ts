@@ -116,8 +116,24 @@ describe("Worker Startup Readiness - Adversarial Tests", () => {
 		});
 
 		it("ready marks the backend ready and resets the restart ladder", () => {
-			expect(INDEX_SOURCE).toContain("backendReady = true;");
-			expect(INDEX_SOURCE).toContain("restartAttempts = 0;");
+			// Count census, not bare containment (PR-59 review PRR-020): a
+			// bare toContain("restartAttempts = 0;") is satisfied by the
+			// module-level declaration alone, so deleting the ready-block
+			// reset went undetected. The exact site set is the declaration
+			// (`let restartAttempts = 0;`) + the ready-envelope reset + the
+			// manual-restart reset — deleting any ONE of the three drops
+			// the count and fails here.
+			const resets = INDEX_SOURCE.match(/^[ \t]*(?:let[ \t]+)?restartAttempts[ ]?=[ ]?0;$/gm) ?? [];
+			expect(
+				resets.length,
+				`expected exactly 3 restartAttempts=0 sites (declaration, ready-block reset, ` +
+					`manual-restart reset); found ${resets.length}`,
+			).toBe(3);
+			// The ready envelope's own ready-mark stays unique to the ready
+			// block (deleting the ready-block reset goes red above; deleting
+			// the ready-mark itself goes red here).
+			const readyMarks = INDEX_SOURCE.match(/^[ \t]*backendReady[ ]?=[ ]?true;$/gm) ?? [];
+			expect(readyMarks).toHaveLength(1);
 		});
 
 		it("ready clears the owning session's startup timer and settles its gate", () => {
@@ -131,6 +147,21 @@ describe("Worker Startup Readiness - Adversarial Tests", () => {
 
 		it("should cap stdout logging to prevent flooding (50-line throttle)", () => {
 			expect(INDEX_SOURCE).toContain("const MAX_STARTUP_STDOUT_LINES = 50;");
+			// The throttle GATE itself (PR-59 review PRR-005): the cap
+			// constant alone does not pin enforcement — log-admission's own
+			// check skips when this gate is absent, so deleting the gate
+			// line left the suite green. Pin the gate.
+			expect(INDEX_SOURCE).toContain("if (stdoutLineCount <= MAX_STARTUP_STDOUT_LINES) {");
+		});
+
+		it("a dead/half-spawned session is refused, never dereferenced (null-stdin guard)", () => {
+			// PR-59 review PRR-016: the transcribe handler's session-nulling
+			// guard (session missing, worker stdin gone, or reader gone)
+			// had no pin after the old envelope scenarios were deleted —
+			// deleting the branch silently changed refusal into a crash.
+			expect(INDEX_SOURCE).toContain(
+				"if (!session || !session.worker?.stdin || !session.reader) {",
+			);
 		});
 	});
 });

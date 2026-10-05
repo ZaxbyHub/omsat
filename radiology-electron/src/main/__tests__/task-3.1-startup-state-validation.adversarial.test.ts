@@ -47,6 +47,14 @@ describe("Task 3.1: Adversarial - First-Run Freshness Model Selection", () => {
 			expect(INDEX_SOURCE).toContain("const modelDir = is.dev");
 		});
 
+		it("an absent model dir skips freshness safely (the guard's other branch)", () => {
+			// PR-59 review PRR-016: the freshness guard's existsSync branch
+			// (model dir missing — fresh install before first model fetch)
+			// had no pin; deleting it silently changed the fall-through
+			// classification for the no-models case.
+			expect(INDEX_SOURCE).toContain("if (existsSync(modelDir)) {");
+		});
+
 		it("dev mode reads models from the working directory tree", () => {
 			expect(INDEX_SOURCE).toContain('join(process.cwd(), "data", "models", modelDirName)');
 		});

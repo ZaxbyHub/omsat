@@ -59,8 +59,17 @@ describe("Task 3.1: Startup State Validation for First-Run Classification", () =
 			expect(INDEX_SOURCE).toContain("Could not validate warmup flag freshness");
 			// The catch arm around that warn must fall through to the final
 			// subsequent-run return — no first-run return inside it.
+			// WINDOW_CHARS is a fragility-budgeted slice, not a semantic
+			// boundary: it must span from the warn line to the arm's
+			// `return false;` (the catch body is ~10 lines, so 400 chars
+			// covers it with margin) while staying small enough that a
+			// `return true;` belonging to THIS catch arm cannot hide beyond
+			// the window. If index.ts formatting drifts so the arm's return
+			// falls outside the window, the toContain below fails loudly —
+			// widen the constant only after checking the new arm shape.
+			const WINDOW_CHARS = 400;
 			const warnAt = INDEX_SOURCE.indexOf("Could not validate warmup flag freshness");
-			const tail = INDEX_SOURCE.slice(warnAt, warnAt + 400);
+			const tail = INDEX_SOURCE.slice(warnAt, warnAt + WINDOW_CHARS);
 			expect(tail).toContain("return false;");
 			expect(tail).not.toContain("return true;");
 		});

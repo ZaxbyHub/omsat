@@ -146,7 +146,7 @@ describe("resolveBackend behavioral contract (NEW-SURFACE: src/shared/backend.ts
 		expect(resolve("OpenVINO")).toBe("openvino");
 		expect(resolve("OPENVINO")).toBe("openvino");
 		expect(resolve("openvino")).toBe("openvino");
-		// Unset mirrors the worker's os.getenv default.
+		// Unset matches the worker's os.getenv default.
 		expect(resolve(undefined)).toBe("sherpa");
 		// Totality: any garbage still resolves to a real backend name (the
 		// worker's runtime dispatch treats non-"sherpa" as the openvino path,

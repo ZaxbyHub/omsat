@@ -82,6 +82,8 @@ describe("Adversarial: Startup Timeout and Failure Transitions", () => {
 			const observed = race.catch((err: Error) => err);
 			vi.advanceTimersByTime(1001);
 			await expect(observed).resolves.toBeInstanceOf(WorkerStartupTimeoutError);
+			// The fired timer self-cleared; finalize so nothing survives.
+			state.finalizeWorker(sessions[0], "test teardown");
 		});
 
 		it("a deadline already in the past rejects immediately, without arming a timer", async () => {
@@ -123,21 +125,39 @@ describe("Adversarial: Startup Timeout and Failure Transitions", () => {
 			second.sessions[0].settleReady(new Error("first rejection"));
 			second.sessions[0].settleReady();
 			await expect(second.sessions[0].ready).rejects.toThrow("first rejection");
+
+			// No 60s real timer survives the test (PR-59 review PRR-021):
+			// finalizeWorker owns the startup timer's clear on BOTH
+			// harnesses.
+			first.state.finalizeWorker(first.sessions[0], "test teardown");
+			second.state.finalizeWorker(second.sessions[0], "test teardown");
 		});
 
-		it("the ready path clears the owning timer, so a late fire cannot kill or reject anything", async () => {
+		it("a resolved ready gate clears the armed deadline (settleReady resolve path)", async () => {
 			vi.useFakeTimers();
 			const { state, sessions, onTimeout } = makeHarness(1000);
 			await state.ensureSpawning();
 			const session = sessions[0];
-			// The production ready-envelope sequence, verbatim in shape.
-			session.clearStartupTimer();
+			// NO manual clearStartupTimer here (PR-59 review PRR-007): the
+			// resolve path under test is settleReady's own. The earlier
+			// shape cleared the timer by hand before settling, which proved
+			// nothing about the production ready path.
+			const race = raceSessionReady(session);
+			// The ready envelope settles the gate through the REAL resolve
+			// path (worker-state settleReady, no-error arm).
 			session.settleReady();
+			await expect(race).resolves.toBeUndefined();
+			// The resolve path itself cleared the armed deadline...
+			expect(session.armedDeadline).toBeUndefined();
+			// ...so a later transcribe race has no deadline leg and awaits
+			// the settled gate directly instead of rejecting on an expired
+			// budget (the stale-deadline regression would fail here).
+			await expect(raceSessionReady(session)).resolves.toBeUndefined();
+			// The startup timer the harness armed is finalize's to clear:
+			// after finalizeWorker, advancing time fires nothing.
+			state.finalizeWorker(session, "test teardown");
 			vi.advanceTimersByTime(5000);
 			expect(onTimeout).not.toHaveBeenCalled();
-			// armedDeadline cleared on resolve: a later race has no deadline
-			// leg and awaits the settled gate directly.
-			await expect(raceSessionReady(session)).resolves.toBeUndefined();
 		});
 
 		it("finalize is idempotent and settles parked awaiters and pending requests exactly once", async () => {

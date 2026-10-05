@@ -20,6 +20,27 @@ const APP_ROOT = fileURLToPath(new URL("../..", import.meta.url)); // radiology-
 const INDEX_SOURCE = readFileSync(join(APP_ROOT, "src/main/index.ts"), "utf8");
 
 describe("Python path validation (the real path-containment surface)", () => {
+	describe("enforceAllowedBase binding", () => {
+		it("containment is gated on the enforceAllowedBase flag, and the bundled resolution passes true", () => {
+			// PR-59 review PRR-014: flipping the bundled call site's `true`
+			// to `false` silently kills containment + symlink enforcement
+			// while every other pin in this file stays green. Pin BOTH the
+			// flag branch and the bundled call site's argument list (the
+			// system-Python call passes false: containment is bundled-only).
+			expect(INDEX_SOURCE).toContain("if (enforceAllowedBase) {");
+			// index.ts is CRLF on disk; the multiline call-site pin matches
+			// against LF-normalized text (tabs are the real indentation).
+			const lfSource = INDEX_SOURCE.replace(/\r\n/g, "\n");
+			expect(lfSource).toContain(
+				"const validation = await validatePythonPath(\n" +
+					"\t\t\tcandidatePath,\n" +
+					"\t\t\tallowedBases,\n" +
+					"\t\t\ttrue,\n" +
+					"\t\t);",
+			);
+		});
+	});
+
 	describe("relative()-based containment", () => {
 		it("containment is decided by path.relative against each allowed base", () => {
 			expect(INDEX_SOURCE).toContain("const relPath = relative(normalizedBase, resolvedPath);");
