@@ -1,65 +1,87 @@
-import { describe, it, expect, vi } from 'vitest'
-import { resolve, relative } from 'path'
+/**
+ * handleTranscribe path validation (rewritten for issue #43, Design item 5
+ * fold).
+ *
+ * The old suite validated a temp-WAV filename/containment contract that no
+ * production code ever implemented (the main process writes no temp WAV);
+ * those phantom fixtures are deleted. The REAL path-containment surface in
+ * src/main/index.ts is the Python path validator used by the bundled
+ * interpreter resolution — pinned here as single-line source probes: the
+ * relative()-based containment, the symlink refusal, and the regular-file
+ * requirement.
+ */
 
-describe('handleTranscribe Path Validation Logic Tests', () => {
-  it('test_valid_temp_file_creation', async () => {
-    // Test that temp file creation logic works with UUID-based naming
-    const tempFileName = `omsat_${'12345678-1234-1234-1234-123456789012'}.wav`
-    expect(tempFileName).toMatch(/^omsat_[a-f0-9\-]{36}\.wav$/i)
-  })
+import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 
-  it('test_filename_format_matches_pattern', async () => {
-    // Test that the filename regex pattern works correctly
-    const filenameRegex = /^omsat_[a-f0-9\-]{36}\.wav$/i
-    const validFileName = 'omsat_12345678-1234-1234-1234-123456789012.wav'
-    const invalidFileName = 'test.wav'
-    
-    expect(filenameRegex.test(validFileName)).toBe(true)
-    expect(filenameRegex.test(invalidFileName)).toBe(false)
-  })
+const APP_ROOT = fileURLToPath(new URL("../..", import.meta.url)); // radiology-electron/
+const INDEX_SOURCE = readFileSync(join(APP_ROOT, "src/main/index.ts"), "utf8");
 
-  it('test_path_is_within_temp_dir', async () => {
-    // Test path traversal protection logic
-    const resolvedTempDir = resolve('/tmp/test-app-data/temp_audio')
-    const resolvedTempFile = resolve('/tmp/test-app-data/temp_audio/omsat_12345678-1234-1234-1234-123456789012.wav')
-    
-    const relativePath = relative(resolvedTempDir, resolvedTempFile)
-    expect(relativePath.startsWith('..')).toBe(false)
-    
-    // Test malicious path traversal attempt
-    const maliciousFile = resolve('/etc/passwd')
-    const maliciousRelativePath = relative(resolvedTempDir, maliciousFile)
-    expect(maliciousRelativePath.startsWith('..')).toBe(true)
-  })
+describe("Python path validation (the real path-containment surface)", () => {
+	describe("enforceAllowedBase binding", () => {
+		it("containment is gated on the enforceAllowedBase flag, and the bundled resolution passes true", () => {
+			// PR-59 review PRR-014: flipping the bundled call site's `true`
+			// to `false` silently kills containment + symlink enforcement
+			// while every other pin in this file stays green. Pin BOTH the
+			// flag branch and the bundled call site's argument list (the
+			// system-Python call passes false: containment is bundled-only).
+			expect(INDEX_SOURCE).toContain("if (enforceAllowedBase) {");
+			// index.ts is CRLF on disk; the multiline call-site pin matches
+			// against LF-normalized text (tabs are the real indentation).
+			const lfSource = INDEX_SOURCE.replace(/\r\n/g, "\n");
+			expect(lfSource).toContain(
+				"const validation = await validatePythonPath(\n" +
+					"\t\t\tcandidatePath,\n" +
+					"\t\t\tallowedBases,\n" +
+					"\t\t\ttrue,\n" +
+					"\t\t);",
+			);
+		});
+	});
 
-  it('test_symlink_detection_prevents_write', async () => {
-    // Test symlink detection logic
-    const mockStat = {
-      isSymbolicLink: vi.fn().mockReturnValue(true)
-    }
-    
-    expect(mockStat.isSymbolicLink()).toBe(true)
-    
-    // Test that symlink is detected
-    const isSymlink = mockStat.isSymbolicLink()
-    expect(isSymlink).toBe(true)
-  })
+	describe("relative()-based containment", () => {
+		it("containment is decided by path.relative against each allowed base", () => {
+			expect(INDEX_SOURCE).toContain("const relPath = relative(normalizedBase, resolvedPath);");
+		});
 
-  it('test_enoent_allowed', async () => {
-    // Test that ENOENT errors are allowed
-    const error = new Error('ENOENT') as NodeJS.ErrnoException
-    error.code = 'ENOENT'
-    
-    expect(error.code).toBe('ENOENT')
-    // This demonstrates that ENOENT is a special case that's allowed
-  })
+		it("a relative path escaping the base (dot-dot, either separator) is outside", () => {
+			expect(INDEX_SOURCE).toContain('return !relPath.startsWith("..") && !relPath.startsWith("..\\\\");');
+		});
 
-  it('test_error_message_sanitized', async () => {
-    // Test that error messages don't expose internal validation details
-    const errorMessage = 'Failed to process audio file'
-    
-    // Verify that it's a generic error message
-    expect(errorMessage).toBe('Failed to process audio file')
-    // The error message should not contain implementation details
-  })
-})
+		it("traversal rejections name the candidate in the reason", () => {
+			expect(INDEX_SOURCE).toContain("Path traversal detected: ");
+		});
+
+		it("bundled resolution allows exactly the resources root and the cwd", () => {
+			expect(INDEX_SOURCE).toContain("const allowedBases = [resourcesPath, process.cwd()];");
+		});
+	});
+
+	describe("symlink rejection (bundled paths)", () => {
+		it("bundled candidates are lstat'd so links cannot masquerade as files", () => {
+			expect(INDEX_SOURCE).toContain("const lstats = lstatSync(candidatePath);");
+			expect(INDEX_SOURCE).toContain("if (lstats.isSymbolicLink()) {");
+		});
+
+		it("the refusal reason names the symlink policy for bundled paths", () => {
+			expect(INDEX_SOURCE).toContain("Symlink rejected for bundled path");
+		});
+	});
+
+	describe("regular-file requirement", () => {
+		it("the target must exist as a regular file", () => {
+			expect(INDEX_SOURCE).toContain("if (!stats.isFile()) {");
+			expect(INDEX_SOURCE).toContain("Not a regular file: ");
+		});
+
+		it("a minimum size floor rejects a truncated executable", () => {
+			expect(INDEX_SOURCE).toContain("stats.size < 100 * 1024");
+		});
+
+		it("the final gate probes the executable with --version via spawn (no shell)", () => {
+			expect(INDEX_SOURCE).toContain('spawn(executablePath, ["--version"], {');
+		});
+	});
+});

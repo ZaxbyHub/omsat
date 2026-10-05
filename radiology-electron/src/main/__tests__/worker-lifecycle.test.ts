@@ -750,7 +750,7 @@ describe('windows identity probe (real API contract)', () => {
 		expect(commandLine).not.toMatch(/CreationDate/);
 	});
 
-	it.runIf(process.platform === 'win32')('captureProcessIdentity reads a REAL live process on Windows end to end', async () => {
+	it.skipIf(process.platform !== 'win32')('captureProcessIdentity reads a REAL live process on Windows end to end', async () => {
 		const { execSync: realExec } = require('node:child_process') as typeof import('node:child_process');
 		const realDeps: LifecycleDeps = {
 			platform: 'win32',

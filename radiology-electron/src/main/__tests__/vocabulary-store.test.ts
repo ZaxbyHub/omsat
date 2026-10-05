@@ -4,7 +4,7 @@
  * These drive the REAL exported store from `vocabulary.ts` — the module the
  * issue's design extracts from index.ts — with injected fs dependencies in
  * the worker-lifecycle.ts idiom (no mock-module theater). The injected
- * `deps` shape this contract pins (mirrors the LifecycleDeps names):
+ * `deps` shape this contract pins (parallels the LifecycleDeps names):
  *
  *   readTextFile(path: string): string | null
  *   fileExists(path: string): boolean

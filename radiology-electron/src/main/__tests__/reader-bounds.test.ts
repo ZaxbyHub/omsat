@@ -1,6 +1,6 @@
 /*
  * ProtocolReader line-bound tests (issue #37 F-016): the 1 MiB per-line cap
- * with drop-and-resync. The cap mirrors the Python worker's own
+ * with drop-and-resync. The cap matches the Python worker's own
  * _MAX_ENVELOPE_BYTES, so legitimate traffic never trips it — these scenarios
  * drive a misbehaving producer and pin that (1) the breach is detected
  * chunking-INDEPENDENTLY (newline-less growth across chunks AND a complete
