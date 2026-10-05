@@ -217,7 +217,15 @@ FunctionEnd
     ${EndIf}
   ${Else}
     SetDetailsPrint both
+    ; Same context rule as the wipe branch: name the wiping user's real
+    ; profile, whatever install mode the uninstaller runs under.
+    ${If} $installMode == "all"
+      SetShellVarContext current
+    ${EndIf}
     DetailPrint "User data kept at $APPDATA\${APP_PACKAGE_NAME}"
+    ${If} $installMode == "all"
+      SetShellVarContext all
+    ${EndIf}
   ${EndIf}
 !macroend
 
