@@ -385,7 +385,7 @@ First honest measurement pass on the development host (issue #25): `scripts/benc
 --gate --rebaseline --iterations 30`, whose output artifact is committed as
 `scripts/bench-baseline.json` (30 iterations, feature-extraction median 11.81 ms). Reproduce:
 `python scripts/bench_gate.py --gate` re-measures and compares against that committed
-baseline at +/-10% tolerance, host-fingerprint-aware.
+baseline at +/-10% tolerance, host-fingerprint-aware. The tolerance is wall-clock: on a busy machine the measured medians can drift past it; a FAIL under load means re-run on a quiet host (or `--rebaseline` deliberately), not that the build regressed.
 
 - Host OS: Windows-10-10.0.26200-SP0
 - Host CPU: AMD64 Family 25 Model 33 Stepping 0, AuthenticAMD (16p/32l cores, 127.9 GB RAM)

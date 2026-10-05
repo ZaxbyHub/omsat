@@ -134,7 +134,7 @@ Thread pools scale with the host CPU (issue #25) instead of pinning every machin
 **Why a constant `INTER_OP_NUM_THREADS=1`?** Inter-op parallelism splits small computation graphs across threads, which degrades single-stream latency for this dictation workload; intra-op (per-node) threading is where the derived budget applies.
 
 **Impact:**
-- **Small hosts (2-4 cores):** the derivation matches the old conservative fixed values.
+- **Small hosts (2-4 cores):** standalone-run derivation stays within the old 1-4 range; on the packaged-app path (logical-derived) a 3-4 logical-core host now runs 3-4 threads instead of the frozen 2.
 - **Large hosts (8+ physical cores):** inference uses up to 8 threads instead of the frozen 2; cap keeps headroom for the UI and OS.
 - **First Run:** JIT compilation (TUNED `COMPILATION_NUM_THREADS`) uses half the derived budget, bounded 1-2, to avoid saturation.
 - **Subsequent Runs:** warm caches mean the pool only matters for inference throughput.
