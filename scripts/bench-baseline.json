@@ -1,6 +1,6 @@
 {
   "host": {
-    "timestamp_utc": "2026-10-05T17:38:49+00:00",
+    "timestamp_utc": "2026-10-05T18:29:31+00:00",
     "platform": "Windows-10-10.0.26200-SP0",
     "machine": "AMD64",
     "python": "3.11.9",
@@ -13,13 +13,13 @@
   },
   "stages": {
     "feature_extraction_30s": {
-      "iterations": 10,
-      "successful": 10,
+      "iterations": 30,
+      "successful": 30,
       "failed": 0,
       "errors": [],
-      "min_ms": 10.243700000501121,
-      "median_ms": 10.581550000097195,
-      "max_ms": 11.719999999513675
+      "min_ms": 10.672299998987,
+      "median_ms": 11.807649999354908,
+      "max_ms": 13.513800000509946
     },
     "model_load_and_warm_inference": {
       "status": "not-provisioned",

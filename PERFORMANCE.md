@@ -162,7 +162,7 @@ npm run bench
 python scripts/bench_gate.py --run --markdown
 ```
 
-**Output:** `dist/phase5_benchmarks.json` (JSON) + terminal summary table
+**Output:** a JSON artifact wherever `--output` points (none by default) + the stdout table
 
 **Requirements:**
 - Python runtime: 3.13 was the v1.0.15-era requirement noted by this document; the shipped bundle is Python 3.11 (see RUNTIME_MANIFEST.md)
@@ -381,18 +381,25 @@ OV_CONFIG_TUNED = {
 
 ## Measured Performance (2026-10-05)
 
-First honest measurement pass, produced by `scripts/bench_gate.py --run --markdown --iterations 30`
-on the development host (issue #25). These figures are reproducible: run the same command
-and compare against `scripts/bench-baseline.json` (the committed artifact of this run) with
-`python scripts/bench_gate.py --gate` (tolerance +/-10%, host-fingerprint-aware).
+First honest measurement pass on the development host (issue #25): `scripts/bench_gate.py
+--gate --rebaseline --iterations 30`, whose output artifact is committed as
+`scripts/bench-baseline.json` (30 iterations, feature-extraction median 11.81 ms). Reproduce:
+`python scripts/bench_gate.py --gate` re-measures and compares against that committed
+baseline at +/-10% tolerance, host-fingerprint-aware.
 
 - Host OS: Windows-10-10.0.26200-SP0
 - Host CPU: AMD64 Family 25 Model 33 Stepping 0, AuthenticAMD (16p/32l cores, 127.9 GB RAM)
-- Derived threads: 8 (max(2, min(16 physical, 8))) | Python 3.11.9
+- Derived threads: 8 (the clamp ceiling; on this host physical=16, logical=32 agree after clamping) | Python 3.11.9
+
+Note on derivation sources: the packaged app derives the budget in the Electron main process
+from LOGICAL cores (`max(2, min(logical, 8))`) and exports the resolved value to the worker, so
+every config site follows that one number; standalone worker runs (profiling, tests) derive
+physical-first via psutil. On SMT hosts with 5-15 logical cores the two paths can therefore
+disagree until `OMSAT_NUM_THREADS` pins one value.
 
 | Stage | Result |
 |---|---|
-| feature_extraction_30s (worker mel path, 30 s input) | median 10.8 ms (min 10.2 / max 11.8 over 30 runs) |
+| feature_extraction_30s (worker mel path, 30 s input) | median 11.8 ms (min 10.7 / max 13.5 over 30 runs) |
 | model_load_and_warm_inference | not provisioned on the measuring host (see disclosure below) |
 
 **Disclosure:** the MedASR `model.int8.onnx` asset is absent on this host and carries no

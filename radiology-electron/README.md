@@ -76,7 +76,7 @@ An offline-capable, secure medical transcription application built with Electron
 - **Process Tree Management**: Comprehensive cleanup of worker and JIT processes
 - **Cross-Session Orphan Cleanup**: Automatic PID-based cleanup between sessions
 - **OpenVINO Cache Management**: Automatic cache validation and cleanup
-- **CPU-Derived Thread Pools**: thread pools derive from the host CPU (`max(2, min(cores, 8))`; `OMSAT_NUM_THREADS` overrides); the JIT-compile thread key stays at the derived floor; device forced to "CPU"; cache validated at startup
+- **CPU-Derived Thread Pools**: thread pools derive from the host CPU (clamped `max(2, min(cores, 8))`; `OMSAT_NUM_THREADS` overrides); the JIT-compile thread key runs at half the derived budget, bounded 1-2; device forced to "CPU"; cache validated at startup
 - **Real-Time Progress**: Structured PROGRESS messages at key milestones
 - **Retry Mechanism**: User-initiated backend restart via UI button
 - **Vocabulary Regex Caching**: O(1) pre‑compiled regex lookup improves post‑processing speed
@@ -370,7 +370,7 @@ The application has been enhanced with comprehensive worker process management a
 
 Scales thread pools with the host CPU instead of pinning every machine to the same counts (issue #25):
 
-- `OMP_NUM_THREADS` / `MKL_NUM_THREADS` / `TBB_NUM_THREADS` / `OPENBLAS_NUM_THREADS` / `INTRA_OP_NUM_THREADS` — default to the CPU-derived budget `max(2, min(cores, 8))` (physical cores, logical fallback)
+- `OMP_NUM_THREADS` / `MKL_NUM_THREADS` / `TBB_NUM_THREADS` / `OPENBLAS_NUM_THREADS` / `INTRA_OP_NUM_THREADS` — default to a CPU-derived budget clamped to `max(2, min(cores, 8))`. The packaged app derives it in the Electron main from LOGICAL cores and exports the resolved value to the worker (all sites follow one number); standalone worker runs derive physical-first via psutil. On SMT hosts with 5-15 logical cores the two paths can disagree until `OMSAT_NUM_THREADS` pins one value.
 - `INTER_OP_NUM_THREADS=1` — deliberate constant: inter-op parallelism degrades single-stream latency for this workload
 - `OMSAT_NUM_THREADS` — explicit override (positive integer); the Electron main exports the resolved value to the worker, so every config site agrees
 

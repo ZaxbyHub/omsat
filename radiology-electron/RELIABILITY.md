@@ -129,14 +129,14 @@ Thread pools scale with the host CPU (issue #25) instead of pinning every machin
 
 ### Thread Count Derivation
 
-**How the budget is computed** (issue #25): `max(2, min(physical_cores, 8))` — physical cores via psutil when available, logical count as the fallback, floor 2 and ceiling 8. The Electron main resolves the budget once (honoring `OMSAT_NUM_THREADS`) and exports the RESOLVED value to the worker, so the spawn-env pins, the worker's own defaults, and the OpenVINO config tables all agree on one number. A blank, non-numeric, or non-positive override falls back to the derivation.
+**How the budget is computed** (issue #25): clamped `max(2, min(cores, 8))` — floor 2, ceiling 8. Two derivation paths exist by design: the packaged app resolves the budget in the Electron main from LOGICAL cores (Electron exposes no physical-core count) and exports the RESOLVED value as `OMSAT_NUM_THREADS`, so the spawn-env pins, the worker's own defaults, and the OpenVINO config tables all follow that one number; standalone worker runs (profiling, tests) derive physical-first via psutil with a logical fallback. On SMT hosts with 5-15 logical cores the two paths can disagree until `OMSAT_NUM_THREADS` pins one value. A blank, non-numeric, or non-positive override falls back to the derivation.
 
 **Why a constant `INTER_OP_NUM_THREADS=1`?** Inter-op parallelism splits small computation graphs across threads, which degrades single-stream latency for this dictation workload; intra-op (per-node) threading is where the derived budget applies.
 
 **Impact:**
 - **Small hosts (2-4 cores):** the derivation matches the old conservative fixed values.
 - **Large hosts (8+ physical cores):** inference uses up to 8 threads instead of the frozen 2; cap keeps headroom for the UI and OS.
-- **First Run:** JIT compilation uses half the derived budget (bounded 1-2) to avoid saturation.
+- **First Run:** JIT compilation (TUNED `COMPILATION_NUM_THREADS`) uses half the derived budget, bounded 1-2, to avoid saturation.
 - **Subsequent Runs:** warm caches mean the pool only matters for inference throughput.
 
 ### Thread Pool Sizes by Scenario

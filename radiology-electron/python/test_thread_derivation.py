@@ -191,7 +191,7 @@ class _FakeOfflineRecognizer:
         return types.SimpleNamespace(mock="recognizer")
 
 
-def _load_with_mocks(monkeypatch, tmp_path, sherpa_env):
+def _load_with_mocks(monkeypatch, tmp_path, sherpa_env, physical=10, logical=16):
     _FakeOfflineRecognizer.calls = []
     fake_module = types.SimpleNamespace(OfflineRecognizer=_FakeOfflineRecognizer)
     monkeypatch.setitem(sys.modules, "sherpa_onnx", fake_module)
@@ -204,13 +204,19 @@ def _load_with_mocks(monkeypatch, tmp_path, sherpa_env):
     else:
         monkeypatch.setenv("SHERPA_NUM_THREADS", sherpa_env)
     monkeypatch.delenv("OMSAT_NUM_THREADS", raising=False)
-    _mock_cpu(monkeypatch, 10, 16)
+    _mock_cpu(monkeypatch, physical, logical)
     iw._load_sherpa_model()
     return _FakeOfflineRecognizer.calls[-1]["num_threads"]
 
 
 def test_sherpa_loader_derives_when_unset(monkeypatch, tmp_path):
     assert _load_with_mocks(monkeypatch, tmp_path, None) == 8
+
+
+def test_sherpa_loader_derives_on_small_host(monkeypatch, tmp_path):
+    # 4C/4T derives 4: a hardcoded 8 in the loader's default branch would pass
+    # every large-host assertion (C3 included) but fails here.
+    assert _load_with_mocks(monkeypatch, tmp_path, None, physical=4, logical=4) == 4
 
 
 def test_sherpa_loader_empty_string_falls_back(monkeypatch, tmp_path):

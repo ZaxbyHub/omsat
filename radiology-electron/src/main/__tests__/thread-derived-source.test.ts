@@ -38,4 +38,12 @@ describe("thread budget derivation source guard (issue #25)", () => {
     expect(indexTs).toMatch(/function deriveThreadCount\(/);
     expect(indexTs).toMatch(/Math\.max\(2,\s*Math\.min\(/);
   });
+
+  it("does not hardcode the budget in identifier form either", () => {
+    // `const DERIVED_THREADS = 2` would pass every quoted-literal probe; the
+    // constant must be born from the derivation call.
+    expect(indexTs).toMatch(/const DERIVED_THREADS\s*=\s*deriveThreadCount\(\)/);
+    expect(indexTs).not.toMatch(/DERIVED_THREADS\s*=\s*[0-9]/);
+    expect(indexTs).not.toMatch(/return\s+[0-9]+;\s*\/\/\s*derived/i);
+  });
 });

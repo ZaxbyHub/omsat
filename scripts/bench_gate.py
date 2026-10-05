@@ -15,8 +15,8 @@ Modes
 --selftest   Deterministic, stdlib-only, never writes: derivation-formula
              cases, zero-result honesty, tolerance math, path locator.
              Prints "BENCH_GATE SELFTEST PASS" and exits 0 on success.
---run        Measure what this host supports and write an artifact
-             (scripts/bench-latest.json + a markdown table on stdout).
+--run        Measure what this host supports (markdown table on stdout;
+             write a JSON artifact wherever --output points).
              Stages that need unprovisioned assets (the MedASR ONNX model is
              maintainer-gated, golden-hash via fetch-assets) are recorded as
              disclosed "not provisioned" rows — those are honest holes, not
@@ -50,7 +50,6 @@ REPO_DIR = SCRIPT_DIR.parent
 APP_DIR = REPO_DIR / "radiology-electron"
 PYTHON_DIR = APP_DIR / "python"
 BASELINE_PATH = SCRIPT_DIR / "bench-baseline.json"
-LATEST_PATH = SCRIPT_DIR / "bench-latest.json"
 
 TOLERANCE = 0.10  # gate tolerance (±10%) per issue #25
 
