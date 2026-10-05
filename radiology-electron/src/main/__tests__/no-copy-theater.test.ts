@@ -10,6 +10,14 @@
  *   (c) a constant-form local binding for one of the four audited constant
  *       names (inside the eight audit-named files only).
  *
+ * WIDER THAN THE FROZEN CHECK (deliberately): rules (a)-(c) mirror the
+ * check; rule (d) below is a guard-only extension. Review round 1 (PR for
+ * issue #43) found a collected root-level file (src/main/handleTranscribe
+ * .test.ts) re-declaring the in-flight cap with a copy-marker comment,
+ * invisible to every __tests__-scoped census. Rule (d) scans ALL main
+ * test files (root-level included) for local bindings of the request-path
+ * cap constants, so a root-level file can never escape the class again.
+ *
  * The rules here are the check's rules, verbatim, so guard and check can
  * never disagree. This file scans its own text too; its own wording is
  * deliberately constructed so no single line carries BOTH a rule-(a)
@@ -24,6 +32,7 @@ import { join, relative } from "node:path";
 
 const APP_ROOT = fileURLToPath(new URL("../../..", import.meta.url)); // radiology-electron/
 const TESTS_DIR = join(APP_ROOT, "src", "main", "__tests__");
+const MAIN_DIR = join(APP_ROOT, "src", "main");
 
 // Rule (a) word sets — kept on separate lines (see header note).
 const RULE_A_MARKER_WORDS = /mirror|replicat/i;
@@ -54,6 +63,14 @@ const RULE_C_AUDIT_FILES = [
 ] as const;
 const RULE_C_CONST_NAMES = "FIRST_RUN_TIMEOUT_MS|RECOVERY_TIMEOUT_MS|MAX_RESTART_ATTEMPTS|validStatuses";
 const RULE_C_CONST_DECL = new RegExp(`^[ \\t]*(const|let)[ \\t]+(${RULE_C_CONST_NAMES})\\b`);
+
+// Rule (d) — GUARD-ONLY extension, wider than the frozen check: zero local
+// bindings of the request-path cap constants anywhere under src/main
+// (root-level test files included). Word sets live on their own lines so
+// this file never counts itself.
+const RULE_D_MAIN_DIR = MAIN_DIR;
+const RULE_D_CAP_NAMES = "MAX_IN_FLIGHT|MAX_AUDIO_BUFFER_SIZE";
+const RULE_D_CAP_DECL = new RegExp(`^[ \\t]*(const|let)[ \\t]+(${RULE_D_CAP_NAMES})\\b`);
 
 /** Recursively lists *.test.ts / *.test.js files under `dir`. */
 function listTestFiles(dir: string, out: string[] = []): string[] {
@@ -118,5 +135,17 @@ describe("no local re-statement census (frozen C2 rules, total must stay 0)", ()
 			});
 		}
 		expect(offenders, `rule (c) hits:\n${offenders.join("\n")}`).toEqual([]);
+	});
+
+	it("rule (d) guard-only: zero local cap-constant bindings anywhere under src/main, root-level files included", () => {
+		const offenders: string[] = [];
+		for (const file of listTestFiles(RULE_D_MAIN_DIR)) {
+			readLines(file).forEach((line, index) => {
+				if (RULE_D_CAP_DECL.test(line)) {
+					offenders.push(`${displayPath(file)}:${index + 1}: ${line.trim()}`);
+				}
+			});
+		}
+		expect(offenders, `rule (d) hits:\n${offenders.join("\n")}`).toEqual([]);
 	});
 });
