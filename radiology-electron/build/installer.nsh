@@ -194,15 +194,30 @@ FunctionEnd
   ${OrIf} $unDeleteAppDataFlag == "1"
     SetDetailsPrint both
     DetailPrint "Deleting user data..."
+    ; Same target set - and the same shell-var-context bracket - as
+    ; electron-builder's own deleteAppDataOnUninstall block
+    ; (uninstaller.nsh): under an all-users uninstall $APPDATA must resolve
+    ; to the wiping user's profile, not the machine-wide context.
+    ${If} $installMode == "all"
+      SetShellVarContext current
+    ${EndIf}
     RMDir /r "$APPDATA\${APP_FILENAME}"
     !ifdef APP_PRODUCT_FILENAME
       RMDir /r "$APPDATA\${APP_PRODUCT_FILENAME}"
     !endif
     RMDir /r "$APPDATA\${APP_PACKAGE_NAME}"
-    DetailPrint "User data deleted."
+    ; RMDir /r continues past locked files - report partial wipes honestly.
+    ${If} ${FileExists} "$APPDATA\${APP_PACKAGE_NAME}\*.*"
+      DetailPrint "Some user data could not be removed (files may be in use)."
+    ${Else}
+      DetailPrint "User data deleted."
+    ${EndIf}
+    ${If} $installMode == "all"
+      SetShellVarContext all
+    ${EndIf}
   ${Else}
     SetDetailsPrint both
-    DetailPrint "Preserving user data."
+    DetailPrint "User data kept at $APPDATA\${APP_PACKAGE_NAME}"
   ${EndIf}
 !macroend
 

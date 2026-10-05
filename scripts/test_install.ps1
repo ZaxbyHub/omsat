@@ -22,6 +22,7 @@ param(
     [string]$InstallerPath,
 
     [string]$InstallDir = "$env:LOCALAPPDATA\Programs\OMSAT-C",
+    [ValidateRange(1, [int]::MaxValue)]
     [int]$TimeoutSeconds = 300,
     [switch]$SkipNetworkBlock,
     [switch]$SkipLaunchTest
@@ -84,7 +85,6 @@ function Test-SilentInstall {
     # Create temp log files
     $logFile = "$env:TEMP\omsat-install-log.txt"
     $errorLogFile = "$env:TEMP\omsat-install-error.txt"
-    $env:OMSAT_INSTALL_LOG = $logFile
 
     Write-TestStep "Running silent install..."
 
@@ -232,6 +232,7 @@ function Test-AppLaunch {
     # launch signal is liveness for a bounded window, then a clean stop.
     $startInfo = New-Object System.Diagnostics.ProcessStartInfo
     $startInfo.FileName = $exePath
+    $startInfo.WorkingDirectory = $InstallDir
     $startInfo.UseShellExecute = $false
     $startInfo.CreateNoWindow = $true
 
@@ -270,19 +271,30 @@ function Test-AppLaunch {
     Write-TestResult "PASS" "Application launch successful"
 
     # Clean stop via the app's quit path (window-close message), with a
-    # force-kill fallback so the suite can never leave the app running.
+    # force tree-kill fallback so the suite can never leave the app (or its
+    # python worker) running. The recorded result states which path ran.
     Write-TestStep "Stopping application cleanly..."
     $null = $process.CloseMainWindow()
 
-    if (-not $process.WaitForExit(10000)) {
-        Write-Host "  Graceful close timed out; forcing stop." -ForegroundColor DarkGray
-        Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+    $stoppedGracefully = $false
+    if ($process.WaitForExit(10000)) {
+        $stoppedGracefully = $true
+    }
+    else {
+        Write-Host "  Graceful close timed out; forcing stop (process tree)." -ForegroundColor DarkGray
+        taskkill /PID $process.Id /T /F 2>$null | Out-Null
         $process.WaitForExit(5000) | Out-Null
     }
 
     if ($process.HasExited) {
-        Write-TestSuccess "Application stopped cleanly"
-        Write-TestResult "PASS" "Application clean stop"
+        if ($stoppedGracefully) {
+            Write-TestSuccess "Application stopped cleanly"
+            Write-TestResult "PASS" "Application clean stop"
+        }
+        else {
+            Write-TestSuccess "Application stopped (force-killed after the graceful close timed out)"
+            Write-TestResult "PASS" "Application stop required force-kill"
+        }
     }
     else {
         Write-TestFailure "Application did not stop"
@@ -322,6 +334,14 @@ function Test-InstallationDirectory {
 function Test-UninstallerDataWipe {
     Write-TestHeader "Test 7: Uninstaller Opt-In Data Wipe"
 
+    # Never run the destructive leg on a suite that has already failed: a
+    # broken install must not end with an uninstaller pass against it.
+    if (-not $script:TestPassed) {
+        Write-Host "  (Skipped: earlier tests failed - the destructive uninstaller leg needs a green suite)" -ForegroundColor DarkGray
+        Write-TestResult "SKIP" "Uninstaller data wipe skipped (earlier failures)"
+        return $true
+    }
+
     # The electron-builder convention for a silent opt-in uninstall is the
     # --delete-app-data flag; the interactive checkbox page covers the
     # assisted flow (its default-keep leg is proven by the compiled NSIS
@@ -335,14 +355,24 @@ function Test-UninstallerDataWipe {
         return $false
     }
 
-    # Seed markers in the real user-data directories. Electron's userData is
-    # %APPDATA%\<package.json name> (omsat-c); %APPDATA%\<productName>
-    # (OMSAT-C) resolves to the same directory on case-insensitive Windows.
-    # Both spellings are asserted so a future identity drift cannot pass
-    # silently.
+    # Destructive-leg guard: the seed below overwrites user_vocab.json, so
+    # refuse to run on a machine that carries a real vocabulary file. On a
+    # clean machine this directory was created by this suite's own launch
+    # test and contains no user_vocab.json.
     $dataDirCanon = Join-Path $env:APPDATA "omsat-c"
     $dataDirAlt = Join-Path $env:APPDATA "OMSAT-C"
     $seedDir = $dataDirCanon
+    if (Test-Path (Join-Path $seedDir "user_vocab.json")) {
+        Write-Host "  (Skipped: $seedDir\user_vocab.json already exists - not a clean machine; move or remove it to run the wipe leg)" -ForegroundColor DarkGray
+        Write-TestResult "SKIP" "Uninstaller data wipe skipped (pre-existing user data)"
+        return $true
+    }
+
+    # Seed markers in the real user-data directory. Electron's userData is
+    # %APPDATA%\<package.json name> (omsat-c); %APPDATA%\<productName>
+    # (OMSAT-C) is the same directory on case-insensitive Windows - the
+    # uninstaller's wipe targets both electron-builder names, and the
+    # assertion below checks both spellings for removal.
     New-Item -ItemType Directory -Path $seedDir -Force | Out-Null
     Set-Content -Path (Join-Path $seedDir "user_vocab.json") -Value '{"version":1,"corrections":[]}'
     New-Item -ItemType Directory -Path (Join-Path $seedDir "logs") -Force | Out-Null
@@ -353,7 +383,9 @@ function Test-UninstallerDataWipe {
 
     # NSIS uninstallers self-copy to a temp dir before doing the work, so the
     # launched process can exit before deletion finishes: poll for the
-    # install directory to disappear, bounded by TimeoutSeconds.
+    # install directory to disappear, bounded by TimeoutSeconds. The
+    # launcher's exit code is not meaningful (the deletion runs in the
+    # self-copied worker), so it is not reported.
     $process = Start-Process -FilePath $uninstallerPath -ArgumentList "/S", "--delete-app-data" -PassThru
     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
 
@@ -364,7 +396,12 @@ function Test-UninstallerDataWipe {
     $uninstallOk = $true
 
     if (Test-Path $InstallDir) {
-        Write-TestFailure "Install directory still present after $TimeoutSeconds seconds (Exit Code: $($process.ExitCode))"
+        # Stop the launcher tree (and any mid-delete worker we can reach)
+        # before asserting on state, so the suite never reports against a
+        # wipe that is still running or leaves processes behind.
+        taskkill /PID $process.Id /T /F 2>$null | Out-Null
+        Start-Sleep -Seconds 2
+        Write-TestFailure "Install directory still present after $TimeoutSeconds seconds"
         Write-TestResult "FAIL" "Uninstaller did not remove the install directory"
         $uninstallOk = $false
     }
@@ -397,13 +434,15 @@ function Show-TestSummary {
     $skipped = ($script:TestResults | Where-Object { $_.Status -eq "SKIP" }).Count
     $total = $script:TestResults.Count
 
-    Write-Host "  Total Tests:  $total" -ForegroundColor White
+    Write-Host "  Result rows:  $total" -ForegroundColor White
     Write-Host "  Passed:       $passed" -ForegroundColor Green
     Write-Host "  Failed:       $failed" -ForegroundColor Red
     Write-Host "  Skipped:      $skipped" -ForegroundColor DarkGray
 
     if ($script:TestPassed) {
-        Write-Host "`n  [OK] ALL TESTS PASSED" -ForegroundColor Green
+        $skipNote = ""
+        if ($skipped -gt 0) { $skipNote = " ($skipped check(s) skipped - read the rows above)" }
+        Write-Host "`n  [OK] ALL EXECUTED TESTS PASSED$skipNote" -ForegroundColor Green
         Write-Host "  [OK] Installation is ready for air-gapped deployment" -ForegroundColor Green
     }
     else {

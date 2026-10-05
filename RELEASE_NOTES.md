@@ -90,8 +90,9 @@ downloaded at runtime, and assets are provisioned at build time on the build mac
 - Interactive: run `OMSAT-C-1.0.23-setup.exe`; silent: `.\OMSAT-C-1.0.23-setup.exe /S`.
   See `docs/INSTALLATION.md`, and `docs/UPGRADE_GUIDE.md` to upgrade an existing install.
 - Verify the installer SHA256 against `radiology-electron/release/INSTALLER_MANIFEST.md`, emitted by
-  `scripts/build_and_verify_installer.py` and `scripts/verify_installer.py` at build/verify time;
-  the scripts read the version dynamically and fail loudly instead of falling back to a hard-coded one.
+  `scripts/build_and_verify_installer.py` and `scripts/verify_installer.py` at build/verify time
+  (builds after the 1.0.23 cut; the scripts read the version dynamically and fail loudly instead of
+  falling back to a hard-coded one).
 
 ## Known Issues
 - Code signing is not yet implemented (roadmap in `docs/CODE_SIGNING.md`); Windows

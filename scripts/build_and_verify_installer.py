@@ -39,8 +39,11 @@ def read_version() -> str:
     try:
         with open(package_json_path, "r") as f:
             package_data = json.load(f)
-        return package_data["version"]
-    except (OSError, json.JSONDecodeError, KeyError) as e:
+        version = package_data["version"]
+        if not isinstance(version, str):
+            raise ValueError(f"version is {type(version).__name__}, expected str")
+        return version
+    except (OSError, ValueError, KeyError, TypeError) as e:
         print(
             f"ERROR: cannot determine version from {package_json_path}: {e!r}",
             file=sys.stderr,
@@ -52,9 +55,10 @@ VERSION = read_version()
 
 INSTALLER_DIR = ELECTRON_DIR / "release" / VERSION
 INSTALLER_NAME = f"OMSAT-C-{VERSION}-setup.exe"
-# The manifest is a build-time byproduct emitted next to the artifacts it
-# describes (electron-builder output: release/<version>/); the directory is
-# gitignored. Docs cite this exact path and name this script as the generator.
+# The manifest is a build-time byproduct emitted into the electron-builder
+# release output root (radiology-electron/release/, beside the per-version
+# artifact directories it describes); the directory is gitignored. Docs cite
+# this exact path and name this script as a generator.
 OUTPUT_MANIFEST = ELECTRON_DIR / "release" / "INSTALLER_MANIFEST.md"
 OUTPUT_JSON = PROJECT_ROOT / "dist" / "installer_manifest.json"
 
@@ -100,6 +104,13 @@ def build_installer() -> bool:
     print("Building OMSAT-C Installer")
     print("=" * 70)
     print()
+
+    # A stale manifest from a previous build must never survive next to a
+    # new exe it no longer describes: drop it before building and rewrite it
+    # only after the fresh artifact verifies.
+    if OUTPUT_MANIFEST.exists():
+        OUTPUT_MANIFEST.unlink()
+        print(f"Removed stale manifest: {OUTPUT_MANIFEST}")
 
     # Run the build command in the electron directory
     success, stdout, stderr = run_command(
@@ -234,7 +245,8 @@ def save_manifests(
     print()
 
     try:
-        # Create dist directory if it doesn't exist
+        # Create output directories if they don't exist
+        OUTPUT_MANIFEST.parent.mkdir(parents=True, exist_ok=True)
         OUTPUT_JSON.parent.mkdir(parents=True, exist_ok=True)
 
         # Generate and save INSTALLER_MANIFEST.md
