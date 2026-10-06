@@ -415,7 +415,15 @@ def do_selftest() -> int:
         psutil_available = False
 
     def derived_under(raw: str | None, physical: int | None, logical: int | None) -> int:
-        import psutil
+        # psutil is genuinely optional: without it, derive_thread_count's own
+        # import fails (caught) and the derivation falls back to os.cpu_count.
+        # The selftest mirrors that: inject None into sys.modules so the import
+        # inside derive_thread_count takes the same ImportError path it would
+        # take on a psutil-less host (M4, PR #60 review round 2).
+        try:
+            import psutil  # noqa: F401 - mock target when present
+        except ImportError:
+            psutil = None
 
         # Alias the outer counts: the psutil-mock kwarg is named `logical`
         # (matching psutil's signature) and would shadow the outer logical
@@ -434,10 +442,14 @@ def do_selftest() -> int:
         def fake_physical(logical: bool = True):
             return physical if not logical else logical_count
 
+        if psutil is not None:
+            psutil_ctx = mock.patch.object(psutil, "cpu_count", side_effect=fake_physical)
+        else:
+            # Hide any real psutil so the derive exercises its no-psutil path.
+            psutil_ctx = mock.patch.dict(sys.modules, {"psutil": None})
+
         try:
-            with mock.patch.object(psutil, "cpu_count", side_effect=fake_physical), mock.patch(
-                "os.cpu_count", side_effect=fake_logical
-            ):
+            with psutil_ctx, mock.patch("os.cpu_count", side_effect=fake_logical):
                 return derive_thread_count()
         finally:
             if saved is None:
