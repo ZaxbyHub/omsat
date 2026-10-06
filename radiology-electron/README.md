@@ -76,7 +76,7 @@ An offline-capable, secure medical transcription application built with Electron
 - **Process Tree Management**: Comprehensive cleanup of worker and JIT processes
 - **Cross-Session Orphan Cleanup**: Automatic PID-based cleanup between sessions
 - **OpenVINO Cache Management**: Automatic cache validation and cleanup
-- **Thread Pool Throttling**: Set `COMPILATION_NUM_THREADS=2` for JIT compilation and `INFERENCE_NUM_THREADS=4` for inference; device forced to "CPU"; cache validated at startup
+- **CPU-Derived Thread Pools**: thread pools derive from the host CPU (clamped `max(2, min(cores, 8))`; `OMSAT_NUM_THREADS` overrides); the JIT-compile thread key runs at half the derived budget, bounded 1-2; device forced to "CPU"; cache validated at startup
 - **Real-Time Progress**: Structured PROGRESS messages at key milestones
 - **Retry Mechanism**: User-initiated backend restart via UI button
 - **Vocabulary Regex Caching**: O(1) pre‑compiled regex lookup improves post‑processing speed
@@ -368,13 +368,11 @@ The application has been enhanced with comprehensive worker process management a
 
 ### Thread Pool Throttling
 
-Prevents CPU saturation on multi-core systems through environment variable control:
-- `OMP_NUM_THREADS=2` - OpenMP thread pool (numpy, scipy)
-- `MKL_NUM_THREADS=2` - Intel MKL thread pool
-- `TBB_NUM_THREADS=2` - Intel TBB (controls OpenVINO JIT worker count)
-- `OPENBLAS_NUM_THREADS=2` - OpenBLAS thread pool
-- `INTRA_OP_NUM_THREADS=2` - ONNX Runtime intra-op threads
-- `INTER_OP_NUM_THREADS=1` - ONNX Runtime inter-op threads
+Scales thread pools with the host CPU instead of pinning every machine to the same counts (issue #25):
+
+- `OMP_NUM_THREADS` / `MKL_NUM_THREADS` / `TBB_NUM_THREADS` / `OPENBLAS_NUM_THREADS` / `INTRA_OP_NUM_THREADS` — default to a CPU-derived budget clamped to `max(2, min(cores, 8))`. The packaged app derives it in the Electron main from LOGICAL cores and exports the resolved value to the worker (all sites follow one number); standalone worker runs derive physical-first via psutil. On SMT hosts with 5-15 logical cores the two paths can disagree until `OMSAT_NUM_THREADS` pins one value.
+- `INTER_OP_NUM_THREADS=1` — deliberate constant: inter-op parallelism degrades single-stream latency for this workload
+- `OMSAT_NUM_THREADS` — explicit override (positive integer); the Electron main exports the resolved value to the worker, so every config site agrees
 
 ### Progress Monitoring
 
@@ -780,12 +778,13 @@ The Python worker respects these environment variables:
 
 - `LOG_LEVEL` - Logging verbosity (default: INFO)
 - `INFERENCE_BACKEND` - Inference backend selection: `sherpa` (default; sherpa-onnx MedASR) or `openvino` (OpenVINO LASR-CTC secondary; the worker also falls back to it automatically when sherpa-onnx is missing, emitting `backend-changed`)
-- `OMP_NUM_THREADS` - OpenMP thread pool size (default: 2)
-- `MKL_NUM_THREADS` - Intel MKL thread pool size (default: 2)
-- `TBB_NUM_THREADS` - Intel TBB thread pool size (default: 2)
-- `OPENBLAS_NUM_THREADS` - OpenBLAS thread pool size (default: 2)
-- `INTRA_OP_NUM_THREADS` - ONNX Runtime intra-op threads (default: 2)
-- `INTER_OP_NUM_THREADS` - ONNX Runtime inter-op threads (default: 1)
+- `OMP_NUM_THREADS` - OpenMP thread pool size (default: CPU-derived, `max(2, min(cores, 8))`)
+- `MKL_NUM_THREADS` - Intel MKL thread pool size (default: same derived budget)
+- `TBB_NUM_THREADS` - Intel TBB thread pool size (default: same derived budget)
+- `OPENBLAS_NUM_THREADS` - OpenBLAS thread pool size (default: same derived budget)
+- `INTRA_OP_NUM_THREADS` - ONNX Runtime intra-op threads (default: same derived budget)
+- `OMSAT_NUM_THREADS` - explicit thread-budget override (positive integer; blank/invalid falls back to the derivation)
+- `INTER_OP_NUM_THREADS` - ONNX Runtime inter-op threads (default: 1, deliberate)
 - `KMP_DUPLICATE_LIB_OK` - MKL duplicate library flag (default: TRUE)
 - `TRANSFORMERS_OFFLINE` - Disable online mode (default: 1)
 - `HF_HUB_OFFLINE` - Disable Hugging Face hub (default: 1)

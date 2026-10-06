@@ -152,14 +152,18 @@ Note: the targets and measured figures in this section are the v1.0.15-era recor
 ### Running Benchmarks
 
 ```bash
-# From project root
-python radiology-electron/python/profile_inference.py
+# From project root (the benchmark gate: measures, then compares against
+# scripts/bench-baseline.json at +/-10% tolerance)
+python scripts/bench_gate.py --gate
+# or, from the electron directory:
+npm run bench
+# (POSIX dev hosts: python3 ../scripts/bench_gate.py --gate — no bare `python`)
 
-# From electron directory
-python python/profile_inference.py
+# Plain measurement run (no gate comparison)
+python scripts/bench_gate.py --run --markdown
 ```
 
-**Output:** `dist/phase5_benchmarks.json` (JSON) + terminal summary table
+**Output:** a JSON artifact wherever `--output` points (none by default) + the stdout table
 
 **Requirements:**
 - Python runtime: 3.13 was the v1.0.15-era requirement noted by this document; the shipped bundle is Python 3.11 (see RUNTIME_MANIFEST.md)
@@ -172,7 +176,7 @@ python python/profile_inference.py
 #### 1. Model Startup
 - **Measure:** Time from worker spawn to READY message
 - **Target:** < 2 seconds
-- **Test:** `warmup_model()` → `measure_startup_time()`
+- **Test:** (v1.0.15-era API; superseded by `scripts/bench_gate.py` — see Measured Performance)
 
 #### 2. Warm Inference Latency
 - **Measure:** Average inference time on dummy inputs
@@ -190,7 +194,7 @@ python python/profile_inference.py
 - **Measure:** Maximum RAM usage during full transcription pipeline
 - **Test:** Load model → run inference → measure delta
 - **Target:** < 100 MB
-- **Test:** `measure_peak_memory()`
+- **Test:** (v1.0.15-era API; not implemented in `scripts/bench_gate.py`)
 
 #### 5. OpenVINO Configuration
 - **Measure:** Threading configuration used
@@ -360,9 +364,11 @@ OV_CONFIG_TUNED = {
    - Status: Documented in `inference_worker.py` comments (optional)
 
 2. **Dynamic Threading:**
-   - Auto-detect CPU core count (2, 4, 6, 8)
-   - Adjust `INFERENCE_NUM_THREADS` accordingly
-   - Status: Not yet implemented (deferred to future phase)
+   - Auto-detect CPU core count
+   - Adjust thread pools accordingly
+   - Status: Implemented in this release (issue #25): CPU-derived budget
+     `max(2, min(cores, 8))` with the `OMSAT_NUM_THREADS` override across
+     the spawn env, worker defaults, SHERPA threads, and OpenVINO tables.
 
 3. **Model Quantization:**
    - Convert FP32 model to INT8 for further memory savings
@@ -376,6 +382,42 @@ OV_CONFIG_TUNED = {
 
 ---
 
+## Measured Performance (2026-10-05)
+
+First honest measurement pass on the development host (issue #25): `scripts/bench_gate.py
+--gate --rebaseline --iterations 30`, whose output artifact is committed as
+`scripts/bench-baseline.json` (30 iterations, feature-extraction median 11.81 ms). Reproduce:
+`python scripts/bench_gate.py --gate` re-measures and compares against that committed
+baseline at +/-10% tolerance, host-fingerprint-aware. The tolerance is wall-clock: on a busy machine the measured medians can drift past it; a FAIL under load means re-run on a quiet host (or `--rebaseline` deliberately), not that the build regressed.
+
+- Host OS: Windows-10-10.0.26200-SP0
+- Host CPU: AMD64 Family 25 Model 33 Stepping 0, AuthenticAMD (16p/32l cores, 127.9 GB RAM)
+- Derived threads: 8 (the clamp ceiling; on this host physical=16, logical=32 agree after clamping) | Python 3.11.9
+
+Note on derivation sources: the packaged app derives the budget in the Electron main process
+from LOGICAL cores (`max(2, min(logical, 8))`) and exports the resolved value to the worker, so
+every config site follows that one number; standalone worker runs (profiling, tests) derive
+physical-first via psutil. On SMT hosts with 5-15 logical cores the two paths can therefore
+disagree until `OMSAT_NUM_THREADS` pins one value.
+
+| Stage | Result |
+|---|---|
+| feature_extraction_30s (worker mel path, 30 s input) | median 11.8 ms (min 10.7 / max 13.5 over 30 runs) |
+| model_load_and_warm_inference | not provisioned on the measuring host (see disclosure below) |
+
+**Disclosure:** the thread-budget change itself (the headline of issue #25) has no
+before/after measurement in this table — the only measured stage is feature extraction.
+Model-dependent stages are disclosed below rather than fabricated. The MedASR
+`model.int8.onnx` asset is absent on this host and carries no
+golden hash, so the model-load and warm-inference stages could not be measured; the bench
+gate records that stage as an honest "not provisioned" row (maintainer-gated provisioning
+via `radiology-electron/scripts/fetch-assets.js`) instead of reporting numbers it did not measure. This is
+the gate working as designed. Historical claims elsewhere in this document describe the
+v1.0.15-era build only (see the note at the top of the Optimizations section) and are not
+re-measured here.
+
+---
+
 ## How to Run Benchmarks
 
 ### Quick Start
@@ -384,55 +426,53 @@ OV_CONFIG_TUNED = {
 # 1. Activate portable Python runtime (if bundled)
 # Windows: radiology-electron/python-runtime/Scripts/python.exe
 
-# 2. Run benchmark script
-python radiology-electron/python/profile_inference.py
+# 2. Run the benchmark gate (issue #25: scripts/bench_gate.py)
+python scripts/bench_gate.py --gate
 
 # 3. View results
-# - Terminal: Summary table
-# - File: dist/phase5_benchmarks.json
+# - Terminal: PASS/FAIL vs the +/-10% baseline, or the markdown table with --run --markdown
+# - File: wherever --output points (JSON report)
 ```
 
 ### Custom Benchmark
 
 ```python
-from profile_inference import (
-    warmup_model,
-    measure_startup_time,
-    measure_warm_inference,
-    measure_feature_extraction,
-    measure_peak_memory,
-    print_summary_table
-)
+from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).parent / "scripts"))
+import bench_gate
 
-# Warm up model
-warmup_model()
+results = bench_gate.measure_warm_inference(infer_fn, iterations=30)
+# Raises bench_gate.BenchmarkError on zero usable results (issue #25 honesty
+# contract); custom stages should do the same instead of reporting empty runs.
 
-# Run benchmarks
-startup_results = measure_startup_time()
-warm_results = measure_warm_inference()
-feat_results = measure_feature_extraction()
-memory_results = measure_peak_memory()
-
-# Print summary
-print_summary_table({
-    'startup': startup_results,
-    'warm_inference': warm_results,
-    'feature_extraction': feat_results,
-    'peak_memory': memory_results
-})
+# Compare a fresh stage against the committed baseline:
+ok = bench_gate.within_tolerance(results["median_ms"], 11.8076)  # +/-10%
+print("within baseline tolerance:", ok)
 ```
+
+The v1.0.15-era module surface (`warmup_model`, `measure_startup_time`,
+`measure_peak_memory`, `print_summary_table`) was removed with the dead profiler
+copies; the live surface is exactly what `scripts/bench_gate.py` exports.
 
 ### CI/CD Integration
 
 ```bash
-# Run benchmark on CI server
-python radiology-electron/python/profile_inference.py \
-    --output dist/phase5_ci_benchmarks.json \
-    --skip-warmup
+# Deterministic selftest (no model, no writes; CI-safe)
+python scripts/bench_gate.py --selftest
 
-# The benchmark output is a historical v1.0.15-era artifact; no benchmark
-# validator ships with this repo (the benchmark gate is owned by issue #25).
+# Measurement run on a provisioned host, written to an artifact
+python scripts/bench_gate.py --run --output <path>.json
+
+# Tolerance gate vs scripts/bench-baseline.json (+/-10%, host-fingerprint-aware)
+python scripts/bench_gate.py --gate
 ```
+
+The benchmark gate ships with this repo as of issue #25: `scripts/bench_gate.py`
+executes real measurements, fails on zero-result stages, discloses unprovisioned
+assets instead of inventing numbers, and is exercised by
+`scripts/validate_benchmark_suite.py` via actual execution. The v1.0.15-era
+tables above remain the historical record of that build only.
 
 ---
 
@@ -454,9 +494,9 @@ python radiology-electron/python/profile_inference.py \
 - File: `.swarm/phase5_spec.md`
 - Tasks: 5.1-5.8 (mel filterbank caching, feature-array reuse [removed in v1.0.23], worker startup, CTC decode, profiling, UI responsiveness, benchmarking, version bump)
 
-### Performance Benchmark Script
-- File: `radiology-electron/python/profile_inference.py`
-- Outputs: `dist/phase5_benchmarks.json`
+### Benchmark Gate Script
+- File: `scripts/bench_gate.py` (issue #25; supersedes the retired profiler script duplicates)
+- Baseline: `scripts/bench-baseline.json` (committed); measurement runs write wherever `--output` points
 
 ### Key Implementation Files
 - `radiology-electron/python/inference_worker.py` - Model loading, inference, post-processing

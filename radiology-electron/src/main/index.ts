@@ -291,7 +291,7 @@ function withErrorBoundary<A extends unknown[], T>(
 // The stale placeholder constant that used to sit here is gone: the pin of
 // record is EXPECTED_PYTHON_WORKER_HASH below, rewritten by
 // scripts/inject-worker-hash.js (PIN_PATTERN matches this exact declaration).
-const EXPECTED_PYTHON_WORKER_HASH = "c378901a88a244b78cb19801a9d34afe9557175f1f29ec5da2341b0e81644198";
+const EXPECTED_PYTHON_WORKER_HASH = "9d770cb781ba925f024cbfd990a07e5c6422ea2ddb77c8d57a3018d8093815bd";
 
 // Helper function to verify Python worker script integrity
 async function verifyWorkerScriptIntegrity(
@@ -1265,6 +1265,19 @@ function removePidRecordIfCurrent(pid: number): void {
 	}
 }
 
+
+function deriveThreadCount(): number {
+	const raw = process.env.OMSAT_NUM_THREADS;
+	if (raw !== undefined && /^[1-9][0-9]*$/.test(raw.trim())) {
+		// Strict whole-string positive-int parse (matches the Python side:
+		// parseInt would accept "3.7"/"3abc", diverging from int(raw)).
+		return Number.parseInt(raw, 10);
+	}
+	return Math.max(2, Math.min(cpus().length, 8));
+}
+
+const DERIVED_THREADS = deriveThreadCount();
+
 /**
  * The injected spawn routine (issue #36): the full base spawn flow, ending in
  * an atomic session adoption via the worker-state context. The prologue, the
@@ -1356,12 +1369,17 @@ async function spawnWorkerRoutine(ctx: SpawnRoutineContext): Promise<void> {
 			...process.env,
 			PYTHONUNBUFFERED: "1", // belt-and-suspenders with -u flag
 			PYTHONUTF8: "1", // Force UTF-8 file I/O on Windows (fixes charmap error reading tokenizer.json)
-			OMP_NUM_THREADS: "2", // OpenMP thread pool (numpy, scipy)
-			MKL_NUM_THREADS: "2", // Intel MKL thread pool
-			TBB_NUM_THREADS: "2", // Intel TBB — controls OpenVINO JIT worker count
-			OPENBLAS_NUM_THREADS: "2", // OpenBLAS thread pool
-			INTRA_OP_NUM_THREADS: "2", // ONNX Runtime intra-op threads
+			// Issue #25 (F-090): CPU-derived pool budget (was frozen at 2/2/2/2/2/1).
+			// INTER_OP stays 1 — deliberate constant, see deriveThreadCount above.
+			OMP_NUM_THREADS: String(DERIVED_THREADS), // OpenMP thread pool (numpy, scipy)
+			MKL_NUM_THREADS: String(DERIVED_THREADS), // Intel MKL thread pool
+			TBB_NUM_THREADS: String(DERIVED_THREADS), // Intel TBB — controls OpenVINO JIT worker count
+			OPENBLAS_NUM_THREADS: String(DERIVED_THREADS), // OpenBLAS thread pool
+			INTRA_OP_NUM_THREADS: String(DERIVED_THREADS), // ONNX Runtime intra-op threads
 			INTER_OP_NUM_THREADS: "1", // ONNX Runtime inter-op threads
+			// Export the RESOLVED budget (never the raw env string) so the worker's
+			// own derivation lands on the same number at every config site.
+			OMSAT_NUM_THREADS: String(DERIVED_THREADS),
 			ELECTRON_USER_DATA_PATH: app.getPath("userData"),
 			// Backend selection: "sherpa" (default) or "openvino"
 			// Set INFERENCE_BACKEND=openvino in the environment to revert to
@@ -1369,8 +1387,9 @@ async function spawnWorkerRoutine(ctx: SpawnRoutineContext): Promise<void> {
 			// only the active one loads its model at startup. resolveBackend
 			// normalizes so the spawned worker and this process agree (F-086).
 			INFERENCE_BACKEND: resolveBackend(process.env.INFERENCE_BACKEND),
-			// sherpa-onnx thread count (default 2 — conservative for 4C/8T mobile i5)
-			SHERPA_NUM_THREADS: process.env.SHERPA_NUM_THREADS ?? "2",
+			// sherpa-onnx thread count (default: the CPU-derived budget; an
+			// explicit SHERPA_NUM_THREADS still wins, per F-087)
+			SHERPA_NUM_THREADS: process.env.SHERPA_NUM_THREADS ?? String(DERIVED_THREADS),
 		},
 	});
 	lastWorkerGroupKillAllowed = posixDetached;

@@ -22,14 +22,49 @@ from typing import Dict, Any, List, Tuple, Optional, Callable
 from functools import wraps
 import platform
 
-# ── Thread pool limits ────────────────────────────────────────────────────────
-# MUST be set before importing numpy, torch, openvino, or transformers.
+# ── Thread pool sizing ────────────────────────────────────────────────────────
+# MUST be resolved before importing numpy, torch, openvino, or transformers.
 # Libraries read these at import time to size their thread pools.
-os.environ.setdefault("OMP_NUM_THREADS", "2")
-os.environ.setdefault("MKL_NUM_THREADS", "2")
-os.environ.setdefault("TBB_NUM_THREADS", "2")
-os.environ.setdefault("OPENBLAS_NUM_THREADS", "2")
-os.environ.setdefault("INTRA_OP_NUM_THREADS", "2")
+# Issue #25 (F-090): the pool budget is CPU-derived (max(2, min(cores, 8)))
+# with the OMSAT_NUM_THREADS override. The Electron main exports the RESOLVED
+# value as OMSAT_NUM_THREADS, so spawned workers agree with their parent by
+# construction; standalone runs (profiling, tests) derive from the host.
+# INTER_OP stays 1: inter-op parallelism splits small graphs across threads
+# and degrades single-stream latency for this workload (deliberate constant).
+
+def derive_thread_count() -> int:
+    """CPU-derived worker thread budget (issue #25 / F-090).
+
+    OMSAT_NUM_THREADS overrides when it parses to a positive integer
+    (blank, invalid, and non-positive values fall through); otherwise
+    max(2, min(physical_cores, 8)) with logical-count fallbacks.
+    """
+    raw = os.getenv("OMSAT_NUM_THREADS")
+    if raw is not None and raw.strip() != "":
+        try:
+            value = int(raw)
+        except ValueError:
+            value = 0
+        if value >= 1:
+            return value
+    physical = None
+    try:
+        import psutil
+
+        physical = psutil.cpu_count(logical=False)
+    except Exception:
+        physical = None
+    cores = physical or os.cpu_count() or 2
+    return max(2, min(cores, 8))
+
+
+DERIVED_THREADS = derive_thread_count()
+
+os.environ.setdefault("OMP_NUM_THREADS", str(DERIVED_THREADS))
+os.environ.setdefault("MKL_NUM_THREADS", str(DERIVED_THREADS))
+os.environ.setdefault("TBB_NUM_THREADS", str(DERIVED_THREADS))
+os.environ.setdefault("OPENBLAS_NUM_THREADS", str(DERIVED_THREADS))
+os.environ.setdefault("INTRA_OP_NUM_THREADS", str(DERIVED_THREADS))
 os.environ.setdefault("INTER_OP_NUM_THREADS", "1")
 os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
 os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
@@ -1024,20 +1059,23 @@ class MetricsCollector:
         logger.info("Metrics reset")
 
 
-# OpenVINO configuration presets
+# OpenVINO configuration presets (issue #25 / F-090): thread values derive
+# from the same CPU-derived budget as the pool pins. TUNED targets latency on
+# the host; BASELINE is the conservative profile. CPU_THREADS_NUM is the
+# legacy OpenVINO synonym for INFERENCE_NUM_THREADS and must stay in sync.
 OV_CONFIG_TUNED = {
     "PERFORMANCE_HINT": "LATENCY",
     "NUM_STREAMS": "1",
-    "INFERENCE_NUM_THREADS": "4",
-    "CPU_THREADS_NUM": "2",
-    "COMPILATION_NUM_THREADS": "2",
+    "INFERENCE_NUM_THREADS": str(DERIVED_THREADS),
+    "CPU_THREADS_NUM": str(DERIVED_THREADS),
+    "COMPILATION_NUM_THREADS": str(max(1, min(2, DERIVED_THREADS // 2))),
     "AFFINITY": "NONE",
 }
 OV_CONFIG_BASELINE = {
     "PERFORMANCE_HINT": "LATENCY",
     "NUM_STREAMS": "1",
-    "INFERENCE_NUM_THREADS": "2",
-    "CPU_THREADS_NUM": "1",
+    "INFERENCE_NUM_THREADS": str(max(2, DERIVED_THREADS // 2)),
+    "CPU_THREADS_NUM": str(max(1, DERIVED_THREADS // 2)),
     "COMPILATION_NUM_THREADS": "1",
     "AFFINITY": "NONE",
 }
@@ -1926,22 +1964,28 @@ def _load_sherpa_model() -> None:
             f"sherpa-onnx package not installed: {e}. "
             f"Run: pip install sherpa-onnx>=1.12.21"
         ) from e
+    _raw_threads = os.getenv("SHERPA_NUM_THREADS")
     # Issue #39 (F-087): a set-but-empty SHERPA_NUM_THREADS used to crash the
     # loader with ValueError on int(""); guard the parse and fall back to the
-    # derived default (thread-count DERIVATION itself is owned by issue #25).
-    _raw_threads = os.getenv("SHERPA_NUM_THREADS")
-    _derived_threads = min(4, os.cpu_count() or 2)
+    # derived default. Issue #25 (F-090): that default is the shared
+    # CPU-derived budget — the Electron parent exports the RESOLVED value as
+    # OMSAT_NUM_THREADS, so this agrees with the pool pins by construction;
+    # an explicit SHERPA_NUM_THREADS still wins (only the default was frozen).
     if _raw_threads is None or _raw_threads.strip() == "":
-        num_threads = _derived_threads
+        num_threads = derive_thread_count()
     else:
         try:
             num_threads = int(_raw_threads)
+            if num_threads < 1:
+                # Same family as F-087: int('0') parses fine but is not a
+                # valid thread count; fall back like the invalid case.
+                raise ValueError(num_threads)
         except ValueError:
+            num_threads = derive_thread_count()
             logger.warning(
-                f"Ignoring non-numeric SHERPA_NUM_THREADS={_raw_threads!r}; "
-                f"using derived default ({_derived_threads})"
+                f"Ignoring invalid SHERPA_NUM_THREADS={_raw_threads!r}; "
+                f"using derived default ({num_threads})"
             )
-            num_threads = _derived_threads
     _emit_progress(50, f"Building recognizer (num_threads={num_threads})...")
 
     # MedASR CTC only supports greedy_search (beam search aborts at C++ level)

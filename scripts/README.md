@@ -137,3 +137,7 @@ See [RUNTIME_MANIFEST.md](../RUNTIME_MANIFEST.md) for detailed troubleshooting g
 ### Related Documentation
 
 - [RUNTIME_MANIFEST.md](../RUNTIME_MANIFEST.md) - Complete runtime bundle documentation
+
+## bench_gate.py
+
+Benchmark gate (issue #25). Modes: `--selftest` (deterministic, writes nothing), `--run [--markdown] [--output FILE]` (measure what this host supports; unmeasurable stages are disclosed, never fabricated), `--gate [--rebaseline]` (compare against `bench-baseline.json` at +/-10%; exits 2 on host-fingerprint mismatch). `--rebaseline` refuses to write when any stage errored.

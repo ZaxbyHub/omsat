@@ -7,6 +7,7 @@ Usage:
     python scripts/validate_benchmark_suite.py
 """
 
+import subprocess
 import sys
 import os
 from pathlib import Path
@@ -97,23 +98,35 @@ def check_model_files():
     return True
 
 
-def check_script_files():
-    """Check if benchmark script exists."""
-    print("\nChecking benchmark script...", end=" ")
+def check_benchmark_tooling():
+    """Prove the benchmark tooling is ready by EXECUTING it (issue #25 / F-118).
 
-    script_path = Path(__file__).parent / "profile_inference.py"
-    python_path = PYTHON_DIR / "profile_inference.py"
-
-    if script_path.exists():
-        print(f"[PASS] Found (scripts/)")
-        print(f"  Size: {script_path.stat().st_size} bytes")
-    elif python_path.exists():
-        print(f"[PASS] Found (python/)")
-        print(f"  Size: {python_path.stat().st_size} bytes")
-    else:
-        print("[FAIL] Not found")
+    An existence-only check once certified two profiler copies that exited 1
+    at import. Readiness now means: scripts/bench_gate.py --selftest exits 0.
+    """
+    print("\nChecking benchmark tooling readiness...", end=" ")
+    bench_gate = Path(__file__).parent / "bench_gate.py"
+    if not bench_gate.exists():
+        print(f"[FAIL] bench_gate.py not found at {bench_gate}")
         return False
-
+    try:
+        completed = subprocess.run(
+            [sys.executable, str(bench_gate), "--selftest"],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    except subprocess.TimeoutExpired:
+        print("[FAIL] bench_gate.py --selftest timed out")
+        return False
+    if completed.returncode != 0:
+        tail = (completed.stdout or completed.stderr or "").strip().splitlines()
+        detail = tail[-1] if tail else "(no output)"
+        print(f"[FAIL] bench_gate.py --selftest exited {completed.returncode}: {detail}")
+        return False
+    verdict = (completed.stdout or "").strip().splitlines()
+    detail = verdict[-1] if verdict else "exit 0"
+    print(f"[PASS] Benchmark tooling executes: scripts/bench_gate.py --selftest (exit 0) - {detail}")
     return True
 
 
@@ -160,7 +173,7 @@ def main():
         "psutil": check_psutil(),
         "OpenVINO": check_openvino(),
         "Model Files": check_model_files(),
-        "Script Files": check_script_files(),
+        "Benchmark Tooling Executes": check_benchmark_tooling(),
         "Documentation": check_documentation(),
         "Inference Worker Import": check_inference_worker_import(),
     }
@@ -179,11 +192,10 @@ def main():
     print(f"\nTotal: {passed}/{total} checks passed")
 
     if passed == total:
-        print("\n[PASS] All checks passed! Benchmark suite is ready to run.")
-        print("\nRun benchmarks with:")
-        print("  python scripts/profile_inference.py")
-        print("  or")
-        print("  python radiology-electron/python/profile_inference.py")
+        print("\n[PASS] All checks passed! Benchmark tooling is ready to run.")
+        print("\nRun the benchmark gate with:")
+        print("  python scripts/bench_gate.py --gate")
+        print("  or, from radiology-electron/: npm run bench")
         return 0
     else:
         print("\n[FAIL] Some checks failed. Please install missing dependencies.")

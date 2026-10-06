@@ -82,7 +82,7 @@ Installed by bundle-python from `radiology-electron/python/requirements.txt`
 - `openvino-tokenizers` - OpenVINO tokenizer runtime
 - `sherpa-onnx` - primary inference backend (INT8 MedASR CTC)
 - `symspellpy` - clinical spell correction (SymSpell)
-- `psutil` - profiling/benchmark scripts (profile_inference.py, tools/replay_load.py)
+- `psutil` - thread-count derivation in the shipped worker (inference_worker.py derive_thread_count) + dev tooling (scripts/bench_gate.py, tools/replay_load.py)
 
 ## Directory Structure
 

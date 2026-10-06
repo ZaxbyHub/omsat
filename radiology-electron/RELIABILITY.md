@@ -114,38 +114,38 @@ const startupTimeoutMs = isFirstRunStartup
 
 ### Environment Variables
 
-The following environment variables control thread pool sizes to prevent CPU saturation:
+Thread pools scale with the host CPU (issue #25) instead of pinning every machine to the same counts:
 
 | Variable | Purpose | Default Value |
 |----------|---------|---------------|
-| `OMP_NUM_THREADS` | OpenMP thread pool (numpy, scipy) | `2` |
-| `MKL_NUM_THREADS` | Intel MKL thread pool | `2` |
-| `TBB_NUM_THREADS` | Intel TBB (controls OpenVINO JIT worker count) | `2` |
-| `OPENBLAS_NUM_THREADS` | OpenBLAS thread pool | `2` |
-| `INTRA_OP_NUM_THREADS` | ONNX Runtime intra-op threads | `2` |
-| `INTER_OP_NUM_THREADS` | ONNX Runtime inter-op threads | `1` |
+| `OMSAT_NUM_THREADS` | Explicit thread-budget override (positive integer) | unset → derived |
+| `OMP_NUM_THREADS` | OpenMP thread pool (numpy, scipy) | derived: `max(2, min(cores, 8))` |
+| `MKL_NUM_THREADS` | Intel MKL thread pool | same derived budget |
+| `TBB_NUM_THREADS` | Intel TBB (controls OpenVINO JIT worker count) | same derived budget |
+| `OPENBLAS_NUM_THREADS` | OpenBLAS thread pool | same derived budget |
+| `INTRA_OP_NUM_THREADS` | ONNX Runtime intra-op threads | same derived budget |
+| `INTER_OP_NUM_THREADS` | ONNX Runtime inter-op threads | `1` (deliberate constant) |
 | `KMP_DUPLICATE_LIB_OK` | MKL duplicate library flag | `TRUE` |
 
-### Thread Count Rationale
+### Thread Count Derivation
 
-**Why 2 threads?**
-- **Target Hardware:** 10th-gen Intel i5 (typical clinical workstation)
-- **CPU Cores:** 4-6 cores total
-- **Thread Safety:** Keeps system responsive during heavy computation
-- **JIT Efficiency:** Balances OpenVINO JIT compilation speed with system stability
+**How the budget is computed** (issue #25): clamped `max(2, min(cores, 8))` — floor 2, ceiling 8. Two derivation paths exist by design: the packaged app resolves the budget in the Electron main from LOGICAL cores (Electron exposes no physical-core count) and exports the RESOLVED value as `OMSAT_NUM_THREADS`, so the spawn-env pins, the worker's own defaults, and the OpenVINO config tables all follow that one number; standalone worker runs (profiling, tests) derive physical-first via psutil with a logical fallback. On SMT hosts with 5-15 logical cores the two paths can disagree until `OMSAT_NUM_THREADS` pins one value. A blank, non-numeric, or non-positive override falls back to the derivation. An explicit positive value is honored verbatim with no upper clamp (trusted-operator semantics — the operator who can set the env var already owns the machine); cap it yourself, e.g. `OMSAT_NUM_THREADS=4`, if you want a ceiling.
+
+**Why a constant `INTER_OP_NUM_THREADS=1`?** Inter-op parallelism splits small computation graphs across threads, which degrades single-stream latency for this dictation workload; intra-op (per-node) threading is where the derived budget applies.
 
 **Impact:**
-- **First Run:** More threads → faster compilation (but may slow system)
-- **Subsequent Runs:** Fewer threads → minimal system impact, fast inference
-- **Multi-core Systems:** Thread limits ensure all cores are used efficiently
+- **Small hosts (2-4 cores):** standalone-run derivation stays within the old 1-4 range; on the packaged-app path (logical-derived) a 3-4 logical-core host now runs 3-4 threads instead of the frozen 2.
+- **Large hosts (8+ physical cores):** inference uses up to 8 threads instead of the frozen 2; cap keeps headroom for the UI and OS.
+- **First Run:** JIT compilation (TUNED `COMPILATION_NUM_THREADS`) uses half the derived budget, bounded 1-2, to avoid saturation.
+- **Subsequent Runs:** warm caches mean the pool only matters for inference throughput.
 
 ### Thread Pool Sizes by Scenario
 
 | Scenario | JIT Compilation | Inference |
 |----------|----------------|-----------|
-| First Run (unoptimized) | High (TBB_NUM_THREADS=2) | Normal (OMP_NUM_THREADS=2) |
-| First Run (cached) | Low (cache active) | Normal (OMP_NUM_THREADS=2) |
-| Subsequent Runs | Minimal (warmup skipped) | Normal (OMP_NUM_THREADS=2) |
+| First Run (unoptimized) | Half the derived budget (bounded 1-2) | Full derived budget |
+| First Run (cached) | Low (cache active) | Full derived budget |
+| Subsequent Runs | Minimal (warmup skipped) | Full derived budget |
 
 ---
 
@@ -491,8 +491,10 @@ Monitor stdout/stderr for PROGRESS messages:
 Worker logs detailed system info at startup. Illustrative example (Python/OpenVINO values reflect the shipped bundle — Python 3.11 per RUNTIME_MANIFEST.md, OpenVINO 2025.4 per python/requirements.txt):
 
 ```
-[INFO] System — OS: Windows-10-10.0.22631 | Python: 3.11.x | CPUs: 4 | OpenVINO: 2025.4.0 | OMP_NUM_THREADS: 2 | TBB_NUM_THREADS: 2
+[INFO] System — OS: Windows-10-10.0.22631 | Python: 3.11.x | CPUs: 4 | OpenVINO: 2025.4.0 | OMP_NUM_THREADS: 4 | TBB_NUM_THREADS: 4
 ```
+
+(The thread values in the log line are the host-derived budget — `max(2, min(cores, 8))` — so they vary per machine; the `CPUs:` field in the same line is the LOGICAL core count from `os.cpu_count()`, which can differ from the physical-first standalone derivation on SMT hosts. The figure above illustrates a 4-core host. issue #25.)
 
 ### Common Issues
 

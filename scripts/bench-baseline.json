@@ -1,0 +1,38 @@
+{
+  "host": {
+    "timestamp_utc": "2026-10-05T18:29:31+00:00",
+    "platform": "Windows-10-10.0.26200-SP0",
+    "machine": "AMD64",
+    "python": "3.11.9",
+    "processor": "AMD64 Family 25 Model 33 Stepping 0, AuthenticAMD",
+    "logical_cores": 32,
+    "physical_cores": 16,
+    "ram_gb": 127.9,
+    "derived_threads": 8,
+    "host_fingerprint": "Windows-10-10.0.26200-SP0|AMD64 Family 25 Model 33 Stepping 0, AuthenticAMD|32|127.9"
+  },
+  "stages": {
+    "feature_extraction_30s": {
+      "iterations": 30,
+      "successful": 30,
+      "failed": 0,
+      "errors": [],
+      "min_ms": 10.672299998987,
+      "median_ms": 11.807649999354908,
+      "max_ms": 13.513800000509946
+    },
+    "model_load_and_warm_inference": {
+      "status": "not-provisioned",
+      "reason": "model.int8.onnx is absent and carries no golden hash; provisioning is maintainer-gated (fetch-assets refuses unhashed assets). These rows are disclosed, not fabricated."
+    }
+  },
+  "summary": {
+    "measured": [
+      "feature_extraction_30s"
+    ],
+    "disclosed_unprovisioned": [
+      "model_load_and_warm_inference"
+    ],
+    "errored": []
+  }
+}
