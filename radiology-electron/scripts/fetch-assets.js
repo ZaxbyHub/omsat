@@ -15,9 +15,14 @@
  *
  * Both modes verify every artifact against its golden SHA-256 BEFORE it is
  * installed; a missing, tampered, or unrecorded artifact aborts with a
- * diagnostic naming the offending path. Assets without a recorded hash
- * (today: data/models/medasr-onnx/model.int8.onnx) are REFUSED, never
- * installed unverified - record their hash in the golden manifest first.
+ * diagnostic naming the offending path. By default EVERY fetchable asset is
+ * verified and installed in one pass; --only <asset> restricts the pass to
+ * the named asset(s) so the public model.int8.onnx is installable alone
+ * (plain --from/--url require every fetchable asset's source, including the
+ * no-known-public-mirror openvino_model.bin). Assets without a recorded hash
+ * are REFUSED, never installed unverified - record their hash in the golden
+ * manifest first (models/MODEL_MANIFEST.md "Provisioning Sources" names the
+ * recorded source of every fetchable asset).
  *
  * With no arguments the command prints usage and exits 1 without touching
  * the network. This is the only repo tooling that may fetch over the
@@ -40,6 +45,13 @@ const FETCHABLE_ASSETS = [
   {
     path: 'data/models/medasr-openvino/openvino_model.bin',
     sha256: '86048b272b07a2580b172af2e5c4c47d7a70ebb08f4e98379f5d543c31651e1e'
+  },
+  {
+    // sherpa-onnx maintainer's int8 export of the MedASR CTC model; the
+    // source URL is recorded in models/MODEL_MANIFEST.md "Provisioning
+    // Sources" (no known public mirror for openvino_model.bin)
+    path: 'data/models/medasr-onnx/model.int8.onnx',
+    sha256: '2c20f03265ee6144c566fd18b0f7bbb4f0d005d11ce9440dd641920210f4c33a'
   }
 ];
 
@@ -53,6 +65,11 @@ function usage() {
     '  --from <dir>   Air-gapped install: every asset is read from <dir>/<basename>,',
     '                 SHA256-verified against the golden manifest, then installed.',
     '  --url <base>   Dev-time network fetch of <base>/<asset path>, same verification.',
+    '  --only <asset> Install only the named asset (repo-relative path or basename,',
+    '                 repeatable); every other fetchable asset is skipped. Use this to',
+    '                 provision the public model.int8.onnx alone — plain --from/--url',
+    '                 verify and install EVERY fetchable asset, which requires the',
+    '                 no-known-public-mirror openvino_model.bin in the source too.',
     '  --help         Show this help.',
     '',
     'With no source option the command fails closed (no network side effect).',
@@ -99,11 +116,18 @@ function run(cliArgs = process.argv.slice(2), assets = FETCHABLE_ASSETS) {
 
   let fromDir = null;
   let urlBase = null;
+  const onlySelectors = [];
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--from') {
       fromDir = args[++i];
     } else if (args[i] === '--url') {
       urlBase = args[++i];
+    } else if (args[i] === '--only') {
+      const value = args[++i];
+      if (!value || value.startsWith('--')) {
+        fail('--only requires a value: the fetchable asset to install, by repo-relative path or basename (e.g. --only model.int8.onnx)');
+      }
+      onlySelectors.push(value);
     }
   }
 
@@ -113,6 +137,26 @@ function run(cliArgs = process.argv.slice(2), assets = FETCHABLE_ASSETS) {
   }
   if (fromDir && urlBase) {
     fail('--from and --url are mutually exclusive');
+  }
+
+  // --only selects a subset of the fetchable list; a selector that matches
+  // nothing is refused by name (typo protection — never a silent no-op).
+  let selected = assets;
+  if (onlySelectors.length > 0) {
+    const seen = new Set();
+    selected = [];
+    for (const selector of onlySelectors) {
+      const matches = assets.filter((a) => a.path === selector || path.basename(a.path) === selector);
+      if (matches.length === 0) {
+        fail(`--only selector ${selector} matches no fetchable asset (known: ${assets.map((a) => a.path).join(', ')})`);
+      }
+      for (const match of matches) {
+        if (!seen.has(match.path)) {
+          seen.add(match.path);
+          selected.push(match);
+        }
+      }
+    }
   }
 
   const tmpDir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'fetch-assets-'));
@@ -127,7 +171,7 @@ function run(cliArgs = process.argv.slice(2), assets = FETCHABLE_ASSETS) {
       if (unknown.length > 0) {
         fail(`unknown entry in source directory ${fromDir}: ${unknown.join(', ')} matches no golden manifest row (refusing)`);
       }
-      for (const asset of assets) {
+      for (const asset of selected) {
         const sourcePath = path.join(fromDir, path.basename(asset.path));
         if (!fs.existsSync(sourcePath)) {
           fail(`no verifiable source for ${asset.path}: ${sourcePath} not found in --from directory (source path missing)`);
@@ -135,7 +179,7 @@ function run(cliArgs = process.argv.slice(2), assets = FETCHABLE_ASSETS) {
         installVerified(sourcePath, asset);
       }
     } else {
-      for (const asset of assets) {
+      for (const asset of selected) {
         const sourcePath = fetchFromUrl(urlBase, asset, tmpDir);
         installVerified(sourcePath, asset);
       }
@@ -144,7 +188,7 @@ function run(cliArgs = process.argv.slice(2), assets = FETCHABLE_ASSETS) {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 
-  console.log('[fetch-assets] all assets verified and installed');
+  console.log(`[fetch-assets] ${selected.length} asset(s) verified and installed`);
 }
 
 if (require.main === module) {

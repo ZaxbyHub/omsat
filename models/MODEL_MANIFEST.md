@@ -38,13 +38,50 @@ This document describes the model files included in RadiologyApp and provides ve
 
 | File | Size | SHA256 Hash |
 |------|------|-------------|
-| `openvino_model.xml` | 1.69 MB | 21099268c5e70e0128fe92346812aebc89bbdb0371bbf952eb43dc25d7961aab |
+| `openvino_model.xml` | 1.63 MB | 230da6fcd7221c97cdcd22d6e55099c81c1c9fa366f82c852a557f7c8beb3a20 |
 | `openvino_model.bin` | fetched at build | 86048b272b07a2580b172af2e5c4c47d7a70ebb08f4e98379f5d543c31651e1e |
-| `tokenizer.json` | 0.05 MB | 926d28df21a2bca10cd90d33f7a74c091be9cb23c0d9586dad744001e43cbe16 |
-| `tokens.txt` | 0.00 MB | a405ccee5098d89edb040f95ceaf92331b53bf0910e9d2d4dd001affcf0074b9 |
-| `abbreviations.json` | 0.01 MB | bc0d81ce55ae5146a41d4649b0ca9c33e173d537720b07925c762c2feff3a52f |
-| `radlex-core.json` | 0.00 MB | efbb33837a8dee99ce5172b3b1388a621ed2ae3b1d186e47f4502a3c16b1053d |
+| `tokenizer.json` | 0.05 MB | 5ef9a7c9e005e94d1178d81e3b1d5e6e15bcaa7c59a8007e34944fde9422b697 |
+| `model.int8.onnx` | 146.97 MB | 2c20f03265ee6144c566fd18b0f7bbb4f0d005d11ce9440dd641920210f4c33a |
+| `tokens.txt` | 0.00 MB | b43987c0f8f660068a166d155f02b1e439d1f03dda36d50759b4e282e98814f2 |
+| `abbreviations.json` | 0.01 MB | 9abc1fc98cecf8a56d6c312eb925c0b68f899601295bf0b9eec827b3a8c53271 |
+| `radlex-core.json` | 0.00 MB | abcc105c0e7995b9e4ba792488b0895198fb9e54faa05e2c787490633a7c9825 |
 | `hotwords.txt` | 0.81 KB | 23828792ae791b5e98efb793ba560ffc44bc411eb1cfebebc9af0329fc61dae8 |
+
+Text-asset golden rows are the sha256 of each file's canonical LF bytes —
+exactly what git stores (the committed blobs are LF-native) and what
+`.gitattributes` pins with `text eol=lf` for every golden-hashed text asset,
+so every platform verifies the same bytes.
+
+## Provisioning Sources (build-time only)
+
+Both fetched-at-build binaries are installable by
+`npm run fetch-assets -- --from <provisioned-dir>` (air-gapped) after
+SHA256 verification against the rows above:
+
+- `data/models/medasr-onnx/model.int8.onnx` — the sherpa-onnx maintainer's
+  int8 export of the MedASR CTC model:
+  `https://huggingface.co/csukuangfj/sherpa-onnx-medasr-ctc-en-int8-2025-12-25`
+  (the file is served at that repository's root —
+  `<url>/resolve/main/model.int8.onnx`; the package's `tokens.txt` is
+  byte-equivalent to the tracked token table modulo line endings, and the
+  artifact loads through the worker's `OfflineRecognizer.from_medasr_ctc`
+  constructor). Obtain the file from that source into a provisioned
+  directory and install air-gapped with
+  `npm run fetch-assets -- --only model.int8.onnx --from <dir>` — plain
+  `--from`/`--url` verify and install EVERY fetchable asset, which requires
+  the openvino_model.bin source too. `fetch-assets --url <base>` expects a
+  mirror that serves every fetchable asset at its repo-relative path
+  (`<base>/data/models/...`); the recorded Hugging Face repository does not
+  have that layout, so `--url` does not apply to it.
+- `data/models/medasr-openvino/openvino_model.bin` — no public mirror
+  is known: the MedASR upstream on Hugging Face is access-gated and ships no
+  OpenVINO artifacts. The golden hash pins the maintainer-side optimum
+  export; provision it air-gapped from the build machine's provisioned
+  directory (plain `--from` installs both binaries at once; `--only
+  openvino_model.bin` installs this asset alone).
+
+The installed application is offline by construction and provisions nothing:
+these sources are for build machines only.
 
 ## Installation/Verification Procedure
 
@@ -81,7 +118,8 @@ This document describes the model files included in RadiologyApp and provides ve
    - Exit code 1 if any file is missing, tampered, or has no golden row
    - On a clean checkout the fetched-at-build binaries (openvino_model.bin,
      model.int8.onnx) are absent and check mode exits 1 listing them; that red
-     is the fail-closed contract, not a script fault.
+     is the fail-closed contract, not a script fault. Provision them per
+     "Provisioning Sources" above to turn check mode green.
 
 3. **Regenerating the golden manifest** (explicit, maintainers only):
    ```bash

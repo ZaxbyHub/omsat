@@ -1,0 +1,12 @@
+# Golden-manifest text assets: the sha256 rows in models/MODEL_MANIFEST.md
+# are recorded from each file's canonical LF bytes (what git stores; the
+# committed blobs are LF-native). Pin every golden-hashed text asset to
+# `text eol=lf` so verify_models.py and verify-backend-assets.js hash the
+# same bytes on every platform, instead of a CRLF-converted Windows worktree
+# that never matches the row.
+radiology-electron/data/models/medasr-openvino/openvino_model.xml text eol=lf
+radiology-electron/data/models/medasr-openvino/tokenizer.json text eol=lf
+radiology-electron/data/models/medasr-onnx/tokens.txt text eol=lf
+radiology-electron/data/vocabulary/abbreviations.json text eol=lf
+radiology-electron/data/vocabulary/radlex-core.json text eol=lf
+radiology-electron/data/vocabulary/hotwords.txt text eol=lf

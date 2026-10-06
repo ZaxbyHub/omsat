@@ -28,6 +28,7 @@ if (!fs.existsSync(path.join(APP_DIR, 'scripts', 'verify-backend-assets.js'))) {
 }
 
 const vba = require(path.join(APP_DIR, 'scripts', 'verify-backend-assets.js'));
+const fa = require(path.join(APP_DIR, 'scripts', 'fetch-assets.js'));
 const dllVerify = require(path.join(APP_DIR, 'scripts', 'dll-manifest-verify.js'));
 const adversarial = require(path.join(APP_DIR, 'scripts', 'adversarial-test.js'));
 
@@ -221,6 +222,22 @@ describe('asset gate (F-107, F-119)', () => {
       const name = path.basename(relPath);
       expect(rows.get(name), `${name} must have a golden row`).toBeTruthy();
       expect(rows.get(name)).toBe(hash);
+    }
+  });
+
+  it('FETCHABLE_ASSETS is a subset of the golden manifest with equal hashes', () => {
+    // The fetch-assets mirror must never drift from the golden rows it
+    // claims to verify against (issue #61): every fetchable asset needs a
+    // manifest row carrying the identical hash.
+    const golden = fs.readFileSync(path.join(REPO_ROOT, 'models', 'MODEL_MANIFEST.md'), 'utf8');
+    const rows = new Map(
+      [...golden.matchAll(/^\| `([^`]+)` \| [^|]+ \| ([0-9a-f]{64}) \|/gm)].map((m) => [m[1], m[2]]),
+    );
+    expect(fa.FETCHABLE_ASSETS.length).toBeGreaterThanOrEqual(2);
+    for (const asset of fa.FETCHABLE_ASSETS) {
+      const name = path.basename(asset.path);
+      expect(rows.get(name), `${name} must have a golden row`).toBeTruthy();
+      expect(rows.get(name)).toBe(asset.sha256);
     }
   });
 });
@@ -553,5 +570,39 @@ describe('fetch-assets gates (issue #20 / review PRR-001, Copilot r4118755886)',
     const assets = [{ path: path.join(PROBE_REL, 'probe.bin').split(path.sep).join('/'), sha256: fa.sha256File(path.join(fixture, 'probe.bin')) }];
     fa.run(['--from', fixture], assets);
     expect(fs.readFileSync(path.join(probeDir(), 'probe.bin'))).toEqual(content);
+  });
+
+  // --only typo protection: a selector matching no fetchable asset is
+  // refused by name, never a silent no-op install of nothing (issue #61).
+  it('test_only_selector_unknown_refused', () => {
+    const assets = [
+      { path: path.join(PROBE_REL, 'probe.bin').split(path.sep).join('/'), sha256: '0'.repeat(64) },
+    ];
+    expect(() => fa.run(['--only', 'nonexistent.bin', '--from', '.'], assets)).toThrow(
+      /--only selector nonexistent\.bin matches no fetchable asset/,
+    );
+  });
+
+  // --only standalone provisioning: the public ONNX flow must not require
+  // the no-known-public-mirror OpenVINO binary. A directory holding only the
+  // selected asset installs exactly that asset; without --only the same
+  // directory is refused for the absent sibling (issue #61, critic finding).
+  it('test_only_installs_selected_asset_without_requiring_siblings', () => {
+    const fixture = makeTempDir();
+    const content = Buffer.from('standalone-onnx-provisioning-v1');
+    fs.writeFileSync(path.join(fixture, 'onnx.bin'), content);
+    const relOnnx = path.join(PROBE_REL, 'onnx.bin').split(path.sep).join('/');
+    const relOv = path.join(PROBE_REL, 'ov.bin').split(path.sep).join('/');
+    const assets = [
+      { path: relOv, sha256: '1'.repeat(64) },
+      { path: relOnnx, sha256: fa.sha256File(path.join(fixture, 'onnx.bin')) },
+    ];
+    // Without --only: the absent sibling aborts and nothing installs.
+    expect(() => fa.run(['--from', fixture], assets)).toThrow(/no verifiable source for .*ov\.bin/);
+    expect(fs.existsSync(path.join(probeDir(), 'onnx.bin'))).toBe(false);
+    // With --only: the single present asset installs byte-exactly.
+    fa.run(['--only', 'onnx.bin', '--from', fixture], assets);
+    expect(fs.readFileSync(path.join(probeDir(), 'onnx.bin'))).toEqual(content);
+    expect(fs.existsSync(path.join(probeDir(), 'ov.bin'))).toBe(false);
   });
 });

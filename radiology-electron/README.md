@@ -177,10 +177,23 @@ npm run fetch-assets -- --url <asset-base-url>
 ```
 
 `fetch-assets` installs only assets whose golden SHA-256 is recorded in
-`models/MODEL_MANIFEST.md`; `data/models/medasr-onnx/model.int8.onnx` has no
-recorded hash yet and must be provisioned manually (verify with
-`python ../scripts/verify_models.py` after copying; commands in this section
-assume the `radiology-electron/` working directory).
+`models/MODEL_MANIFEST.md`. Both fetchable binaries are recorded now.
+`data/models/medasr-onnx/model.int8.onnx` is the sherpa-onnx maintainer's
+int8 export of the MedASR CTC model
+(`https://huggingface.co/csukuangfj/sherpa-onnx-medasr-ctc-en-int8-2025-12-25` —
+the file is served at that repository's root; see the manifest's
+"Provisioning Sources" section): obtain it from that source into a
+provisioned directory and install air-gapped with
+`npm run fetch-assets -- --only model.int8.onnx --from <dir>`.
+`openvino_model.bin` has no known public mirror — the MedASR upstream on
+Hugging Face is access-gated and ships no OpenVINO artifacts — so it
+installs only from a provisioned directory as well. Plain `--from`/`--url`
+verify and install EVERY fetchable asset (the source must hold both
+binaries); `--url <base>` is for a private mirror that serves every
+fetchable asset at its repo-relative path (`<base>/data/models/...`), which
+the recorded Hugging Face repository is not. After provisioning, verify
+with `python ../scripts/verify_models.py` (commands in this section assume
+the `radiology-electron/` working directory).
 
 ## Development
 
