@@ -173,6 +173,10 @@ def test_ov_tables_track_derivation_on_two_host_shapes(monkeypatch, tmp_path):
     )
 
     small = _run_subprobe(monkeypatch, tmp_path, 4, 4, "-")
+    # M11 (PR #60 review): the small-host probe already returns all five pool
+    # pins — assert them, or a hardcoded-8 MKL/TBB/OPENBLAS pin passes the suite.
+    for key in ("mkl", "tbb", "openblas", "omp", "intra_op"):
+        assert small[key] == "4", f"{key} pin did not follow small-host derivation"
     assert small["ov_tuned"]["INFERENCE_NUM_THREADS"] == "4"
     assert small["ov_tuned"]["CPU_THREADS_NUM"] == "4"
     assert small["ov_baseline"]["INFERENCE_NUM_THREADS"] == "2"
@@ -229,3 +233,10 @@ def test_sherpa_loader_invalid_string_falls_back(monkeypatch, tmp_path):
 
 def test_sherpa_loader_user_override_wins(monkeypatch, tmp_path):
     assert _load_with_mocks(monkeypatch, tmp_path, "5") == 5
+
+
+def test_sherpa_loader_zero_and_negative_fall_back(monkeypatch, tmp_path):
+    # L2 (PR #60 review): int("0")/-5 parse cleanly but are not valid thread
+    # counts; the loader must fall back to the derived default like F-087.
+    assert _load_with_mocks(monkeypatch, tmp_path, "0") == 8
+    assert _load_with_mocks(monkeypatch, tmp_path, "-5") == 8

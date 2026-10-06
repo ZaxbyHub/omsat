@@ -129,7 +129,7 @@ Thread pools scale with the host CPU (issue #25) instead of pinning every machin
 
 ### Thread Count Derivation
 
-**How the budget is computed** (issue #25): clamped `max(2, min(cores, 8))` — floor 2, ceiling 8. Two derivation paths exist by design: the packaged app resolves the budget in the Electron main from LOGICAL cores (Electron exposes no physical-core count) and exports the RESOLVED value as `OMSAT_NUM_THREADS`, so the spawn-env pins, the worker's own defaults, and the OpenVINO config tables all follow that one number; standalone worker runs (profiling, tests) derive physical-first via psutil with a logical fallback. On SMT hosts with 5-15 logical cores the two paths can disagree until `OMSAT_NUM_THREADS` pins one value. A blank, non-numeric, or non-positive override falls back to the derivation.
+**How the budget is computed** (issue #25): clamped `max(2, min(cores, 8))` — floor 2, ceiling 8. Two derivation paths exist by design: the packaged app resolves the budget in the Electron main from LOGICAL cores (Electron exposes no physical-core count) and exports the RESOLVED value as `OMSAT_NUM_THREADS`, so the spawn-env pins, the worker's own defaults, and the OpenVINO config tables all follow that one number; standalone worker runs (profiling, tests) derive physical-first via psutil with a logical fallback. On SMT hosts with 5-15 logical cores the two paths can disagree until `OMSAT_NUM_THREADS` pins one value. A blank, non-numeric, or non-positive override falls back to the derivation. An explicit positive value is honored verbatim with no upper clamp (trusted-operator semantics — the operator who can set the env var already owns the machine); cap it yourself, e.g. `OMSAT_NUM_THREADS=4`, if you want a ceiling.
 
 **Why a constant `INTER_OP_NUM_THREADS=1`?** Inter-op parallelism splits small computation graphs across threads, which degrades single-stream latency for this dictation workload; intra-op (per-node) threading is where the derived budget applies.
 
@@ -494,7 +494,7 @@ Worker logs detailed system info at startup. Illustrative example (Python/OpenVI
 [INFO] System — OS: Windows-10-10.0.22631 | Python: 3.11.x | CPUs: 4 | OpenVINO: 2025.4.0 | OMP_NUM_THREADS: 4 | TBB_NUM_THREADS: 4
 ```
 
-(The thread values in the log line are the host-derived budget — `max(2, min(cores, 8))` — so they vary per machine; the figure above illustrates a 4-core host. issue #25.)
+(The thread values in the log line are the host-derived budget — `max(2, min(cores, 8))` — so they vary per machine; the `CPUs:` field in the same line is the LOGICAL core count from `os.cpu_count()`, which can differ from the physical-first standalone derivation on SMT hosts. The figure above illustrates a 4-core host. issue #25.)
 
 ### Common Issues
 

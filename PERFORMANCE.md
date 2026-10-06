@@ -157,6 +157,7 @@ Note: the targets and measured figures in this section are the v1.0.15-era recor
 python scripts/bench_gate.py --gate
 # or, from the electron directory:
 npm run bench
+# (POSIX dev hosts: python3 ../scripts/bench_gate.py --gate — no bare `python`)
 
 # Plain measurement run (no gate comparison)
 python scripts/bench_gate.py --run --markdown
@@ -175,7 +176,7 @@ python scripts/bench_gate.py --run --markdown
 #### 1. Model Startup
 - **Measure:** Time from worker spawn to READY message
 - **Target:** < 2 seconds
-- **Test:** `warmup_model()` → `measure_startup_time()`
+- **Test:** (v1.0.15-era API; superseded by `scripts/bench_gate.py` — see Measured Performance)
 
 #### 2. Warm Inference Latency
 - **Measure:** Average inference time on dummy inputs
@@ -193,7 +194,7 @@ python scripts/bench_gate.py --run --markdown
 - **Measure:** Maximum RAM usage during full transcription pipeline
 - **Test:** Load model → run inference → measure delta
 - **Target:** < 100 MB
-- **Test:** `measure_peak_memory()`
+- **Test:** (v1.0.15-era API; not implemented in `scripts/bench_gate.py`)
 
 #### 5. OpenVINO Configuration
 - **Measure:** Threading configuration used
@@ -363,9 +364,11 @@ OV_CONFIG_TUNED = {
    - Status: Documented in `inference_worker.py` comments (optional)
 
 2. **Dynamic Threading:**
-   - Auto-detect CPU core count (2, 4, 6, 8)
-   - Adjust `INFERENCE_NUM_THREADS` accordingly
-   - Status: Not yet implemented (deferred to future phase)
+   - Auto-detect CPU core count
+   - Adjust thread pools accordingly
+   - Status: Implemented in this release (issue #25): CPU-derived budget
+     `max(2, min(cores, 8))` with the `OMSAT_NUM_THREADS` override across
+     the spawn env, worker defaults, SHERPA threads, and OpenVINO tables.
 
 3. **Model Quantization:**
    - Convert FP32 model to INT8 for further memory savings
@@ -402,10 +405,13 @@ disagree until `OMSAT_NUM_THREADS` pins one value.
 | feature_extraction_30s (worker mel path, 30 s input) | median 11.8 ms (min 10.7 / max 13.5 over 30 runs) |
 | model_load_and_warm_inference | not provisioned on the measuring host (see disclosure below) |
 
-**Disclosure:** the MedASR `model.int8.onnx` asset is absent on this host and carries no
+**Disclosure:** the thread-budget change itself (the headline of issue #25) has no
+before/after measurement in this table — the only measured stage is feature extraction.
+Model-dependent stages are disclosed below rather than fabricated. The MedASR
+`model.int8.onnx` asset is absent on this host and carries no
 golden hash, so the model-load and warm-inference stages could not be measured; the bench
 gate records that stage as an honest "not provisioned" row (maintainer-gated provisioning
-via `scripts/fetch-assets.js`) instead of reporting numbers it did not measure. This is
+via `radiology-electron/scripts/fetch-assets.js`) instead of reporting numbers it did not measure. This is
 the gate working as designed. Historical claims elsewhere in this document describe the
 v1.0.15-era build only (see the note at the top of the Optimizations section) and are not
 re-measured here.
@@ -436,27 +442,18 @@ import sys
 sys.path.insert(0, str(Path(__file__).parent / "scripts"))
 import bench_gate
 
-results = bench_gate.measure_warm_inference(infer_fn, iterations=10)
+results = bench_gate.measure_warm_inference(infer_fn, iterations=30)
 # Raises bench_gate.BenchmarkError on zero usable results (issue #25 honesty
 # contract); custom stages should do the same instead of reporting empty runs.
 
-# Warm up model
-warmup_model()
-
-# Run benchmarks
-startup_results = measure_startup_time()
-warm_results = measure_warm_inference()
-feat_results = measure_feature_extraction()
-memory_results = measure_peak_memory()
-
-# Print summary
-print_summary_table({
-    'startup': startup_results,
-    'warm_inference': warm_results,
-    'feature_extraction': feat_results,
-    'peak_memory': memory_results
-})
+# Compare a fresh stage against the committed baseline:
+ok = bench_gate.within_tolerance(results["median_ms"], 11.8076)  # +/-10%
+print("within baseline tolerance:", ok)
 ```
+
+The v1.0.15-era module surface (`warmup_model`, `measure_startup_time`,
+`measure_peak_memory`, `print_summary_table`) was removed with the dead profiler
+copies; the live surface is exactly what `scripts/bench_gate.py` exports.
 
 ### CI/CD Integration
 

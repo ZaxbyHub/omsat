@@ -104,7 +104,7 @@ def check_benchmark_tooling():
     An existence-only check once certified two profiler copies that exited 1
     at import. Readiness now means: scripts/bench_gate.py --selftest exits 0.
     """
-    print("\nChecking benchmark tooling (executes, not just exists)...", end=" ")
+    print("\nChecking benchmark tooling readiness...", end=" ")
     bench_gate = Path(__file__).parent / "bench_gate.py"
     if not bench_gate.exists():
         print(f"[FAIL] bench_gate.py not found at {bench_gate}")

@@ -12,7 +12,7 @@ from any checkout layout:
 
 Modes
 -----
---selftest   Deterministic, stdlib-only, never writes: derivation-formula
+--selftest   Deterministic, never writes (stdlib + optional psutil): derivation-formula
              cases, zero-result honesty, tolerance math, path locator.
              Prints "BENCH_GATE SELFTEST PASS" and exits 0 on success.
 --run        Measure what this host supports (markdown table on stdout;
@@ -34,9 +34,11 @@ never ships in the app.
 from __future__ import annotations
 
 import argparse
+import atexit
 import json
 import os
 import platform
+import shutil
 import statistics
 import sys
 import tempfile
@@ -183,10 +185,24 @@ def host_metadata() -> dict[str, Any]:
     return entry
 
 
+_BENCH_USER_DATA: str | None = None
+
+
+def _cleanup_bench_user_data() -> None:
+    """Remove the throwaway app-data directory this run created, if any."""
+    if _BENCH_USER_DATA and os.path.isdir(_BENCH_USER_DATA):
+        shutil.rmtree(_BENCH_USER_DATA, ignore_errors=True)
+
+
 def _import_worker():
     """Lazy-import the inference worker with a throwaway app-data directory so
-    a benchmark never writes into the operator's real application data."""
-    os.environ.setdefault("ELECTRON_USER_DATA_PATH", tempfile.mkdtemp(prefix="omsat-bench-"))
+    a benchmark never writes into the operator's real application data. The
+    override is UNCONDITIONAL: an inherited ELECTRON_USER_DATA_PATH (CI image,
+    prior test session) must not redirect benchmark writes into real userData."""
+    global _BENCH_USER_DATA
+    _BENCH_USER_DATA = tempfile.mkdtemp(prefix="omsat-bench-")
+    os.environ["ELECTRON_USER_DATA_PATH"] = _BENCH_USER_DATA
+    atexit.register(_cleanup_bench_user_data)
     if str(PYTHON_DIR) not in sys.path:
         sys.path.insert(0, str(PYTHON_DIR))
     import inference_worker
@@ -206,12 +222,22 @@ def measure_feature_extraction(iterations: int = 20) -> dict[str, Any]:
 
 
 def model_stage_status() -> dict[str, Any]:
-    """Model-dependent stages, disclosed honestly when assets are absent."""
+    """Model-dependent stages, disclosed honestly.
+
+    This tool never fabricates a model measurement: without the model the
+    stage is not-provisioned; with the model present it is disclosed as
+    provisioned-unmeasured (automatic sherpa warm-inference timing is a
+    future stage) rather than reported as measured-with-no-numbers."""
     model_path = APP_DIR / "data" / "models" / "medasr-onnx" / "model.int8.onnx"
     if model_path.exists():
         return {
-            "status": "available",
+            "status": "provisioned-unmeasured",
             "model": str(model_path),
+            "reason": (
+                "model provisioned; automatic warm-inference measurement is "
+                "not implemented in this tool yet, so the stage is disclosed "
+                "rather than fabricated."
+            ),
         }
     return {
         "status": "not-provisioned",
@@ -239,14 +265,16 @@ def run_bench(iterations: int) -> dict[str, Any]:
     model = model_stage_status()
     report["stages"]["model_load_and_warm_inference"] = {
         "status": model["status"],
-        **({"reason": model["reason"]} if model["status"] == "not-provisioned" else {"model": model["model"]}),
+        **({"reason": model["reason"]} if "reason" in model else {"model": model["model"]}),
     }
     report["summary"] = {
         "measured": sorted(
-            k for k, v in report["stages"].items() if isinstance(v, dict) and v.get("status") != "not-provisioned"
+            k for k, v in report["stages"].items() if isinstance(v, dict) and "median_ms" in v
         ),
-        "disclosed_unprovisioned": sorted(
-            k for k, v in report["stages"].items() if isinstance(v, dict) and v.get("status") == "not-provisioned"
+        "disclosed_unmeasured": sorted(
+            k
+            for k, v in report["stages"].items()
+            if isinstance(v, dict) and v.get("status") in ("not-provisioned", "provisioned-unmeasured")
         ),
         "errored": sorted(
             k for k, v in report["stages"].items() if isinstance(v, dict) and v.get("status") == "error"
@@ -269,13 +297,19 @@ def markdown_table(report: dict[str, Any]) -> str:
     for name, stage in report["stages"].items():
         if stage.get("status") == "not-provisioned":
             lines.append(f"| {name} | not provisioned (maintainer-gated asset) |")
+        elif stage.get("status") == "provisioned-unmeasured":
+            lines.append(f"| {name} | provisioned but unmeasured (disclosed) |")
         elif stage.get("status") == "error":
             lines.append(f"| {name} | ERROR: {stage.get('error', 'unknown')} |")
+        elif "median_ms" not in stage:
+            lines.append(f"| {name} | unmeasured (disclosed) |")
         else:
             lines.append(
                 f"| {name} | median {stage['median_ms']:.1f} ms "
                 f"(min {stage['min_ms']:.1f} / max {stage['max_ms']:.1f} over "
-                f"{stage['successful']} runs) |"
+                f"{stage['successful']} runs)"
+                + (f", {stage['failed']} FAILED" if stage.get("failed") else "")
+                + " |"
             )
     return "\n".join(lines)
 
@@ -294,7 +328,7 @@ def do_run(args: argparse.Namespace) -> int:
     print(
         "[bench-gate] run complete: "
         f"measured={', '.join(report['summary']['measured']) or 'none'}; "
-        f"disclosed={', '.join(report['summary']['disclosed_unprovisioned']) or 'none'}"
+        f"disclosed={', '.join(report['summary']['disclosed_unmeasured']) or 'none'}"
     )
     return 0
 
@@ -302,6 +336,14 @@ def do_run(args: argparse.Namespace) -> int:
 def do_gate(args: argparse.Namespace) -> int:
     report = run_bench(args.iterations)
     if args.rebaseline:
+        errored = report["summary"]["errored"]
+        if errored:
+            print(
+                f"[bench-gate] FAIL: refusing to rebaseline over errored stages: "
+                f"{', '.join(errored)}",
+                file=sys.stderr,
+            )
+            return 1
         BASELINE_PATH.write_text(json.dumps(report, indent=2), encoding="utf-8")
         print(f"[bench-gate] rebaselined: {BASELINE_PATH}")
         return 0
@@ -311,14 +353,20 @@ def do_gate(args: argparse.Namespace) -> int:
     baseline = json.loads(BASELINE_PATH.read_text(encoding="utf-8"))
     if baseline.get("host", {}).get("host_fingerprint") != report["host"]["host_fingerprint"]:
         print(
-            "[bench-gate] SKIP: baseline was recorded on a different host "
+            "[bench-gate] SKIP (exit 2): baseline was recorded on a different host "
             f"({baseline.get('host', {}).get('host_fingerprint')!r}); "
             "not comparing, not rewriting. Use --rebaseline explicitly to adopt this host."
         )
-        return 0
+        return 2
     failures: list[str] = []
-    for stage, stats in report["stages"].items():
-        base = baseline.get("stages", {}).get(stage, {})
+    baseline_stages = baseline.get("stages", {})
+    stage_names = sorted(set(baseline_stages) | set(report["stages"]))
+    for stage in stage_names:
+        stats = report["stages"].get(stage, {})
+        base = baseline_stages.get(stage, {})
+        if not stats:
+            failures.append(f"{stage}: present in baseline but absent from this run (dropped stage?)")
+            continue
         if stats.get("status") == "not-provisioned" or base.get("status") == "not-provisioned":
             continue
         if stats.get("status") == "error" or "median_ms" not in stats:
@@ -326,6 +374,12 @@ def do_gate(args: argparse.Namespace) -> int:
             continue
         if "median_ms" not in base:
             failures.append(f"{stage}: no baseline median")
+            continue
+        if stats.get("failed"):
+            failures.append(
+                f"{stage}: {stats['failed']} of {stats['iterations']} iterations failed — "
+                "median over survivors is not a trustworthy comparison"
+            )
             continue
         if not within_tolerance(stats["median_ms"], base["median_ms"]):
             drift = (stats["median_ms"] - base["median_ms"]) / base["median_ms"] * 100.0
@@ -351,9 +405,22 @@ def do_selftest() -> int:
         if not ok:
             failures.append(name)
 
-    # derivation formula (knob + clamp + fallbacks) — mirrors the frozen spec
+    # derivation formula (knob + clamp + fallbacks) — mirrors the frozen spec.
+    # psutil is optional here (the derive falls back to os.cpu_count without
+    # it); the physical-shape cases that need it are skipped when absent.
+    try:
+        import psutil  # noqa: F401 - mock target
+        psutil_available = True
+    except ImportError:
+        psutil_available = False
+
     def derived_under(raw: str | None, physical: int | None, logical: int | None) -> int:
         import psutil
+
+        # Alias the outer counts: the psutil-mock kwarg is named `logical`
+        # (matching psutil's signature) and would shadow the outer logical
+        # count inside the closures below.
+        logical_count = logical
 
         saved = os.environ.get("OMSAT_NUM_THREADS")
         if raw is None:
@@ -362,10 +429,10 @@ def do_selftest() -> int:
             os.environ["OMSAT_NUM_THREADS"] = raw
 
         def fake_logical():
-            return logical
+            return logical_count
 
         def fake_physical(logical: bool = True):
-            return physical if not logical else physical
+            return physical if not logical else logical_count
 
         try:
             with mock.patch.object(psutil, "cpu_count", side_effect=fake_physical), mock.patch(
@@ -382,6 +449,7 @@ def do_selftest() -> int:
         (None, 10, 16, 8),   # 16 logical / 10 physical -> clamp 8
         (None, 4, 4, 4),     # small host stays at physical
         (None, 2, 4, 2),     # floor respected
+        (None, 2, 16, 2),    # physical-first discriminator: logical-first would give 8
         (None, 1, 2, 2),     # floor lifts a 1-core host
         (None, None, None, 2),  # nothing measurable -> floor
         ("3", 10, 16, 3),    # explicit knob wins
@@ -392,6 +460,10 @@ def do_selftest() -> int:
         ("-1", 10, 16, 8),   # negative knob falls through
     ]
     for raw, physical, logical, expected in cases:
+        if not psutil_available and physical is not None:
+            # physical-shape cases need psutil to mock; the derive falls back
+            # to the logical count without it, so skip rather than mis-assert.
+            continue
         got = derived_under(raw, physical, logical)
         check(f"derivation({raw!r}, {physical}p/{logical}l) = {got} != {expected}", got == expected)
 
@@ -423,11 +495,11 @@ def do_selftest() -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="OMSAT benchmark gate (issue #25)")
-    parser.add_argument("--selftest", action="store_true", help="deterministic stdlib-only selftest (writes nothing)")
+    parser.add_argument("--selftest", action="store_true", help="deterministic selftest, writes nothing (stdlib + optional psutil)")
     parser.add_argument("--run", action="store_true", help="measure what this host supports")
     parser.add_argument("--gate", action="store_true", help="compare against scripts/bench-baseline.json at ±10%")
     parser.add_argument("--rebaseline", action="store_true", help="with --gate: write a new baseline explicitly")
-    parser.add_argument("--iterations", type=int, default=10, help="iterations per timed stage")
+    parser.add_argument("--iterations", type=int, default=30, help="iterations per timed stage (baseline recorded at 30)")
     parser.add_argument("--output", help="write the run report JSON here")
     parser.add_argument("--markdown", action="store_true", help="print the markdown table")
     args = parser.parse_args(argv)

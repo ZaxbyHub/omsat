@@ -291,7 +291,7 @@ function withErrorBoundary<A extends unknown[], T>(
 // The stale placeholder constant that used to sit here is gone: the pin of
 // record is EXPECTED_PYTHON_WORKER_HASH below, rewritten by
 // scripts/inject-worker-hash.js (PIN_PATTERN matches this exact declaration).
-const EXPECTED_PYTHON_WORKER_HASH = "886d7104e6f987b73f0354e705958352bae58b70bb8b293e3584a9d5b67b1ef2";
+const EXPECTED_PYTHON_WORKER_HASH = "9d770cb781ba925f024cbfd990a07e5c6422ea2ddb77c8d57a3018d8093815bd";
 
 // Helper function to verify Python worker script integrity
 async function verifyWorkerScriptIntegrity(
@@ -1265,6 +1265,19 @@ function removePidRecordIfCurrent(pid: number): void {
 	}
 }
 
+
+function deriveThreadCount(): number {
+	const raw = process.env.OMSAT_NUM_THREADS;
+	if (raw !== undefined && /^[1-9][0-9]*$/.test(raw.trim())) {
+		// Strict whole-string positive-int parse (matches the Python side:
+		// parseInt would accept "3.7"/"3abc", diverging from int(raw)).
+		return Number.parseInt(raw, 10);
+	}
+	return Math.max(2, Math.min(cpus().length, 8));
+}
+
+const DERIVED_THREADS = deriveThreadCount();
+
 /**
  * The injected spawn routine (issue #36): the full base spawn flow, ending in
  * an atomic session adoption via the worker-state context. The prologue, the
@@ -1273,26 +1286,6 @@ function removePidRecordIfCurrent(pid: number): void {
  * synchronous post-spawn registration block (no await between spawn and the
  * error/close handler registrations) are preserved verbatim in shape.
  */
-// Issue #25 (F-090): the worker thread budget is CPU-derived — the literal
-// two-thread pins this block once carried froze every host at 2/1 threads and
-// made the worker's own adaptive default unreachable. One derivation, one
-// knob: main resolves max(2, min(logical_cores, 8)), honors OMSAT_NUM_THREADS,
-// and exports the RESOLVED value to the worker, which applies the same
-// formula to its pool pins and OpenVINO tables. INTER_OP stays 1 (inter-op
-// parallelism degrades single-stream latency for this workload).
-function deriveThreadCount(): number {
-	const raw = process.env.OMSAT_NUM_THREADS;
-	if (raw !== undefined && raw.trim() !== "") {
-		const parsed = Number.parseInt(raw, 10);
-		if (Number.isInteger(parsed) && parsed >= 1) {
-			return parsed;
-		}
-	}
-	return Math.max(2, Math.min(cpus().length, 8));
-}
-
-const DERIVED_THREADS = deriveThreadCount();
-
 async function spawnWorkerRoutine(ctx: SpawnRoutineContext): Promise<void> {
 	shouldRestartWorker = true;
 	backendReady = false;
@@ -1377,7 +1370,7 @@ async function spawnWorkerRoutine(ctx: SpawnRoutineContext): Promise<void> {
 			PYTHONUNBUFFERED: "1", // belt-and-suspenders with -u flag
 			PYTHONUTF8: "1", // Force UTF-8 file I/O on Windows (fixes charmap error reading tokenizer.json)
 			// Issue #25 (F-090): CPU-derived pool budget (was frozen at 2/2/2/2/2/1).
-			// INTER_OP stays 1 — deliberate constant, see deriveThreadCount below.
+			// INTER_OP stays 1 — deliberate constant, see deriveThreadCount above.
 			OMP_NUM_THREADS: String(DERIVED_THREADS), // OpenMP thread pool (numpy, scipy)
 			MKL_NUM_THREADS: String(DERIVED_THREADS), // Intel MKL thread pool
 			TBB_NUM_THREADS: String(DERIVED_THREADS), // Intel TBB — controls OpenVINO JIT worker count

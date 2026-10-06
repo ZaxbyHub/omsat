@@ -1964,9 +1964,6 @@ def _load_sherpa_model() -> None:
             f"sherpa-onnx package not installed: {e}. "
             f"Run: pip install sherpa-onnx>=1.12.21"
         ) from e
-    # Issue #39 (F-087): a set-but-empty SHERPA_NUM_THREADS used to crash the
-    # loader with ValueError on int(""); guard the parse and fall back to the
-    # derived default (thread-count DERIVATION itself is owned by issue #25).
     _raw_threads = os.getenv("SHERPA_NUM_THREADS")
     # Issue #39 (F-087): a set-but-empty SHERPA_NUM_THREADS used to crash the
     # loader with ValueError on int(""); guard the parse and fall back to the
@@ -1979,10 +1976,14 @@ def _load_sherpa_model() -> None:
     else:
         try:
             num_threads = int(_raw_threads)
+            if num_threads < 1:
+                # Same family as F-087: int('0') parses fine but is not a
+                # valid thread count; fall back like the invalid case.
+                raise ValueError(num_threads)
         except ValueError:
             num_threads = derive_thread_count()
             logger.warning(
-                f"Ignoring non-numeric SHERPA_NUM_THREADS={_raw_threads!r}; "
+                f"Ignoring invalid SHERPA_NUM_THREADS={_raw_threads!r}; "
                 f"using derived default ({num_threads})"
             )
     _emit_progress(50, f"Building recognizer (num_threads={num_threads})...")
