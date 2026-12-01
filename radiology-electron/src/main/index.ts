@@ -68,6 +68,7 @@ import { electronApp, is, optimizer } from "@electron-toolkit/utils";
 import type { IpcMainInvokeEvent } from "electron";
 import icon from "../../resources/icon.png?asset";
 import { MAX_AUDIO_FRAME_BYTES } from "../shared/protocol-limits";
+import { isKeepRange, keepRangePayload, type KeepRange } from "../shared/keep-range";
 
 // Single-instance lock (issue #37 F-006): a second instance must never race
 // the first for the worker.pid session, the model worker, or the microphone.
@@ -291,7 +292,7 @@ function withErrorBoundary<A extends unknown[], T>(
 // The stale placeholder constant that used to sit here is gone: the pin of
 // record is EXPECTED_PYTHON_WORKER_HASH below, rewritten by
 // scripts/inject-worker-hash.js (PIN_PATTERN matches this exact declaration).
-const EXPECTED_PYTHON_WORKER_HASH = "9d770cb781ba925f024cbfd990a07e5c6422ea2ddb77c8d57a3018d8093815bd";
+const EXPECTED_PYTHON_WORKER_HASH = "e35d8eb9143f6018be199f7472eaddcbe4719c2f6c90f861717627e9364fa66c";
 
 // Helper function to verify Python worker script integrity
 async function verifyWorkerScriptIntegrity(
@@ -1954,11 +1955,15 @@ const handleStartRecordingWithErrorBoundary = withErrorBoundary(async () => {
  *
  * @param {IpcMainInvokeEvent} event - IPC invoke event (not directly used)
  * @param {Uint8Array} audioBuffer - Audio data as Uint8Array (WAV format)
+ * @param {KeepRange} [keepRange] - For an overlapping window: the span whose
+ *   words this request owns (validated by the IPC handler; forwarded to the
+ *   worker in the audio header payload)
  * @returns {Promise<TranscribeResponse>} Transcription result with text, confidence, or error
  */
 async function handleTranscribe(
 	_event: IpcMainInvokeEvent,
 	audioBuffer: Uint8Array,
+	keepRange?: KeepRange,
 ): Promise<TranscriptionResponse> {
 	const result = await workerState.withInFlightSlot(async () => {
 		// SECURITY: Validate audio buffer size (max 100MB) — BEFORE any spawn
@@ -2047,7 +2052,10 @@ async function handleTranscribe(
 			// type-level seam only: WorkerChild.stdin is deliberately minimal in
 			// worker-state.ts, while the runtime object is the real spawned
 			// ChildProcess's Writable stdin.)
-			await writeToWorkerStdin(worker.stdin as NodeJS.WritableStream, encodeAudioHeader(pending.id, buffer.length));
+			await writeToWorkerStdin(
+				worker.stdin as NodeJS.WritableStream,
+				encodeAudioHeader(pending.id, buffer.length, keepRange ? keepRangePayload(keepRange) : undefined),
+			);
 			await writeToWorkerStdin(worker.stdin as NodeJS.WritableStream, buffer);
 		} catch (writeErr) {
 			clearTimeout(requestTimer);
@@ -2470,7 +2478,7 @@ app.whenReady().then(async () => {
 	registerIpcHandler("omsat:stopRecording", () => ({ success: true }));
 
 	// Transcribe audio - with input validation and error boundary
-	registerIpcHandler("omsat:transcribeAudio", async (event, audioBuffer) => {
+	registerIpcHandler("omsat:transcribeAudio", async (event, audioBuffer, keepRange) => {
 		// Validate input — Uint8Array ONLY (issue #36): a BigInt64Array or
 		// DataView previously passed the wide any-view gate and
 		// threw inside Buffer.from, leaking an in-flight slot permanently.
@@ -2478,7 +2486,15 @@ app.whenReady().then(async () => {
 			console.warn("[Security] Invalid transcribeAudio input");
 			return { error: "INVALID_AUDIO" };
 		}
-		return await handleTranscribeWithErrorBoundary(event, audioBuffer);
+		// Optional keep range for an overlapping window: exact shape only, so
+		// nothing but two numbers reaches the worker header.
+		if (keepRange !== undefined && !isKeepRange(keepRange)) {
+			console.warn("[Security] Invalid transcribeAudio keep range");
+			return { error: "INVALID_AUDIO" };
+		}
+		return keepRange === undefined
+			? await handleTranscribeWithErrorBoundary(event, audioBuffer)
+			: await handleTranscribeWithErrorBoundary(event, audioBuffer, keepRange);
 	});
 
 	// Get backend info

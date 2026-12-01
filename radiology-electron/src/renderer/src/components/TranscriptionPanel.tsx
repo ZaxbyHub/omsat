@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useAppStore } from '../stores/appStore';
 
 export function TranscriptionPanel() {
-  const { transcript, setTranscript, isProcessingChunk, clearArmed, requestClear, recorderNotice } = useAppStore();
+  const { transcript, draftText, setTranscript, isProcessingChunk, clearArmed, requestClear, recorderNotice } = useAppStore();
   const [copied, setCopied] = useState(false);
 
   // The clear arm is fresh-mount-scoped UI state (issue #18 plan, critic
@@ -88,6 +88,19 @@ export function TranscriptionPanel() {
             spellCheck={false}
           />
         </div>
+
+        {/* Live draft of the audio since the last committed window: greyed,
+            outside the editable transcript, and replaced as each window
+            commits (about every 18 s). */}
+        {draftText && (
+          <p
+            data-testid="draft-text"
+            aria-label="Draft, not yet final"
+            className="mt-2 text-sm italic text-text-secondary whitespace-pre-wrap font-mono"
+          >
+            {draftText}
+          </p>
+        )}
 
         {/* Footer — word count + processing indicator */}
         <div className="flex items-center justify-between mt-4 pt-4 border-t border-border-color">

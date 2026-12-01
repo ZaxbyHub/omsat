@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { BackendInfo, BackendStatus, InferenceResult, VocabularyData } from './electronAPI'
+import type { BackendInfo, BackendStatus, InferenceResult, KeepRange, VocabularyData } from './electronAPI'
 
 // Channels the main process actually emits via webContents.send (issue #14:
 // the three never-emitted entries — audio-level, transcription-chunk,
@@ -17,8 +17,10 @@ const api = {
 
   getBackendStatus: (): Promise<BackendStatus> => ipcRenderer.invoke('omsat:getBackendStatus'),
 
-  transcribeAudio: (audioBuffer: Uint8Array): Promise<InferenceResult> =>
-    ipcRenderer.invoke('omsat:transcribeAudio', audioBuffer),
+  transcribeAudio: (audioBuffer: Uint8Array, keepRange?: KeepRange): Promise<InferenceResult> =>
+    keepRange === undefined
+      ? ipcRenderer.invoke('omsat:transcribeAudio', audioBuffer)
+      : ipcRenderer.invoke('omsat:transcribeAudio', audioBuffer, keepRange),
 
   addVocabularyTerm: (spoken: string, correct: string): Promise<void> =>
     ipcRenderer.invoke('omsat:addVocabularyTerm', spoken, correct),

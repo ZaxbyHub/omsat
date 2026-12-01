@@ -1,0 +1,38 @@
+// Joining a new chunk's text onto the transcript. The worker renders MedASR's
+// spoken formatting commands, so a chunk can begin with punctuation ("{period}"
+// said right after a chunk boundary) or a line break ("{new paragraph}"). Those
+// attach directly to the previous text; ordinary words get one separating space.
+
+const ATTACHES_TO_PREVIOUS = /^[.,;:?!)/\n]/;
+const OPENS_TO_NEXT = /[(/]$/;
+const LEADING_MARKS = /^([.,;:?!]+)[ \t]*/;
+const SENTENCE_END = '.?!';
+
+export function chunkSeparator(previous: string, next: string): string {
+  if (!previous || !next) return '';
+  if (/\s$/.test(previous)) return '';
+  if (OPENS_TO_NEXT.test(previous)) return '';
+  if (ATTACHES_TO_PREVIOUS.test(next)) return '';
+  return ' ';
+}
+
+/** The transcript after appending `next`. When both sides of the seam carry a
+ * mark (the model wrote it at the end of one chunk and the spoken command
+ * again at the start of the next), one mark is kept: a sentence end beats a
+ * comma, colon or semicolon. */
+export function joinTranscript(previous: string, next: string): string {
+  let body = next.replace(/^[ \t]+/, '');
+  const trimmed = previous.replace(/[ \t]+$/, '');
+  const tail = trimmed.slice(-1);
+  const lead = LEADING_MARKS.exec(body);
+  if (lead && tail && '.,;:?!'.includes(tail)) {
+    const incoming = lead[1][0];
+    body = body.slice(lead[0].length);
+    if (SENTENCE_END.includes(incoming) && !SENTENCE_END.includes(tail)) {
+      previous = trimmed.slice(0, -1) + incoming;
+    }
+  }
+  if (!body) return previous;
+  return previous + chunkSeparator(previous, body) + body;
+}
+

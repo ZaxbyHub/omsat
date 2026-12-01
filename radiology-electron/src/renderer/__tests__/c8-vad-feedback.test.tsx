@@ -15,15 +15,17 @@
  *     numeric store field keyed vad/silence/quiet that is > 0.
  *
  * Mechanics: REAL App + REAL store + REAL hook under fake timers
- * (setTimeout/setInterval/Date faked; microtasks untouched). One silent
- * (all-zero) onaudioprocess delivery is made after crossing the 8 s chunk
- * boundary; the clock is then advanced 2 s so a debounced status can land.
+ * (setTimeout/setInterval/Date faked; microtasks untouched). One full 20 s
+ * window of silent (all-zero) audio is delivered through onaudioprocess (the
+ * window schedule is counted in samples); the clock is then advanced 2 s so a
+ * debounced status can land.
  * AudioVisualizer/SettingsPanel are stubbed (not under test; rAF absent in
  * jsdom / enumeration noise).
  */
 import { test, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import { useAppStore } from '../src/stores/appStore';
+import { feedFirstWindow } from './windowFeed';
 
 vi.mock('../src/components/AudioVisualizer', () => ({ AudioVisualizer: () => null }));
 vi.mock('../src/components/SettingsPanel', () => ({ SettingsPanel: () => null }));
@@ -143,12 +145,11 @@ test('vad-silent chunk produces visible feedback (not a silent vanish)', async (
   const processor = context?.scriptProcessors?.[0];
   expect(processor?.onaudioprocess, 'C8: setup — ScriptProcessor handler not installed').toBeTruthy();
 
-  // Cross the 8 s chunk boundary and deliver ONE SILENT callback (all zeros).
-  vi.setSystemTime(Date.now() + 8010);
+  // Deliver one full window of SILENT audio (all zeros: rms 0 < 0.01).
   act(() => {
-    const silent = new Float32Array(4096); // rms 0 < 0.01 -> VAD-silent
-    processor.onaudioprocess!({ inputBuffer: { getChannelData: () => silent } });
+    feedFirstWindow(processor, 0);
   });
+  await act(async () => { await drainMicrotasks(); });
 
   // Guard (GREEN at base, pins half of the contract): a silent chunk must
   // not be sent to the transcription backend.

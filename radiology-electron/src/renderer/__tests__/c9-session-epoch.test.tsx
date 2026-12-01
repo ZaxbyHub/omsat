@@ -11,14 +11,15 @@
  *
  * Mechanics: REAL App + REAL store + REAL hook under fake timers
  * (setTimeout/setInterval/Date faked; microtasks untouched). Start a real
- * recording against the fake audio graph, cross the 8 s chunk boundary with
- * one LOUD callback so a flush fires against a DEFERRED transcribeAudio
- * promise, clear via 'New Session' (two clicks: arm + confirm), then resolve
+ * recording against the fake audio graph, deliver one full 20 s window of LOUD
+ * audio so the window commits against a DEFERRED transcribeAudio promise
+ * (drafts, open-ended keep range, resolve at once and are not under test), clear via 'New Session' (two clicks: arm + confirm), then resolve
  * the deferred with {text: 'LATE TEXT'} and settle.
  */
 import { test, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import { useAppStore } from '../src/stores/appStore';
+import { feedFirstWindow, fullWindowCalls } from './windowFeed';
 
 vi.mock('../src/components/AudioVisualizer', () => ({ AudioVisualizer: () => null }));
 vi.mock('../src/components/SettingsPanel', () => ({ SettingsPanel: () => null }));
@@ -103,11 +104,12 @@ beforeEach(() => {
   // The chunk transcription stays pending until the test resolves it.
   resolveTranscription = null;
   (window as any).electronAPI = {
-    transcribeAudio: vi.fn(
-      () =>
-        new Promise<{ text: string }>((resolve) => {
-          resolveTranscription = resolve;
-        })
+    transcribeAudio: vi.fn((_wav: Uint8Array, keep?: { keepToS: number | null }) =>
+      keep?.keepToS === null
+        ? Promise.resolve({ text: '' })
+        : new Promise<{ text: string }>((resolve) => {
+            resolveTranscription = resolve;
+          })
     ),
     startRecording: vi.fn(async () => undefined),
     stopRecording: vi.fn(async () => undefined),
@@ -145,15 +147,14 @@ test('test_late_result_after_clear_is_dropped', async () => {
   const processor = context?.scriptProcessors?.[0];
   expect(processor?.onaudioprocess, 'C9: setup — ScriptProcessor handler not installed').toBeTruthy();
 
-  // Cross the 8 s boundary with ONE loud callback -> a flush fires and the
-  // chunk's transcribeAudio promise stays pending (deferred).
-  vi.setSystemTime(Date.now() + 8010);
+  // One full loud window -> the window commits and its transcribeAudio
+  // promise stays pending (deferred).
   act(() => {
-    const loud = new Float32Array(4096).fill(0.5);
-    processor.onaudioprocess!({ inputBuffer: { getChannelData: () => loud } });
+    feedFirstWindow(processor);
   });
+  await act(async () => { await drainMicrotasks(); });
   const transcribeAudio = (window as any).electronAPI.transcribeAudio as ReturnType<typeof vi.fn>;
-  expect(transcribeAudio, 'C9: setup — the loud flush must have sent one chunk').toHaveBeenCalledTimes(1);
+  expect(fullWindowCalls(transcribeAudio), 'C9: setup — the loud window must have been sent').toHaveLength(1);
 
   // While the chunk is in flight, clear the session via the armed
   // 'New Session' button (arm click + confirm click within the 3 s window).

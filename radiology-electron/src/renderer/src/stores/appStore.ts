@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import { joinTranscript } from '../lib/transcriptJoin';
 
 interface BackendInfo {
   runtime: string;
@@ -22,6 +23,9 @@ export interface BackendProgress {
 
 interface AppState {
   transcript: string;
+  // Live draft of the audio since the last committed window: shown greyed
+  // under the transcript, never part of it, replaced when the window commits.
+  draftText: string;
   // Authoritative recording truth. `recordingStatus` carries the finer
   // starting/stopping states for the UI; BOTH are written by the same
   // writers (issue #18, F-055/F-056 — a single source of truth for
@@ -55,6 +59,7 @@ interface AppState {
   // Actions
   setTranscript: (text: string) => void;
   appendTranscript: (text: string) => void;
+  setDraftText: (text: string) => void;
   setRecording: (recording: boolean) => void;
   setRecordingStatus: (status: RecordingStatus) => void;
   /** Store-level toggle decision (issue #18, F-056): rejects re-entry while
@@ -97,6 +102,7 @@ export const useAppStore = create<AppState>()(
   persist(
     (set, get) => ({
       transcript: '',
+      draftText: '',
       isRecording: false,
       recordingStatus: 'idle',
       isProcessingChunk: false,
@@ -121,10 +127,15 @@ export const useAppStore = create<AppState>()(
       setTranscript: (text) =>
         set((state) => ({
           transcript: text,
+          draftText: text === '' && state.transcript !== '' ? '' : state.draftText,
           sessionEpoch:
             text === '' && state.transcript !== '' ? state.sessionEpoch + 1 : state.sessionEpoch,
         })),
-      appendTranscript: (text) => set((state) => ({ transcript: state.transcript + text })),
+      // One space between word chunks; none before a chunk that opens with
+      // punctuation or a line break rendered from a spoken command.
+      appendTranscript: (text) =>
+        set((state) => ({ transcript: joinTranscript(state.transcript, text) })),
+      setDraftText: (text) => set({ draftText: text }),
       // Legacy combined writer, kept for callers/tests that only know the
       // boolean: terminal states of the FSM in one write. This is ALSO the
       // toggle latch's release point — every start/stop path (success or
@@ -165,6 +176,7 @@ export const useAppStore = create<AppState>()(
       clearSession: () =>
         set((state) => ({
           transcript: '',
+          draftText: '',
           sessionEpoch: state.sessionEpoch + 1,
           clearArmed: false,
         })),

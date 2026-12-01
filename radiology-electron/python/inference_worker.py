@@ -14,6 +14,7 @@ import ntpath
 import json
 import time
 import logging
+import math
 import re
 import shutil
 import gc
@@ -3106,30 +3107,393 @@ def cleanup_asr_artifacts(text: str) -> str:
     return text
 
 
+# Stages 2 and 3 are OFF by default. Measured on real dictation (Corti
+# med-dictate, 24 notes, 65.8 min) they made 173 correct->wrong rewrites for 41
+# fixes and cut medical-term recall from 88.3% to 78.7% — e.g. "or" -> "operating
+# room", "atraumatic" -> "traumatic", "spondylosis" -> "spondylitis", US -> British
+# spellings. MedASR already writes clinical vocabulary; a general-purpose
+# dictionary only pulls correct terms toward its own entries. Set
+# OMSAT_ABBREVIATIONS=1 / OMSAT_SPELL_CORRECT=1 to re-enable for experiments.
+def _env_flag(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+ENABLE_ABBREVIATION_EXPANSION = _env_flag("OMSAT_ABBREVIATIONS")
+ENABLE_SPELL_CORRECTION = _env_flag("OMSAT_SPELL_CORRECT")
+
+# MedASR emits a format token for each spoken formatting command
+# ("comma" -> "{comma}", "new paragraph" -> "{new paragraph}") and wraps
+# recognised section headers in brackets ("[FINDINGS]").
+_FORMAT_TOKENS = {
+    "period": ".",
+    "full stop": ".",
+    "comma": ",",
+    "colon": ":",
+    "semicolon": ";",
+    "question mark": "?",
+    "exclamation mark": "!",
+    "exclamation point": "!",
+    "newline": "\n",
+    "new line": "\n",
+    "new paragraph": "\n\n",
+    "newparagraph": "\n\n",
+    "hyphen": "-",
+    "dash": "-",  # rendered as a spaced " - " unless it opens a line (bullet)
+    "slash": "/",
+    "open parenthesis": "(",
+    "close parenthesis": ")",
+    "open paren": "(",
+    "close paren": ")",
+}
+_FORMAT_TOKEN_RE = re.compile(r"\{\s*([^{}]*?)\s*\}")
+_SECTION_HEADER_RE = re.compile(r"\[\s*([A-Za-z][A-Za-z0-9 /&'-]*?)\s*\]")
+_SMALL_WORDS = {"and", "or", "of", "for", "the", "to", "in", "on", "with", "a", "an"}
+_HEADER_ACRONYMS = {"HEENT", "COPD", "PERRLA", "MRI", "EKG", "ECG", "CBC", "BMP", "CMP", "ICU"}
+# An 8 s chunk boundary can split a token: "... {new" | "line} ...".
+# Fragments are bounded (a token name is at most two words, a header tail at
+# most three) so a stray bracket can never swallow a run of real words.
+_LEADING_TOKEN_TAIL_RE = re.compile(r"^\s*([A-Za-z]+(?: [A-Za-z]+)?)\s*\}")
+_TRAILING_TOKEN_HEAD_RE = re.compile(r"\{\s*([A-Za-z]*(?: [A-Za-z]*)?)$")
+_LEADING_HEADER_TAIL_RE = re.compile(r"^\s*[A-Z][A-Z/&'-]*(?: [A-Z][A-Z/&'-]*){0,2}\]")
+
+
+def _title_header(name: str) -> str:
+    words = name.split()
+    out = []
+    for i, w in enumerate(words):
+        lw = w.lower()
+        if i > 0 and lw in _SMALL_WORDS:
+            out.append(lw)
+        elif w.isupper() and (w in _HEADER_ACRONYMS or (len(w) <= 3 and lw not in _SMALL_WORDS)):
+            out.append(w)  # HPI, ROS, CT, HEENT keep their acronym form
+        else:
+            out.append(lw.capitalize())
+    return " ".join(out)
+
+
+def _repair_split_tokens(text: str) -> str:
+    """Mend format tokens cut by a chunk boundary.
+
+    A leading "line}" is the tail of "{new line}" and becomes that token. When
+    the tail fits tokens that render differently, an exact name wins ("colon}"
+    is colon, not semicolon) and "...sis}" reads as an opening parenthesis;
+    otherwise the fragment is dropped. Words that are not the tail of any token
+    are kept. A trailing "{new" (prefix of a known token) is dropped: the next
+    chunk carries the rest. A leading "RY]" is the tail of a split header.
+    """
+    names = list(_FORMAT_TOKENS)
+
+    def _lead(m: "re.Match[str]") -> str:
+        frag = " ".join(m.group(1).lower().split())
+        hits = [n for n in names if n.endswith(frag) or n.replace(" ", "").endswith(frag.replace(" ", ""))]
+        if not hits:
+            return f"{m.group(1)} "
+        marks = {_FORMAT_TOKENS[n] for n in hits}
+        if len(marks) == 1:
+            return f"{{{hits[0]}}}"
+        if frag in _FORMAT_TOKENS:
+            return f"{{{frag}}}"
+        if marks == {"(", ")"}:
+            return "{open parenthesis}"
+        return " "
+
+    def _trail(m: "re.Match[str]") -> str:
+        frag = " ".join(m.group(1).lower().split())
+        return "" if any(n.startswith(frag) for n in names) else f" {m.group(1)}"
+
+    text = _LEADING_TOKEN_TAIL_RE.sub(_lead, text, count=1)
+    text = _TRAILING_TOKEN_HEAD_RE.sub(_trail, text, count=1)
+    return _LEADING_HEADER_TAIL_RE.sub(" ", text, count=1)
+
+
+def render_format_tokens(text: str) -> str:
+    """Turn MedASR format tokens and section headers into written form.
+
+    "{comma}" -> ",", "{new paragraph}" -> blank line, "[FINDINGS] {colon}" ->
+    "Findings:". An unknown "{word}" keeps its inner text (content is never
+    dropped); stray brackets left by an unclosed header are removed. Sentence
+    starts (after . ? ! or a line break) are capitalised.
+    """
+    if not text:
+        return text
+
+    def _token(m: "re.Match[str]") -> str:
+        name = " ".join(m.group(1).lower().split())
+        mark = _FORMAT_TOKENS.get(name)
+        if mark is None:
+            return f" {m.group(1)} " if m.group(1) else " "
+        if mark in ("\n", "\n\n"):
+            return f"\x00{mark}\x00"
+        return f"\x01{mark}\x01"
+
+    def _header(m: "re.Match[str]") -> str:
+        return f" \x02{_title_header(m.group(1))}\x03 "
+
+    text = _repair_split_tokens(text)
+    text = _SECTION_HEADER_RE.sub(_header, text)
+    text = text.replace("[", " ").replace("]", " ")
+    text = _FORMAT_TOKEN_RE.sub(_token, text)
+    text = text.replace("{", " ").replace("}", " ")
+    # A header is followed by a colon unless the speaker already said one.
+    text = re.sub(r"\x02([^\x02\x03]*)\x03(?!\s*\x01:\x01)", r"\1:", text)
+    text = text.replace("\x02", "").replace("\x03", "")
+    # Line breaks: no spaces around them.
+    text = re.sub(r"[ \t]*\x00(\n+)\x00[ \t]*", r"\1", text)
+    # Attach punctuation: no space before . , : ; ? ! ) and after (
+    text = re.sub(r"[ \t]*\x01([.,:;?!)])\x01", r"\1", text)
+    text = re.sub(r"\x01\(\x01\s*", "(", text)
+    text = re.sub(r"[ \t]*\x01/\x01[ \t]*", "/", text)
+    # A spoken hyphen at a line start is a list bullet. Elsewhere it is kept
+    # as a spaced dash: "follow - up" and "related - will evaluate" cannot be
+    # told apart from the tokens, and gluing the second changes its meaning.
+    text = re.sub(r"(^|\n)[ \t]*\x01-\x01[ \t]*", r"\1- ", text)
+    text = re.sub(r"[ \t]*\x01-\x01[ \t]*", " - ", text)
+    # A dash directly before a mark adds nothing (and "word-." would let
+    # cleanup_asr_artifacts delete the word).
+    text = re.sub(r"[ \t]+-[ \t]*(?=[.,;:?!])", "", text)
+    # A mark said just after a line break belongs before it.
+    text = re.sub(r"(\n+)[ \t]*([.,;:?!])", r"\2\1", text)
+    # Repeated or stacked punctuation from a doubled command: "., " -> "."
+    text = re.sub(r"([,;:])(?=[.?!])", "", text)
+    text = re.sub(r"([.,;:?!])\1+", r"\1", text)
+    text = re.sub(r"[ \t]+", " ", text)
+    text = re.sub(r" *\n *", "\n", text)
+    text = re.sub(r"([.,;:?!])(?=[A-Za-z(])", r"\1 ", text)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    # Capitalise sentence starts.
+    text = re.sub(
+        r"((?:^\s*|[.?!]\s+|\n\s*)(?:- )?)([a-z])",
+        lambda m: m.group(1) + m.group(2).upper(),
+        text,
+    )
+    return text.strip(" \t")
+
+
 def postprocess_results(text: str) -> str:
     """Apply post-processing pipeline.
+    Stage 0: Render MedASR format tokens ({comma}, {new paragraph}, [FINDINGS])
     Stage 1: User vocabulary (highest confidence — explicit user mappings)
-    Stage 2: Abbreviation expansion (before spell check to prevent false corrections)
-    Stage 3: Clinical spell correction (SymSpell on already-cleaned text)
+    Stage 2: Abbreviation expansion — off unless OMSAT_ABBREVIATIONS=1
+    Stage 3: Clinical spell correction — off unless OMSAT_SPELL_CORRECT=1
     Stage 4: ASR artifact cleanup (orphan dashes, stutters, formatting)
+    Stages 1-4 run per line so the rendered line breaks survive.
     """
-    # Stage 1 — User vocab (explicit corrections first)
-    user_vocab = load_user_vocab()
-    text = apply_user_vocab(text, user_vocab)
-    # Stage 2 — Abbreviation expansion
-    abbrevs = load_abbreviations()
-    text = expand_abbreviations(text, abbrevs)
-    # Stage 3 — Spell correction (catches remaining typos)
-    text = medical_spell_correct(text)
-    # Stage 4 — Clean up ASR artifacts (orphan dashes, duplicate punctuation, formatting)
-    text = cleanup_asr_artifacts(text)
-    return text
+    text = render_format_tokens(text)
+    # Keys saved by older Training Mode builds can carry the clicked word's
+    # punctuation ("fracture."), which a word-boundary match never hits.
+    user_vocab = {}
+    for wrong, right in load_user_vocab().items():
+        key = wrong.strip(".,;:?!()\"'") if isinstance(wrong, str) else wrong
+        user_vocab.setdefault(key or wrong, right)
+    abbrevs = load_abbreviations() if ENABLE_ABBREVIATION_EXPANSION else {}
+    lines = []
+    for line in text.split("\n"):
+        # Stage 1 — User vocab (explicit corrections first)
+        line = apply_user_vocab(line, user_vocab)
+        # Stage 2 — Abbreviation expansion
+        if ENABLE_ABBREVIATION_EXPANSION:
+            line = expand_abbreviations(line, abbrevs)
+        # Stage 3 — Spell correction
+        if ENABLE_SPELL_CORRECTION:
+            line = medical_spell_correct(line)
+        # Stage 4 — Clean up ASR artifacts (orphan dashes, duplicate punctuation, formatting)
+        lines.append(cleanup_asr_artifacts(line))
+    return "\n".join(lines)
+
+
+# ── Overlapping-window decoding ───────────────────────────────────────────────
+# The renderer sends overlapping windows (20 s every 18 s) and, with each, the
+# span of the window whose words this request owns: from the midpoint of the
+# overlap with the previous window to the midpoint of the overlap with the
+# next. A word belongs to the window in which it STARTS inside that span, so
+# every word is emitted exactly once and never from the edge of a window,
+# where the model has the least context. Spoken commands ("{new paragraph}")
+# and section headers ("[HISTORY OF PRESENT ILLNESS]") decode as several
+# words; they are kept or dropped as one unit, by the start of their first
+# word, so a cut never splits them.
+
+# Longest bracketed unit merged into one: a header of up to five words plus
+# its opening and closing pieces.
+_MAX_BRACKET_UNIT_WORDS = 7
+
+
+def _words_with_starts(tokens: List[str], timestamps: List[float]) -> List[List[Any]]:
+    """Join sub-word tokens into words: a token with a leading space starts a
+    new word, and so does any token after a closing "}" or "]" (the model can
+    run a command straight into the next word, "{new paragraph}Dis", and the
+    two must be kept or dropped on their own starts). Returns
+    [start_seconds, word_text] pairs, text unstripped."""
+    words: List[List[Any]] = []
+    for token, start in zip(tokens, timestamps):
+        if not words or token.startswith(" ") or words[-1][1].rstrip().endswith(("}", "]")):
+            words.append([float(start), token])
+        else:
+            words[-1][1] += token
+    return words
+
+
+def _bracket_units(words: List[List[Any]]) -> List[List[Any]]:
+    """Merge a word that opens "{" or "[" with the words up to its closer.
+    An opener with no closer within _MAX_BRACKET_UNIT_WORDS stays a plain
+    word (format-token rendering already handles stray brackets)."""
+    units: List[List[Any]] = []
+    i = 0
+    while i < len(words):
+        start, text = words[i]
+        stripped = text.strip()
+        closer = {"{": "}", "[": "]"}.get(stripped[:1])
+        if closer and closer not in stripped:
+            end = None
+            for j in range(i + 1, min(len(words), i + _MAX_BRACKET_UNIT_WORDS)):
+                if closer in words[j][1]:
+                    end = j
+                    break
+            if end is not None:
+                merged = " ".join(w[1].strip() for w in words[i : end + 1] if w[1].strip())
+                units.append([start, merged])
+                i = end + 1
+                continue
+        units.append([start, stripped])
+        i += 1
+    return [u for u in units if u[1]]
+
+
+# A word that starts within this of the previous window's last kept word,
+# with the same text, is that word decoded again (the two windows' contexts
+# can move its start by a 40 ms frame across the cut).
+SEAM_DEDUPE_SECONDS = 0.12
+
+
+def _unit_key(text: str) -> str:
+    return re.sub(r"[^0-9a-z]+", "", text.lower())
+
+
+def select_window_units(
+    tokens: List[str],
+    timestamps: List[float],
+    keep_from_s: float,
+    keep_to_s: float,
+    prev_tail: Optional[Tuple[str, float]] = None,
+) -> List[List[Any]]:
+    """The [start, text] units whose first word starts in [keep_from_s,
+    keep_to_s), timestamps measured from the start of the window. prev_tail is
+    the previous window's last kept unit (its key and its start in THIS
+    window's time); a first unit matching it at the seam is dropped."""
+    units = _bracket_units(_words_with_starts(tokens, timestamps))
+    kept = [u for u in units if keep_from_s <= u[0] < keep_to_s]
+    if kept and prev_tail is not None:
+        key, start = prev_tail
+        first = kept[0]
+        if key and _unit_key(first[1]) == key and abs(first[0] - start) <= SEAM_DEDUPE_SECONDS:
+            kept = kept[1:]
+    return kept
+
+
+def select_window_text(
+    tokens: List[str],
+    timestamps: List[float],
+    keep_from_s: float,
+    keep_to_s: float,
+    prev_tail: Optional[Tuple[str, float]] = None,
+) -> str:
+    """The text of the units select_window_units keeps."""
+    return " ".join(
+        text for _, text in select_window_units(tokens, timestamps, keep_from_s, keep_to_s, prev_tail)
+    )
+
+
+def _run_window_inference(
+    audio: np.ndarray,
+    keep_from_s: float,
+    keep_to_s: float,
+    prev_tail: Optional[Tuple[str, float]] = None,
+) -> Dict[str, Any]:
+    """Decode a whole window and return only the words it owns, plus its last
+    kept unit as "tail" ({text: key, start_s}) for the next window's seam
+    dedupe."""
+    if INFERENCE_BACKEND != "sherpa":
+        # The OpenVINO fallback has no token timestamps: decode just the owned
+        # span of audio (a hard cut at the midpoints, like 18 s chunks).
+        lo = max(0, int(keep_from_s * 16000))
+        hi = len(audio) if keep_to_s == float("inf") else min(len(audio), int(keep_to_s * 16000))
+        if hi - lo <= 0:
+            return {"text": "", "confidence": None, "latency_ms": 0}
+        return run_inference(audio[lo:hi])
+    start_time = time.monotonic()
+    try:
+        if audio is None or len(audio) == 0:
+            raise ValueError("Audio array is empty or None")
+        audio = audio.astype(np.float32)
+        if audio.ndim > 1:
+            audio = np.mean(audio, axis=1).astype(np.float32)
+        max_val = np.abs(audio).max()
+        if max_val > 0.0:
+            audio = audio / max_val
+        stream = _recognizer.create_stream()
+        stream.accept_waveform(16000, audio)
+        _recognizer.decode_streams([stream])
+        result = stream.result
+        units = select_window_units(
+            list(result.tokens), list(result.timestamps), keep_from_s, keep_to_s, prev_tail
+        )
+        latency_ms = int((time.monotonic() - start_time) * 1000)
+        MetricsCollector.record_inference(latency_ms, success=True)
+        out: Dict[str, Any] = {
+            "text": " ".join(text for _, text in units),
+            "confidence": None,
+            "latency_ms": latency_ms,
+        }
+        if units and _unit_key(units[-1][1]):
+            out["tail"] = {"text": _unit_key(units[-1][1])[:200], "start_s": float(units[-1][0])}
+        return out
+    except Exception as e:
+        MetricsCollector.record_inference(0, success=False)
+        ErrorTracker.record_error("INFERENCE", str(e), "INFERENCE_FAILED")
+        logger.error(f"sherpa window inference failed: {e}")
+        return {"error": str(e), "code": "INFERENCE_FAILED"}
+
+
+def parse_keep_range(payload: Any) -> Tuple[Optional[Tuple[float, float]], Optional[str]]:
+    """Read an optional keep range from an audio header's payload.
+
+    Returns (range, None) for a valid range, (None, None) when the payload
+    carries none (a plain chunk), or (None, message) when it is malformed.
+    keep_to_s may be omitted or null for "to the end of the window"."""
+    if not isinstance(payload, dict) or "keep_from_s" not in payload:
+        return None, None
+    lo = payload.get("keep_from_s")
+    hi = payload.get("keep_to_s")
+    if isinstance(lo, bool) or not isinstance(lo, (int, float)) or not math.isfinite(lo) or lo < 0:
+        return None, "keep_from_s must be a finite number >= 0"
+    if hi is None:
+        return (float(lo), float("inf")), None
+    if isinstance(hi, bool) or not isinstance(hi, (int, float)) or not math.isfinite(hi) or hi <= lo:
+        return None, "keep_to_s must be a finite number greater than keep_from_s"
+    return (float(lo), float(hi)), None
+
+
+def parse_prev_tail(payload: Any) -> Tuple[Optional[Tuple[str, float]], Optional[str]]:
+    """Read the optional previous-window tail (prev_tail_text, prev_tail_start_s)
+    from an audio header's payload; both or neither."""
+    if not isinstance(payload, dict) or (
+        "prev_tail_text" not in payload and "prev_tail_start_s" not in payload
+    ):
+        return None, None
+    text = payload.get("prev_tail_text")
+    start = payload.get("prev_tail_start_s")
+    if not isinstance(text, str) or len(text) > 200:
+        return None, "prev_tail_text must be a string of at most 200 characters"
+    if isinstance(start, bool) or not isinstance(start, (int, float)) or not math.isfinite(start):
+        return None, "prev_tail_start_s must be a finite number"
+    return (text, float(start)), None
 
 
 def transcribe(
     audio_path: Optional[str] = None,
     pcm_data: Optional[bytes] = None,
     audio_data: Optional["np.ndarray"] = None,
+    keep_range: Optional[Tuple[float, float]] = None,
+    prev_tail: Optional[Tuple[str, float]] = None,
 ) -> Dict[str, Any]:
     """Transcribe audio using LASR-CTC model via helper functions.
     Args:
@@ -3137,6 +3501,14 @@ def transcribe(
         pcm_data: Raw PCM audio data (path provided if None).
         audio_data: Preprocessed float32 mono 16 kHz array (protocol v2 binary
             frame path, issue #12 — skips preprocess_audio entirely).
+        keep_range: (from_s, to_s) for an overlapping window: the whole window
+            is decoded and only the words starting in that span are returned.
+            Windows carry their own context, so the chunk-era audio tail and
+            text stitching are skipped and VAD only gates (never trims, which
+            would shift the timestamps the span is measured in).
+        prev_tail: for a window, the previous window's last kept unit (key,
+            start in this window's seconds), so a word both windows own at the
+            seam is emitted once. Ignored without keep_range.
     Returns:
         Dict with text, confidence, latency_ms, or error code.
         Structure: {"text": str, "confidence": float, "latency_ms": int}
@@ -3231,6 +3603,41 @@ def transcribe(
                 "latency_ms": request_latency_ms,
                 "backend": INFERENCE_BACKEND,
             }
+        if keep_range is not None:
+            try:
+                inference_result = _run_window_inference(
+                    audio, keep_range[0], keep_range[1], prev_tail
+                )
+            except Exception as e:
+                _close_request(success=False, error=f"Inference failed: {str(e)}")
+                logger.error(f"[transcribe] Window inference failed: {e}")
+                return create_error_response(
+                    f"Inference failed: {str(e)}",
+                    error_type="INFERENCE",
+                    code="INFERENCE_FAILED",
+                )
+            if "error" in inference_result:
+                _close_request(
+                    success=False,
+                    error=str(inference_result.get("error") or "inference failed"),
+                )
+                return inference_result
+            window_text = inference_result["text"]
+            try:
+                final_text = postprocess_results(window_text)
+            except Exception as e:
+                logger.warning(f"[transcribe] Post-processing failed (non-fatal): {e}")
+                final_text = window_text
+            _close_request(success=True)
+            window_response = {
+                "text": final_text,
+                "confidence": inference_result.get("confidence"),
+                "latency_ms": request_latency_ms,
+                "backend": INFERENCE_BACKEND,
+            }
+            if "tail" in inference_result:
+                window_response["tail"] = inference_result["tail"]
+            return window_response
         audio = filtered
 
         # Handle audio overlap (prepends tail from previous chunk to avoid losing
@@ -3845,6 +4252,14 @@ def _handle_audio_frame_request(request: Dict[str, Any]) -> Dict[str, Any]:
             "error": "audio frame ended before the announced byte count",
             "code": "AUDIO_FRAME_SHORT_READ",
         }
+    # Checked after the frame bytes are consumed, so a bad range never
+    # desyncs the stream.
+    keep_range, keep_error = parse_keep_range(request.get("payload"))
+    if keep_error is not None:
+        return {"error": keep_error, "code": "INVALID_REQUEST_FORMAT"}
+    prev_tail, tail_error = parse_prev_tail(request.get("payload"))
+    if tail_error is not None:
+        return {"error": tail_error, "code": "INVALID_REQUEST_FORMAT"}
     try:
         audio = preprocess_audio(wav_bytes=audio_bytes)
     except (ValueError, OSError, RuntimeError) as e:
@@ -3852,7 +4267,7 @@ def _handle_audio_frame_request(request: Dict[str, Any]) -> Dict[str, Any]:
             "error": f"could not decode audio frame: {e}",
             "code": "INVALID_AUDIO_FRAME",
         }
-    return transcribe(audio_data=audio)
+    return transcribe(audio_data=audio, keep_range=keep_range, prev_tail=prev_tail)
 
 
 def handle_v2_request(request: Dict[str, Any]) -> Dict[str, Any]:

@@ -221,29 +221,24 @@ event can never stall startup.
 
 ## Audio Processing
 
-### Chunk Interval: 8 Seconds
+### Overlapping Windows: 20 Seconds Every 18 Seconds
 
-**Configuration:**
-```typescript
-if (now - lastChunkTimeRef.current >= 8000) {
-  flushChunk();
-  lastChunkTimeRef.current = now;
-}
-```
+**Configuration:** `src/renderer/src/lib/windowScheduler.ts` (`WINDOW_SECONDS = 20`, `STRIDE_SECONDS = 18`, `DRAFT_INTERVAL_SECONDS = 6`), counted in samples rather than wall time.
+
+**Mechanism:**
+1. Each window shares 2 s with its neighbours and owns the words that start between the midpoints of those overlaps (window k: from 18k + 1 s to 18k + 19 s; the first from 0 s, the last to the end of the audio)
+2. The worker decodes the whole window, uses the model's token timestamps to keep only the owned words, and treats a multi-word spoken command or bracketed header as one unit so a cut never splits it
+3. Committed windows are submitted one after another, so their text always lands in order
+4. Between commits, a draft of the pending window is decoded when the engine is idle; it is display-only and replaced when the window commits
 
 **Rationale:**
-- **Clinical Dictation:** Typically 6-15 seconds per sentence
-- **Target Hardware:** 10th-gen i5 (4-core, 8-thread)
-- **Headroom:** 8-second chunks provide margin for CPU-bound inference
-- **No Gaps:** Audio overlap ensures continuous transcription
+- **Context:** every word is decoded with audio on both sides; the old 8-second chunks cut words and sentences at fixed points
+- **Accuracy:** on the Corti medical-dictation set, 8.0% word error rate and 90.3% medical-term recall, against 12.9% and 83.5% for 8-second chunks
+- **Headroom:** one 20 s window decodes in about 1.1 s on one thread of the development machine, far inside the 18 s stride
 
-**Benefits:**
-- Captures complete clinical sentences
-- Reduces chunk boundaries in transcribed text
-- Optimizes for realistic dictation patterns
-- Maintains real-time feedback
+### Audio Overlap Handling (single-chunk requests)
 
-### Audio Overlap Handling
+The live recorder uses overlapping windows (above), which skip this path: a windowed request carries its own context, so the worker neither prepends the previous tail nor stitches. The tail and stitching below still apply to a request sent without a keep range.
 
 **Configuration:**
 ```typescript
@@ -565,7 +560,7 @@ The reliability features ensure stable operation by:
 ✅ **Cache Management:** Automatic OpenVINO cache validation
 ✅ **User Recovery:** Retry button and manual restart API
 ✅ **First-Run Optimization:** Dynamic timeouts based on application state
-✅ **Audio Processing:** 8-second chunks for optimal context capture
+✅ **Audio Processing:** Overlapping 20-second windows with a live draft
 ✅ **Vocabulary Caching:** Pre-compiled regex patterns for performance
 
 For more information, see:
