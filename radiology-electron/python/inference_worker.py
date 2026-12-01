@@ -3269,6 +3269,19 @@ def render_format_tokens(text: str) -> str:
     return text.strip(" \t")
 
 
+def _vocab_key(word: str) -> str:
+    """A vocabulary key without the clicked word's edge punctuation. A leading
+    decimal point before a digit (".5") is part of the value, not punctuation;
+    signs and percent signs are never stripped."""
+    key, prev = word, None
+    while key != prev:
+        prev = key
+        key = re.sub(r"^[,;:?!()\"']+", "", key)
+        key = re.sub(r"^\.+(?!\d)", "", key)
+        key = re.sub(r"[.,;:?!()\"']+$", "", key)
+    return key
+
+
 def postprocess_results(text: str) -> str:
     """Apply post-processing pipeline.
     Stage 0: Render MedASR format tokens ({comma}, {new paragraph}, [FINDINGS])
@@ -3283,7 +3296,7 @@ def postprocess_results(text: str) -> str:
     # punctuation ("fracture."), which a word-boundary match never hits.
     user_vocab = {}
     for wrong, right in load_user_vocab().items():
-        key = wrong.strip(".,;:?!()\"'") if isinstance(wrong, str) else wrong
+        key = _vocab_key(wrong) if isinstance(wrong, str) else wrong
         user_vocab.setdefault(key or wrong, right)
     abbrevs = load_abbreviations() if ENABLE_ABBREVIATION_EXPANSION else {}
     lines = []
@@ -3459,17 +3472,33 @@ def parse_keep_range(payload: Any) -> Tuple[Optional[Tuple[float, float]], Optio
     Returns (range, None) for a valid range, (None, None) when the payload
     carries none (a plain chunk), or (None, message) when it is malformed.
     keep_to_s may be omitted or null for "to the end of the window"."""
-    if not isinstance(payload, dict) or "keep_from_s" not in payload:
+    if not isinstance(payload, dict) or (
+        "keep_from_s" not in payload and "keep_to_s" not in payload
+    ):
         return None, None
-    lo = payload.get("keep_from_s")
-    hi = payload.get("keep_to_s")
-    if isinstance(lo, bool) or not isinstance(lo, (int, float)) or not math.isfinite(lo) or lo < 0:
+    if "keep_from_s" not in payload:
+        return None, "keep_to_s given without keep_from_s"
+    lo = _finite_number(payload.get("keep_from_s"))
+    if lo is None or lo < 0:
         return None, "keep_from_s must be a finite number >= 0"
-    if hi is None:
-        return (float(lo), float("inf")), None
-    if isinstance(hi, bool) or not isinstance(hi, (int, float)) or not math.isfinite(hi) or hi <= lo:
+    if payload.get("keep_to_s") is None:
+        return (lo, float("inf")), None
+    hi = _finite_number(payload.get("keep_to_s"))
+    if hi is None or hi <= lo:
         return None, "keep_to_s must be a finite number greater than keep_from_s"
-    return (float(lo), float(hi)), None
+    return (lo, hi), None
+
+
+def _finite_number(value: Any) -> Optional[float]:
+    """value as a finite float, or None (bools, non-numbers, NaN/inf, and
+    integers too large for a float are all rejected, never raised)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except (OverflowError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
 
 
 def parse_prev_tail(payload: Any) -> Tuple[Optional[Tuple[str, float]], Optional[str]]:
@@ -3483,9 +3512,10 @@ def parse_prev_tail(payload: Any) -> Tuple[Optional[Tuple[str, float]], Optional
     start = payload.get("prev_tail_start_s")
     if not isinstance(text, str) or len(text) > 200:
         return None, "prev_tail_text must be a string of at most 200 characters"
-    if isinstance(start, bool) or not isinstance(start, (int, float)) or not math.isfinite(start):
+    start_s = _finite_number(start)
+    if start_s is None:
         return None, "prev_tail_start_s must be a finite number"
-    return (text, float(start)), None
+    return (text, start_s), None
 
 
 def transcribe(

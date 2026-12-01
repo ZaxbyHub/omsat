@@ -198,3 +198,18 @@ describe('WindowScheduler.markClear (New Session mid-recording)', () => {
     expect(s.finish()).toBeNull();
   });
 });
+
+describe('draft ownership boundary', () => {
+  it('a draft never owns words past 19 s, which belong to the next window', () => {
+    const s = new WindowScheduler();
+    feed(s, 0, 19.5); // pending window holds 19.5 s, not yet a full window
+    const d = s.draft()!;
+    expect(d.keep).toEqual({ keepFromS: 0, keepToS: 19 });
+  });
+
+  it('a draft with no audio past 19 s stays open-ended', () => {
+    const s = new WindowScheduler();
+    feed(s, 0, 7);
+    expect(s.draft()!.keep).toEqual({ keepFromS: 0, keepToS: null });
+  });
+});

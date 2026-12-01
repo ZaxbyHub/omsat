@@ -19,6 +19,21 @@ describe('Training Mode vocabulary key', () => {
     expect(spokenKey('-')).toBe('-');
   });
 
+  it('keeps signs, decimal points and percent signs that belong to a number', () => {
+    expect(spokenKey('-5')).toBe('-5');
+    expect(spokenKey('.5')).toBe('.5');
+    expect(spokenKey('-.5,')).toBe('-.5');
+    expect(spokenKey('5%.')).toBe('5%');
+    expect(spokenKey('5.')).toBe('5');
+    expect(new Set(['-5', '.5', '5%', '5'].map(spokenKey)).size).toBe(4);
+    expect(splitEdgePunctuation('(-5%),')).toEqual({ lead: '(', core: '-5%', trail: '),' });
+  });
+
+  it('keeps combining marks with their letter', () => {
+    const decomposed = 'café.';
+    expect(splitEdgePunctuation(decomposed)).toEqual({ lead: '', core: 'café', trail: '.' });
+  });
+
   it('returns the punctuation to put back around the correction', () => {
     expect(splitEdgePunctuation('(fracture),')).toEqual({ lead: '(', core: 'fracture', trail: '),' });
   });

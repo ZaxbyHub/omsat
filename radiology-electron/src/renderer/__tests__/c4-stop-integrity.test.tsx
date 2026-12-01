@@ -186,6 +186,21 @@ test('stop awaits ALL in-flight chunk transcriptions (promise collection, PRR-00
     collectionAdd || collectionType || collectionInit,
     'C4: useAudioRecorder must collect EVERY in-flight transcription promise in a collection (Set/array) so stopRecording can await ALL of them — at base only a single transcriptionPromiseRef.current = p overwrite exists and stop awaits just the latest chunk (PRR-003)'
   ).toBe(true);
+
+  // The collection is useless unless stop awaits it. The behavioral test
+  // below cannot isolate this await (the commit queue also gates stop), so
+  // pin it here: inside stopRecording, after the final window is queued and
+  // the refusal latch is set, the whole collection is awaited.
+  const stopBody = RECORDER_SOURCE.slice(
+    RECORDER_SOURCE.indexOf('const stopRecording = useCallback('),
+    RECORDER_SOURCE.indexOf('stopRecordingRef.current = stopRecording')
+  );
+  const finalAt = stopBody.indexOf('await flushFinal()');
+  const latchAt = stopBody.indexOf('stopRequestedRef.current = true');
+  const awaitAllAt = stopBody.search(/await Promise\.allSettled\(\[\.\.\.transcriptionPromisesRef\.current\]\)/);
+  expect(finalAt, 'C4: stopRecording must await the final window').toBeGreaterThan(-1);
+  expect(latchAt, 'C4: stopRecording must set the refusal latch after the final window').toBeGreaterThan(finalAt);
+  expect(awaitAllAt, 'C4: stopRecording must await every tracked transcription after the latch').toBeGreaterThan(latchAt);
 });
 
 test('stopRecording does not resolve while an in-flight chunk transcription is pending (behavioral, PRR-003)', async () => {

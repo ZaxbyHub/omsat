@@ -144,6 +144,7 @@ def test_parse_prev_tail_accepts(payload, expected):
         {"prev_tail_text": "x" * 201, "prev_tail_start_s": 1.0},
         {"prev_tail_text": "head", "prev_tail_start_s": float("nan")},
         {"prev_tail_text": "head", "prev_tail_start_s": True},
+        {"prev_tail_text": "head", "prev_tail_start_s": 10**400},
     ],
 )
 def test_parse_prev_tail_rejects(payload):
@@ -161,6 +162,9 @@ def test_parse_prev_tail_rejects(payload):
         {"keep_from_s": 2, "keep_to_s": 2},
         {"keep_from_s": 2, "keep_to_s": float("inf")},
         {"keep_from_s": 0, "keep_to_s": "19"},
+        {"keep_to_s": 19},
+        {"keep_from_s": 10**400},
+        {"keep_from_s": 0, "keep_to_s": 10**400},
     ],
 )
 def test_parse_keep_range_rejects(payload):

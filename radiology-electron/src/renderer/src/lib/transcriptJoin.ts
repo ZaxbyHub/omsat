@@ -33,6 +33,9 @@ export function joinTranscript(previous: string, next: string): string {
     }
   }
   if (!body) return previous;
+  // A mark or line break attaches to the last word even when the editable
+  // transcript ends with spaces ("word " + ". Next" is "word. Next").
+  if (ATTACHES_TO_PREVIOUS.test(body)) previous = previous.replace(/[ \t]+$/, '');
   return previous + chunkSeparator(previous, body) + body;
 }
 

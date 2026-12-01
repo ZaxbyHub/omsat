@@ -232,3 +232,26 @@ test('a draft answered after its recording stopped never shows in the next recor
   await act(async () => { staleDraft.resolve({ text: 'old patient words' }); await drain(); });
   expect(useAppStore.getState().draftText).toBe('');
 });
+
+test('a draft still pending from the last recording does not block drafts in the next one', async () => {
+  const { hook, processor } = await start();
+  await act(async () => { feedAudio(processor, SIX_SECONDS); await drain(); });
+  const staleDraft = pending.find((p) => p.keep.keepToS === null)!;
+  pending.splice(pending.indexOf(staleDraft), 1);
+  await act(async () => {
+    const stop = hook.result.current.stopRecording();
+    await drain();
+    pending.splice(0).forEach((p) => p.resolve({ text: '' }));
+    await stop;
+  });
+  await act(async () => { await hook.result.current.startRecording(); });
+  const next = FakeAudioContext.instances[1].scriptProcessors[0];
+  const before = openEndedCalls(transcribeAudio).length;
+  await act(async () => { feedAudio(next, SIX_SECONDS); await drain(); });
+  expect(openEndedCalls(transcribeAudio), 'the new recording must get its own draft').toHaveLength(before + 1);
+  // The old draft settling later must not clear the new recording's flag.
+  await act(async () => { staleDraft.resolve({ text: 'old' }); await drain(); });
+  await act(async () => { feedAudio(next, SIX_SECONDS); await drain(); });
+  expect(openEndedCalls(transcribeAudio), 'still one draft in flight at a time').toHaveLength(before + 1);
+  expect(useAppStore.getState().draftText).toBe('');
+});

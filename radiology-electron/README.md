@@ -427,7 +427,7 @@ Tests cover:
 
 ### Audio Processing Improvements
 
-- **Overlapping Windows**: Audio is decoded in 20-second windows every 18 seconds. Each window keeps only the words that start between the midpoints of its overlaps with its neighbours, so every word is decoded with context on both sides and emitted once. On a medical-dictation test set this lowered word error rate from 12.9% (8-second chunks) to 8.0%. A draft of the pending window is shown about every 6 seconds so text still appears while you speak.
+- **Overlapping Windows**: Audio is decoded in 20-second windows every 18 seconds. Each window keeps only the words that start between the midpoints of its overlaps with its neighbours, so every word is decoded with context on both sides and emitted once. On the Corti medical-dictation set, the raw model on 8-second chunks scored 12.9% word error rate and the app as previously shipped (8-second chunks plus its old post-processing) 18.5%; with windows and the new formatting the app scores 8.0%. A draft of the pending window is shown about every 6 seconds so text still appears while you speak.
 - **Vocabulary Regex Caching**: Pre-compiled regex patterns for vocabulary corrections to improve post-processing performance.
 
 ### User Recovery Options

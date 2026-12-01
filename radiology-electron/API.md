@@ -158,7 +158,7 @@ Transcribes audio data using the MedASR model.
 
 **Parameters:**
 - `audioBuffer` - WAV-formatted audio as `Uint8Array`
-- `keepRange` (optional) - `{ keepFromS: number, keepToS: number | null }`: for an overlapping window, the span in seconds from the window start whose words this request owns (`keepToS: null` = to the end). The worker decodes the whole window and returns only the words that start inside the span; a spoken command or bracketed header is kept or dropped as one unit. Without it the buffer is transcribed as a single chunk, as before. Any other shape is rejected with `INVALID_AUDIO`
+- `keepRange` (optional) - `{ keepFromS: number, keepToS: number | null, prevTail?: { text: string, startS: number } }`: for an overlapping window, the span in seconds from the window start whose words this request owns (`keepToS: null` = to the end). The worker decodes the whole window and returns only the words that start inside the span; a spoken command or bracketed header is kept or dropped as one unit. `prevTail` is the previous window's `tail` (below) with `startS = tail.start_s - 18` (its start in this window's seconds); the worker drops this window's first word when it is the same word starting within 0.12 s, so a word both windows decoded at the seam is emitted once. Without `keepRange` the buffer is transcribed as a single chunk, as before. Any other shape (unknown keys, non-finite numbers, `keepToS <= keepFromS`, a `prevTail.text` over 200 characters) is rejected with `INVALID_AUDIO`
 
 **Returns:**
 ```typescript
@@ -169,6 +169,7 @@ Transcribes audio data using the MedASR model.
   error?: string          // Error message (if transcription failed)
   code?: string           // Structured error code (e.g. AUDIO_LOAD_FAILED, INFERENCE_FAILED)
   error_type?: string     // Structured error classification from the worker
+  tail?: { text: string, start_s: number }  // Windowed requests (sherpa backend): the last kept word's normalized key and its start in this window's seconds; pass it as the next window's prevTail
 }
 ```
 

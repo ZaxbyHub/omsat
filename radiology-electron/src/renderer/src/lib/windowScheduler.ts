@@ -106,7 +106,14 @@ export class WindowScheduler {
     return {
       kind: 'draft',
       samples: this.buf.slice(0, this.len),
-      keep: { keepFromS: this.ownFromSeconds(), keepToS: null },
+      // Words starting past the window's ownership boundary (19 s) belong
+      // to the next window; the draft must not preview them twice.
+      keep: {
+        keepFromS: this.ownFromSeconds(),
+        keepToS: this.len > (STRIDE_SECONDS + HALF_OVERLAP_SECONDS) * SAMPLE_RATE
+          ? STRIDE_SECONDS + HALF_OVERLAP_SECONDS
+          : null,
+      },
       index: this.commits,
     };
   }

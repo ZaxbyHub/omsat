@@ -135,6 +135,10 @@ def test_empty_input():
 
 
 def test_postprocess_keeps_line_breaks_and_leaves_terms_alone(monkeypatch):
+    # Formatting only: pin S2/S3 off so a caller's OMSAT_ABBREVIATIONS=1
+    # ("or" -> "operating room") cannot change the expectation.
+    monkeypatch.setattr(w, "ENABLE_ABBREVIATION_EXPANSION", False)
+    monkeypatch.setattr(w, "ENABLE_SPELL_CORRECTION", False)
     monkeypatch.setattr(w, "load_user_vocab", lambda *a, **k: {})
     out = w.postprocess_results(
         "status post repair or revision {period} {newline} atraumatic {comma} no spondylosis {period}"
@@ -143,8 +147,9 @@ def test_postprocess_keeps_line_breaks_and_leaves_terms_alone(monkeypatch):
 
 
 def test_s2_s3_are_off_by_default():
-    # The env flags are read at import; the suite never sets them.
-    if os.environ.get("OMSAT_ABBREVIATIONS") or os.environ.get("OMSAT_SPELL_CORRECT"):
+    # The env flags are read at import; skip only when the caller actually
+    # enabled a stage (a flag set to "0" still means off and is checked).
+    if w._env_flag("OMSAT_ABBREVIATIONS") or w._env_flag("OMSAT_SPELL_CORRECT"):
         pytest.skip("caller enabled the optional stages")
     assert w.ENABLE_ABBREVIATION_EXPANSION is False
     assert w.ENABLE_SPELL_CORRECTION is False
@@ -163,6 +168,14 @@ def test_flags_reenable_the_stages(monkeypatch):
     out = w.postprocess_results("CT head {period} {newline} normal {period}")
     assert out == "Computed tomography head.\nNormal."
     assert calls == ["s2", "s3", "s2", "s3"]
+
+
+@pytest.mark.parametrize(
+    "key, expected",
+    [("fracture.", "fracture"), (".5", ".5"), ("-5", "-5"), ("5%", "5%"), ("5.", "5"), ("(mass),", "mass")],
+)
+def test_vocab_key_keeps_number_signs_decimals_and_percent(key, expected):
+    assert w._vocab_key(key) == expected
 
 
 def test_user_vocab_still_applies(monkeypatch):

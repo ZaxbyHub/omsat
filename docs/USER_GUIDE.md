@@ -101,7 +101,7 @@
 
 - Recording runs continuously until you stop it — well suited to dictation and long-form notes
 - While you speak, audio is decoded in overlapping 20-second windows, one every 18 seconds. Each window's final text is added to the transcript when it has been decoded (a "Processing..." indicator shows meanwhile)
-- Between windows, a grey draft line under the transcript shows what has been heard so far, refreshed about every 6 seconds. The draft is a preview only: it is replaced by the final text and is never part of the transcript, so editing or copying the transcript never includes it
+- Between windows, a grey draft line under the transcript shows what has been heard so far, refreshed about every 6 seconds while the engine is not busy decoding a window (on a slow computer it updates less often). The draft is a preview only: it is replaced by the final text and is never part of the transcript, so editing or copying the transcript never includes it
 - Audio is captured at a fixed 16 kHz sample rate, as required by the MedASR model — there is no sample-rate setting
 
 ## Transcription
@@ -110,7 +110,7 @@
 
 Transcribed text appears in the main display area:
 - **Live updates:** Final text is appended about every 18 seconds; the grey draft under the transcript previews the words in between
-- **Editable transcript:** The transcript is a text field — fix typos directly at any time. Deleting *all* of the text while recording counts as a New Session: speech not yet added to the transcript (up to about 18 seconds, including the grey draft) is discarded, so the new session starts clean
+- **Editable transcript:** The transcript is a text field — fix typos directly at any time. Deleting *all* of the text while recording counts as a New Session: speech not yet added to the transcript, including the grey draft, is discarded, so the new session starts clean. That is typically up to about 18 seconds of speech, but more if decoding is running behind (a slow computer, or the engine reporting busy)
 - **Counts:** Word and character counts are shown at the bottom of the transcript panel
 - **Notices:** Recording errors and lifecycle messages appear as inline text below the transcript
 

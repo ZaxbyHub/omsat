@@ -41,6 +41,13 @@ describe('transcript chunk join', () => {
     expect(joinTranscript('Normal.', '   ')).toBe('Normal.');
   });
 
+  it('attaches a mark or line break even when the transcript ends with spaces', () => {
+    expect(joinTranscript('No fracture ', '. Next')).toBe('No fracture. Next');
+    expect(joinTranscript('No fracture \t', ', no mass')).toBe('No fracture, no mass');
+    expect(joinTranscript('Normal. ', '\n\nImpression: x')).toBe('Normal.\n\nImpression: x');
+    expect(joinTranscript('No fracture ', 'Next')).toBe('No fracture Next');
+  });
+
   it('drops the leading spaces a legacy caller adds', () => {
     expect(joinTranscript('a', ' b')).toBe('a b');
   });

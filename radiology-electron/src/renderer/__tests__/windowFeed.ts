@@ -25,12 +25,17 @@ export function feedFirstWindow(processor: FakeProcessor, value = 0.5): void {
   feedAudio(processor, FIRST_WINDOW_CALLBACKS, value);
 }
 
-/** transcribeAudio calls that were committed windows of a full 20 s window
- * (drafts and the stop-time final window own to the end: keepToS null). */
+/** WAV bytes of one full window: 44-byte header + 16-bit samples. */
+const FULL_WINDOW_WAV_BYTES = 44 + 2 * WINDOW_SECONDS * SAMPLE_RATE;
+
+/** transcribeAudio calls that were committed full 20 s windows: a numeric
+ * keepToS and exactly one window of audio. Drafts and the stop-time final
+ * window are shorter and (until 19 s of audio) own to the end. */
 export function fullWindowCalls(mock: { mock: { calls: unknown[][] } }): unknown[][] {
   return mock.mock.calls.filter((c) => {
-    const keep = c[1] as { keepToS?: number | null } | undefined;
-    return keep !== undefined && keep.keepToS !== null;
+    const wav = c[0] as { length?: number } | undefined;
+    const keep = c[1] as { keepToS?: unknown } | undefined;
+    return typeof keep?.keepToS === 'number' && wav?.length === FULL_WINDOW_WAV_BYTES;
   });
 }
 

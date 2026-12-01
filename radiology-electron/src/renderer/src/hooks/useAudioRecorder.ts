@@ -57,7 +57,10 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
   const landedRef = useRef(-1);
   // Index of the commit that the visible draft previews, or null.
   const draftIndexRef = useRef<number | null>(null);
-  const draftInFlightRef = useRef(false);
+  // Start generation of the recording whose draft is in flight, or null.
+  // Scoped to the recording: a draft still pending from a previous recording
+  // must not block (or, when it settles, unblock) this recording's drafts.
+  const draftInFlightRef = useRef<number | null>(null);
   // The last committed window's last kept word (the worker's key, with its
   // start converted to the NEXT window's seconds): sent with the next window
   // so a word both windows own at the seam is emitted once.
@@ -207,7 +210,11 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
   // idle. Best effort: never retried, errors ignored, and a result that
   // arrives after its window committed (or after a clear or stop) is dropped.
   const maybeDraft = useCallback(() => {
-    if (stopRequestedRef.current || draftInFlightRef.current || processingCountRef.current > 0) return;
+    if (
+      stopRequestedRef.current ||
+      draftInFlightRef.current === startGenerationRef.current ||
+      processingCountRef.current > 0
+    ) return;
     const scheduler = schedulerRef.current;
     if (!scheduler.draftDue()) return;
     const request = scheduler.draft();
@@ -216,7 +223,7 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
     // A draft belongs to this recording: a stop or a new start bumps the
     // generation, so a late answer can never surface in the next recording.
     const generationAtSubmit = startGenerationRef.current;
-    draftInFlightRef.current = true;
+    draftInFlightRef.current = generationAtSubmit;
     void window.electronAPI
       .transcribeAudio(encodeWAV(request.samples, 16000), keepWithTail(request))
       .then((result) => {
@@ -234,7 +241,7 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
       })
       .catch(() => undefined)
       .finally(() => {
-        draftInFlightRef.current = false;
+        if (draftInFlightRef.current === generationAtSubmit) draftInFlightRef.current = null;
       });
   }, [setDraftText]);
 

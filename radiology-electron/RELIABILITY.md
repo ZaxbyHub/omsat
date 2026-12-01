@@ -231,9 +231,11 @@ event can never stall startup.
 3. Committed windows are submitted one after another, so their text always lands in order
 4. Between commits, a draft of the pending window is decoded when the engine is idle; it is display-only and replaced when the window commits
 
+**Backend difference:** steps 1–2 describe the default sherpa-onnx backend. The OpenVINO fallback has no token timestamps, so for a windowed request it decodes only the owned span of audio (a hard cut at the overlap midpoints, like non-overlapping 18 s chunks): it gets no overlap context, a word or a multi-word command/header can be split at a cut, and no seam `tail` is returned.
+
 **Rationale:**
 - **Context:** every word is decoded with audio on both sides; the old 8-second chunks cut words and sentences at fixed points
-- **Accuracy:** on the Corti medical-dictation set, 8.0% word error rate and 90.3% medical-term recall, against 12.9% and 83.5% for 8-second chunks
+- **Accuracy:** on the Corti medical-dictation set (sherpa backend, through the app worker), 8.0% word error rate and 90.2% medical-term recall, against 12.9% and 83.5% for the raw model on 8-second chunks (18.5% and 72.2% for the app as previously shipped, whose post-processing added errors)
 - **Headroom:** one 20 s window decodes in about 1.1 s on one thread of the development machine, far inside the 18 s stride
 
 ### Audio Overlap Handling (single-chunk requests)

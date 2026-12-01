@@ -92,15 +92,19 @@ export function TranscriptionPanel() {
         {/* Live draft of the audio since the last committed window: greyed,
             outside the editable transcript, and replaced as each window
             commits (about every 18 s). */}
-        {draftText && (
-          <p
-            data-testid="draft-text"
-            aria-label="Draft, not yet final"
-            className="mt-2 text-sm italic text-text-secondary whitespace-pre-wrap font-mono"
-          >
-            {draftText}
-          </p>
-        )}
+        {/* A polite live region that stays mounted, so screen readers hear
+            each new draft; the "Draft" label is part of the announced text. */}
+        <div role="status" aria-live="polite" aria-atomic="true">
+          {draftText && (
+            <p
+              data-testid="draft-text"
+              className="mt-2 text-sm italic text-text-secondary whitespace-pre-wrap font-mono"
+            >
+              <span className="sr-only">Draft, not yet final: </span>
+              {draftText}
+            </p>
+          )}
+        </div>
 
         {/* Footer — word count + processing indicator */}
         <div className="flex items-center justify-between mt-4 pt-4 border-t border-border-color">
