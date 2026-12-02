@@ -104,15 +104,51 @@ function stageVerified(sourcePath, asset, stageDir) {
   return { asset, staged, sha256: actual };
 }
 
-// Phase 2, run only after EVERY selected asset verified: write each through a
-// .partial file and rename it into place, so a target is never half-written.
-function installStaged({ asset, staged, sha256 }) {
-  const target = path.join(ROOT, asset.path);
-  const partial = `${target}.partial`;
-  fs.mkdirSync(path.dirname(target), { recursive: true });
-  fs.copyFileSync(staged, partial);
-  fs.renameSync(partial, target);
-  console.log(`[fetch-assets] installed ${asset.path} (sha256 ${sha256})`);
+// Phase 2, run only after EVERY selected asset verified. First every staged
+// file is copied to <target>.partial beside its target (the slow step that can
+// fail on a full disk); only then is each swapped in by rename, with any
+// existing target moved aside to <target>.prev. A failure in either step
+// removes the .partial files and restores every target swapped so far, so the
+// data directory ends up either fully updated or exactly as it was.
+function installAll(verified) {
+  const plan = verified.map(({ asset, staged, sha256 }) => {
+    const target = path.join(ROOT, asset.path);
+    return { asset, staged, sha256, target, partial: `${target}.partial`, prev: `${target}.prev` };
+  });
+  const swapped = [];
+  try {
+    for (const p of plan) {
+      fs.mkdirSync(path.dirname(p.target), { recursive: true });
+      fs.copyFileSync(p.staged, p.partial);
+    }
+    for (const p of plan) {
+      p.hadPrev = fs.existsSync(p.target);
+      if (p.hadPrev) fs.renameSync(p.target, p.prev);
+      swapped.push(p);
+      fs.renameSync(p.partial, p.target);
+    }
+  } catch (err) {
+    for (const p of swapped.reverse()) {
+      try {
+        fs.rmSync(p.target, { force: true });
+        if (p.hadPrev) fs.renameSync(p.prev, p.target);
+      } catch (restoreErr) {
+        console.error(`[fetch-assets] could not restore ${p.asset.path}: ${restoreErr.message}${p.hadPrev ? ` (previous file kept at ${p.prev})` : ''}`);
+      }
+    }
+    for (const p of plan) {
+      try {
+        if (fs.existsSync(p.partial) && fs.statSync(p.partial).isFile()) fs.rmSync(p.partial, { force: true });
+      } catch (cleanupErr) {
+        console.error(`[fetch-assets] could not remove ${p.partial}: ${cleanupErr.message}`);
+      }
+    }
+    fail(`install failed (${err.message}); every target was restored to its previous state`);
+  }
+  for (const p of plan) {
+    if (p.hadPrev) fs.rmSync(p.prev, { force: true });
+    console.log(`[fetch-assets] installed ${p.asset.path} (sha256 ${p.sha256})`);
+  }
 }
 
 function fetchFromUrl(urlBase, asset, tmpDir) {
@@ -176,6 +212,17 @@ function run(cliArgs = process.argv.slice(2), assets = FETCHABLE_ASSETS) {
     }
   }
 
+  // Sources and staged copies are keyed by basename, so two selected assets
+  // must never share one (one would silently overwrite the other).
+  const byBasename = new Map();
+  for (const asset of selected) {
+    const name = path.basename(asset.path);
+    if (byBasename.has(name)) {
+      fail(`fetchable assets ${byBasename.get(name)} and ${asset.path} share the basename ${name} (refusing)`);
+    }
+    byBasename.set(name, asset.path);
+  }
+
   const tmpDir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'fetch-assets-'));
   try {
     if (fromDir) {
@@ -196,14 +243,13 @@ function run(cliArgs = process.argv.slice(2), assets = FETCHABLE_ASSETS) {
       }
     }
     // All-or-nothing: every selected asset is staged and verified before any
-    // of them is installed, so a later failure never leaves earlier assets
-    // installed from a partial pass.
+    // of them is installed, and the install itself rolls back on failure.
     const verified = selected.map((asset) => stageVerified(
       fromDir ? path.join(fromDir, path.basename(asset.path)) : fetchFromUrl(urlBase, asset, tmpDir),
       asset,
       tmpDir
     ));
-    verified.forEach(installStaged);
+    installAll(verified);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

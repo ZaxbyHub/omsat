@@ -663,4 +663,52 @@ describe('fetch-assets gates (issue #20 / review PRR-001, Copilot r4118755886)',
     fa.run(['--only', 'onnx.bin', '--only', relOnnx, '--from', fixture], assets);
     expect(fs.readFileSync(path.join(probeDir(), 'onnx.bin'), 'utf8')).toBe('only-edge-content');
   });
+
+  // Install-phase failures (after every asset verified) roll back too.
+  it('test_install_phase_failure_restores_every_target', () => {
+    const fixture = makeTempDir();
+    fs.writeFileSync(path.join(fixture, 'a.bin'), 'new-a');
+    fs.writeFileSync(path.join(fixture, 'b.bin'), 'new-b');
+    const rel = (n) => path.join(PROBE_REL, n).split(path.sep).join('/');
+    const assets = ['a.bin', 'b.bin'].map((n) => ({ path: rel(n), sha256: fa.sha256File(path.join(fixture, n)) }));
+    fs.mkdirSync(probeDir(), { recursive: true });
+    const target = (n) => path.join(probeDir(), n);
+    const leftovers = () => fs.readdirSync(probeDir()).filter((f) => f.endsWith('.partial'));
+
+    // Copy-phase failure: b's .partial path is occupied by a directory.
+    fs.mkdirSync(`${target('b.bin')}.partial`);
+    fs.writeFileSync(path.join(`${target('b.bin')}.partial`, 'x'), 'x');
+    expect(() => fa.run(['--from', fixture], assets)).toThrow(/install failed .*restored/);
+    expect(fs.existsSync(target('a.bin'))).toBe(false);
+    expect(fs.existsSync(`${target('a.bin')}.partial`)).toBe(false);
+    fs.rmSync(`${target('b.bin')}.partial`, { recursive: true });
+
+    // Swap-phase failure after a was already swapped in: both targets exist
+    // with old content and b cannot be moved aside (its .prev path is a
+    // non-empty directory). a must be restored to its old content.
+    fs.writeFileSync(target('a.bin'), 'old-a');
+    fs.writeFileSync(target('b.bin'), 'old-b');
+    fs.mkdirSync(`${target('b.bin')}.prev`);
+    fs.writeFileSync(path.join(`${target('b.bin')}.prev`, 'x'), 'x');
+    expect(() => fa.run(['--from', fixture], assets)).toThrow(/install failed .*restored/);
+    expect(fs.readFileSync(target('a.bin'), 'utf8')).toBe('old-a');
+    expect(fs.readFileSync(target('b.bin'), 'utf8')).toBe('old-b');
+    expect(fs.existsSync(`${target('a.bin')}.prev`)).toBe(false);
+    expect(leftovers()).toEqual([]);
+    fs.rmSync(`${target('b.bin')}.prev`, { recursive: true });
+
+    // And the same pass succeeds once nothing is in the way, with no .prev left.
+    fa.run(['--from', fixture], assets);
+    expect(fs.readFileSync(target('a.bin'), 'utf8')).toBe('new-a');
+    expect(fs.readFileSync(target('b.bin'), 'utf8')).toBe('new-b');
+    expect(fs.readdirSync(probeDir()).filter((f) => f.endsWith('.prev') || f.endsWith('.partial'))).toEqual([]);
+  });
+
+  it('test_duplicate_basenames_refused', () => {
+    const assets = [
+      { path: path.join(PROBE_REL, 'x', 'same.bin').split(path.sep).join('/'), sha256: '3'.repeat(64) },
+      { path: path.join(PROBE_REL, 'y', 'same.bin').split(path.sep).join('/'), sha256: '4'.repeat(64) },
+    ];
+    expect(() => fa.run(['--from', makeTempDir()], assets)).toThrow(/share the basename same\.bin/);
+  });
 });
