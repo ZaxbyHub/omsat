@@ -41,7 +41,7 @@ This document describes the model files included in RadiologyApp and provides ve
 | `openvino_model.xml` | 1.63 MB | 230da6fcd7221c97cdcd22d6e55099c81c1c9fa366f82c852a557f7c8beb3a20 |
 | `openvino_model.bin` | fetched at build | 86048b272b07a2580b172af2e5c4c47d7a70ebb08f4e98379f5d543c31651e1e |
 | `tokenizer.json` | 0.05 MB | 5ef9a7c9e005e94d1178d81e3b1d5e6e15bcaa7c59a8007e34944fde9422b697 |
-| `model.int8.onnx` | 146.97 MB | 2c20f03265ee6144c566fd18b0f7bbb4f0d005d11ce9440dd641920210f4c33a |
+| `model.int8.onnx` | fetched at build | 2c20f03265ee6144c566fd18b0f7bbb4f0d005d11ce9440dd641920210f4c33a |
 | `tokens.txt` | 0.00 MB | b43987c0f8f660068a166d155f02b1e439d1f03dda36d50759b4e282e98814f2 |
 | `abbreviations.json` | 0.01 MB | 9abc1fc98cecf8a56d6c312eb925c0b68f899601295bf0b9eec827b3a8c53271 |
 | `radlex-core.json` | 0.00 MB | abcc105c0e7995b9e4ba792488b0895198fb9e54faa05e2c787490633a7c9825 |
