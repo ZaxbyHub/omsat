@@ -179,6 +179,10 @@ New-NetFirewallRule -DisplayName "OMSAT-C worker (block outbound)" -Direction Ou
 Adjust `$app` for a custom install directory. The rules are per program path, so recreate them if
 the app is installed somewhere else.
 
+If the bundled runtime is missing or fails validation, the app falls back to a Python found on the
+system `PATH` (the log then says `Using system Python: <path>`). The worker rule above does not cover
+that interpreter: repair the install so the bundled runtime is used, or add a rule for that path too.
+
 ## Troubleshooting
 
 ### Installation Fails
