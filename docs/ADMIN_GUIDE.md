@@ -391,7 +391,9 @@ See [Upgrade Guide](UPGRADE_GUIDE.md) for version upgrade procedures.
 - No network connections required
 - No telemetry or analytics
 - No automatic updates
+- No proxy auto-detection: the app starts Chromium with `no-proxy-server`, so it never runs WPAD discovery or fetches a PAC script, even when Windows "Automatically detect settings" is on
 - Suitable for air-gapped environments
+- To enforce this at the OS level, block outbound traffic for both executables; see [Air-Gapped Deployment](AIR_GAPPED_DEPLOYMENT.md#enforcing-no-network-access)
 
 ### Code Signing
 

@@ -158,6 +158,22 @@ To confirm the application works without internet:
 
 The application should function normally with no network requests.
 
+### Enforcing No Network Access
+
+The app makes no network requests, and it starts Chromium with `no-proxy-server` so Windows proxy
+auto-detection (WPAD) is never attempted. To enforce the offline guarantee at the OS level as well,
+block outbound traffic for both processes it runs: the Electron app and the bundled Python worker.
+From an elevated PowerShell prompt, for a per-user install in the default location:
+
+```powershell
+$app = "$env:LOCALAPPDATA\Programs\OMSAT-C"
+New-NetFirewallRule -DisplayName "OMSAT-C (block outbound)" -Direction Outbound -Action Block -Program "$app\OMSAT-C.exe"
+New-NetFirewallRule -DisplayName "OMSAT-C worker (block outbound)" -Direction Outbound -Action Block -Program "$app\resources\python-runtime\Scripts\python.exe"
+```
+
+Adjust `$app` for a custom install directory. The rules are per program path, so recreate them if
+the app is installed somewhere else.
+
 ## Troubleshooting
 
 ### Installation Fails
