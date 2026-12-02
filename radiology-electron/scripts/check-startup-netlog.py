@@ -117,7 +117,11 @@ def main() -> int:
         )
         time.sleep(args.seconds)
         if proc.poll() is not None:
-            print(f"note: the app exited early with code {proc.returncode}")
+            # An app that died during startup never reached the code under
+            # test, so a quiet log proves nothing.
+            print(f"FAIL the app exited during the {args.seconds} s window (code {proc.returncode})")
+            stop_tree(proc)
+            return 2
         stop_tree(proc)
         if not log_path.exists() or log_path.stat().st_size == 0:
             print("FAIL no net-log was written")

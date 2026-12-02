@@ -6,14 +6,16 @@
  * (a Windows CI step); this pin catches a removed or late switch on every OS.
  */
 import { describe, expect, it } from "vitest";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 
-const INDEX = readFileSync(
-	join(fileURLToPath(new URL("../..", import.meta.url)), "main/index.ts"),
-	"utf8",
-);
+const MAIN_DIR = join(fileURLToPath(new URL("../..", import.meta.url)), "main");
+const INDEX = readFileSync(join(MAIN_DIR, "index.ts"), "utf8");
+// Every main-process source file, not just index.ts; tests excluded.
+const MAIN_SOURCES = readdirSync(MAIN_DIR, { recursive: true, encoding: "utf8" })
+	.filter((f) => f.endsWith(".ts") && !f.includes("__tests__") && !/\.test\.ts$/.test(f))
+	.map((f) => ({ file: f, text: readFileSync(join(MAIN_DIR, f), "utf8") }));
 
 describe("startup network switches", () => {
 	it("forces a direct connection at module load, before the app is ready", () => {
@@ -25,7 +27,10 @@ describe("startup network switches", () => {
 	});
 
 	it("sets no proxy, PAC script or proxy auto-detection anywhere in main", () => {
-		expect(INDEX).not.toMatch(/appendSwitch\("(proxy-server|proxy-pac-url|proxy-auto-detect|proxy-bypass-list)"/);
-		expect(INDEX).not.toMatch(/\.setProxy\(/);
+		expect(MAIN_SOURCES.map((s) => s.file)).toContain("index.ts");
+		for (const { file, text } of MAIN_SOURCES) {
+			expect(text, file).not.toMatch(/appendSwitch\(\s*["'`](proxy-server|proxy-pac-url|proxy-auto-detect|proxy-bypass-list)["'`]/);
+			expect(text, file).not.toMatch(/\.setProxy\(/);
+		}
 	});
 });
