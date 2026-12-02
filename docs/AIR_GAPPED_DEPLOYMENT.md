@@ -158,6 +158,31 @@ To confirm the application works without internet:
 
 The application should function normally with no network requests.
 
+### Enforcing No Network Access
+
+The app makes no network requests, and it starts Chromium with `no-proxy-server` so Windows proxy
+auto-detection (WPAD) is never attempted. To enforce the offline guarantee at the OS level as well,
+block outbound traffic for both processes it runs: the Electron app and the bundled Python worker.
+From an elevated PowerShell prompt, for a per-user install in the default location. Set `$app`
+to the install folder of the user who installed the app: if you elevate as a different
+administrator account, `$env:LOCALAPPDATA` names that account's folder instead, and the rules
+would target paths that do not exist.
+
+```powershell
+$app = "C:\Users\<installing user>\AppData\Local\Programs\OMSAT-C"
+# Both paths must exist; if either is missing, $app is wrong.
+Test-Path "$app\OMSAT-C.exe", "$app\resources\python-runtime\Scripts\python.exe"
+New-NetFirewallRule -DisplayName "OMSAT-C (block outbound)" -Direction Outbound -Action Block -Program "$app\OMSAT-C.exe"
+New-NetFirewallRule -DisplayName "OMSAT-C worker (block outbound)" -Direction Outbound -Action Block -Program "$app\resources\python-runtime\Scripts\python.exe"
+```
+
+Adjust `$app` for a custom install directory. The rules are per program path, so recreate them if
+the app is installed somewhere else.
+
+If the bundled runtime is missing or fails validation, the app falls back to a Python found on the
+system `PATH` (the log then says `Using system Python: <path>`). The worker rule above does not cover
+that interpreter: repair the install so the bundled runtime is used, or add a rule for that path too.
+
 ## Troubleshooting
 
 ### Installation Fails

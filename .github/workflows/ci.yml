@@ -47,6 +47,26 @@ jobs:
           --testTimeout 15000
       - name: Build (compile smoke; packaging gates live in build:win/mac/linux)
         run: npm run build
+      - name: Offline startup net-log (no proxy detection, no network activity)
+        # Audit D-01: launch the built app with a Chromium net-log and fail on
+        # any WPAD/PAC, DNS, socket, TLS, HTTP or URL activity, or if the app
+        # dies or never reaches its main-process code. Windows only: WPAD
+        # auto-detection is a Windows default. Whether this runner would run
+        # WPAD without the switch depends on its proxy settings; the vitest pin
+        # (offline-network.test.ts) is what catches a removed switch. The
+        # electron package downloads its binary lazily, so materialize it first.
+        if: runner.os == 'Windows'
+        run: |
+          node node_modules/electron/install.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/check-startup-netlog.py --seconds 30 --keep-dir "$env:RUNNER_TEMP/netlog"
+      - name: Upload net-log evidence on failure
+        if: failure() && runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: startup-netlog-${{ matrix.os }}
+          path: ${{ runner.temp }}/netlog/
+          if-no-files-found: ignore
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@v4

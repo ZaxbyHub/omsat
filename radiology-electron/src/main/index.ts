@@ -57,6 +57,13 @@ import {
 app.commandLine.appendSwitch("enable-features", "AudioServiceOutOfProcess");
 app.commandLine.appendSwitch("disable-features", "AudioServiceSandbox");
 app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
+// Offline invariant at the network layer: without this, Chromium follows the
+// Windows "automatically detect settings" proxy mode at startup and runs WPAD
+// discovery (DHCP queries and DNS lookups for "wpad"; on a network that
+// answers, a PAC script fetch). The app never needs a proxy: it makes no
+// network requests at all. Pinned by __tests__/offline-network.test.ts and
+// the Windows CI net-log check (scripts/check-startup-netlog.py).
+app.commandLine.appendSwitch("no-proxy-server");
 
 import { exec as execCallback, spawn } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync, mkdirSync, unlinkSync, lstatSync, statSync, mkdtempSync, renameSync, rmSync, promises as fs } from "node:fs";
