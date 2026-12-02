@@ -28,6 +28,7 @@ if (!fs.existsSync(path.join(APP_DIR, 'scripts', 'verify-backend-assets.js'))) {
 }
 
 const vba = require(path.join(APP_DIR, 'scripts', 'verify-backend-assets.js'));
+const fa = require(path.join(APP_DIR, 'scripts', 'fetch-assets.js'));
 const dllVerify = require(path.join(APP_DIR, 'scripts', 'dll-manifest-verify.js'));
 const adversarial = require(path.join(APP_DIR, 'scripts', 'adversarial-test.js'));
 
@@ -221,6 +222,37 @@ describe('asset gate (F-107, F-119)', () => {
       const name = path.basename(relPath);
       expect(rows.get(name), `${name} must have a golden row`).toBeTruthy();
       expect(rows.get(name)).toBe(hash);
+    }
+  });
+
+  it('FETCHABLE_ASSETS is a subset of the golden manifest with equal hashes', () => {
+    // The fetch-assets mirror must never drift from the golden rows it
+    // claims to verify against (issue #61): every fetchable asset needs a
+    // manifest row carrying the identical hash.
+    const golden = fs.readFileSync(path.join(REPO_ROOT, 'models', 'MODEL_MANIFEST.md'), 'utf8');
+    const rows = new Map(
+      [...golden.matchAll(/^\| `([^`]+)` \| [^|]+ \| ([0-9a-f]{64}) \|/gm)].map((m) => [m[1], m[2]]),
+    );
+    expect(fa.FETCHABLE_ASSETS.length).toBeGreaterThanOrEqual(2);
+    for (const asset of fa.FETCHABLE_ASSETS) {
+      const name = path.basename(asset.path);
+      expect(rows.get(name), `${name} must have a golden row`).toBeTruthy();
+      expect(rows.get(name)).toBe(asset.sha256);
+    }
+  });
+
+  it('every fetched-at-build manifest row is in both mirrors (reverse direction)', () => {
+    // The subset checks above cannot see a mirror entry being DELETED: a
+    // golden row recorded as "fetched at build" must stay fetchable and
+    // hash-enforced by the release gate.
+    const golden = fs.readFileSync(path.join(REPO_ROOT, 'models', 'MODEL_MANIFEST.md'), 'utf8');
+    const fetched = [...golden.matchAll(/^\| `([^`]+)` \| fetched at build \| ([0-9a-f]{64}) \|/gm)].map((m) => [m[1], m[2]]);
+    expect(fetched.map(([n]) => n).sort()).toEqual(['model.int8.onnx', 'openvino_model.bin']);
+    const fetchable = new Map(fa.FETCHABLE_ASSETS.map((a) => [path.basename(a.path), a.sha256]));
+    const known = new Map(Object.entries(vba.KNOWN_MODEL_HASHES).map(([p, h]) => [path.basename(p), h]));
+    for (const [name, hash] of fetched) {
+      expect(fetchable.get(name), `${name} must be in FETCHABLE_ASSETS`).toBe(hash);
+      expect(known.get(name), `${name} must be in KNOWN_MODEL_HASHES`).toBe(hash);
     }
   });
 });
@@ -553,5 +585,130 @@ describe('fetch-assets gates (issue #20 / review PRR-001, Copilot r4118755886)',
     const assets = [{ path: path.join(PROBE_REL, 'probe.bin').split(path.sep).join('/'), sha256: fa.sha256File(path.join(fixture, 'probe.bin')) }];
     fa.run(['--from', fixture], assets);
     expect(fs.readFileSync(path.join(probeDir(), 'probe.bin'))).toEqual(content);
+  });
+
+  // --only typo protection: a selector matching no fetchable asset is
+  // refused by name, never a silent no-op install of nothing (issue #61).
+  it('test_only_selector_unknown_refused', () => {
+    const assets = [
+      { path: path.join(PROBE_REL, 'probe.bin').split(path.sep).join('/'), sha256: '0'.repeat(64) },
+    ];
+    expect(() => fa.run(['--only', 'nonexistent.bin', '--from', '.'], assets)).toThrow(
+      /--only selector nonexistent\.bin matches no fetchable asset/,
+    );
+  });
+
+  // --only standalone provisioning: the public ONNX flow must not require
+  // the no-known-public-mirror OpenVINO binary. A directory holding only the
+  // selected asset installs exactly that asset; without --only the same
+  // directory is refused for the absent sibling (issue #61, critic finding).
+  it('test_only_installs_selected_asset_without_requiring_siblings', () => {
+    const fixture = makeTempDir();
+    const content = Buffer.from('standalone-onnx-provisioning-v1');
+    fs.writeFileSync(path.join(fixture, 'onnx.bin'), content);
+    const relOnnx = path.join(PROBE_REL, 'onnx.bin').split(path.sep).join('/');
+    const relOv = path.join(PROBE_REL, 'ov.bin').split(path.sep).join('/');
+    const assets = [
+      { path: relOv, sha256: '1'.repeat(64) },
+      { path: relOnnx, sha256: fa.sha256File(path.join(fixture, 'onnx.bin')) },
+    ];
+    // Without --only: the absent sibling aborts and nothing installs.
+    expect(() => fa.run(['--from', fixture], assets)).toThrow(/no verifiable source for .*ov\.bin/);
+    expect(fs.existsSync(path.join(probeDir(), 'onnx.bin'))).toBe(false);
+    // With --only: the single present asset installs byte-exactly.
+    fa.run(['--only', 'onnx.bin', '--from', fixture], assets);
+    expect(fs.readFileSync(path.join(probeDir(), 'onnx.bin'))).toEqual(content);
+    expect(fs.existsSync(path.join(probeDir(), 'ov.bin'))).toBe(false);
+  });
+
+  // All-or-nothing, whatever the order: a pass whose LATER asset fails
+  // (missing or tampered) installs none of the earlier, valid ones.
+  it('test_pass_is_all_or_nothing_in_any_order', () => {
+    const fixture = makeTempDir();
+    fs.writeFileSync(path.join(fixture, 'good.bin'), 'good-content');
+    fs.writeFileSync(path.join(fixture, 'bad.bin'), 'tampered-content');
+    const rel = (n) => path.join(PROBE_REL, n).split(path.sep).join('/');
+    const good = { path: rel('good.bin'), sha256: fa.sha256File(path.join(fixture, 'good.bin')) };
+    // Valid asset first, tampered second.
+    expect(() => fa.run(['--from', fixture], [good, { path: rel('bad.bin'), sha256: '2'.repeat(64) }])).toThrow(
+      /SHA256 verification failed for .*bad\.bin/,
+    );
+    expect(fs.existsSync(path.join(probeDir(), 'good.bin'))).toBe(false);
+    // Valid asset first, missing second.
+    fs.rmSync(path.join(fixture, 'bad.bin'));
+    expect(() => fa.run(['--from', fixture], [good, { path: rel('bad.bin'), sha256: '2'.repeat(64) }])).toThrow(
+      /no verifiable source for .*bad\.bin/,
+    );
+    expect(fs.existsSync(path.join(probeDir(), 'good.bin'))).toBe(false);
+    // A successful pass leaves no .partial file behind.
+    fa.run(['--from', fixture], [good]);
+    expect(fs.readFileSync(path.join(probeDir(), 'good.bin'), 'utf8')).toBe('good-content');
+    expect(fs.readdirSync(probeDir()).filter((f) => f.endsWith('.partial'))).toEqual([]);
+  });
+
+  it('test_only_argument_edges', () => {
+    const fixture = makeTempDir();
+    fs.writeFileSync(path.join(fixture, 'onnx.bin'), 'only-edge-content');
+    const relOnnx = path.join(PROBE_REL, 'onnx.bin').split(path.sep).join('/');
+    const assets = [{ path: relOnnx, sha256: fa.sha256File(path.join(fixture, 'onnx.bin')) }];
+    // --only with no value, or followed by another flag, is refused.
+    expect(() => fa.run(['--from', fixture, '--only'], assets)).toThrow(/--only requires a value/);
+    expect(() => fa.run(['--only', '--from', fixture], assets)).toThrow(/--only requires a value/);
+    // An unknown selector is refused before any network side effect in --url
+    // mode (the URL points at a closed local port and is never contacted).
+    expect(() => fa.run(['--only', 'nope.bin', '--url', 'http://127.0.0.1:9'], assets)).toThrow(
+      /--only selector nope\.bin matches no fetchable asset/,
+    );
+    // The same asset named by basename and by path installs once.
+    fa.run(['--only', 'onnx.bin', '--only', relOnnx, '--from', fixture], assets);
+    expect(fs.readFileSync(path.join(probeDir(), 'onnx.bin'), 'utf8')).toBe('only-edge-content');
+  });
+
+  // Install-phase failures (after every asset verified) roll back too.
+  it('test_install_phase_failure_restores_every_target', () => {
+    const fixture = makeTempDir();
+    fs.writeFileSync(path.join(fixture, 'a.bin'), 'new-a');
+    fs.writeFileSync(path.join(fixture, 'b.bin'), 'new-b');
+    const rel = (n) => path.join(PROBE_REL, n).split(path.sep).join('/');
+    const assets = ['a.bin', 'b.bin'].map((n) => ({ path: rel(n), sha256: fa.sha256File(path.join(fixture, n)) }));
+    fs.mkdirSync(probeDir(), { recursive: true });
+    const target = (n) => path.join(probeDir(), n);
+    const leftovers = () => fs.readdirSync(probeDir()).filter((f) => f.endsWith('.partial'));
+
+    // Copy-phase failure: b's .partial path is occupied by a directory.
+    fs.mkdirSync(`${target('b.bin')}.partial`);
+    fs.writeFileSync(path.join(`${target('b.bin')}.partial`, 'x'), 'x');
+    expect(() => fa.run(['--from', fixture], assets)).toThrow(/install failed .*restored/);
+    expect(fs.existsSync(target('a.bin'))).toBe(false);
+    expect(fs.existsSync(`${target('a.bin')}.partial`)).toBe(false);
+    fs.rmSync(`${target('b.bin')}.partial`, { recursive: true });
+
+    // Swap-phase failure after a was already swapped in: both targets exist
+    // with old content and b cannot be moved aside (its .prev path is a
+    // non-empty directory). a must be restored to its old content.
+    fs.writeFileSync(target('a.bin'), 'old-a');
+    fs.writeFileSync(target('b.bin'), 'old-b');
+    fs.mkdirSync(`${target('b.bin')}.prev`);
+    fs.writeFileSync(path.join(`${target('b.bin')}.prev`, 'x'), 'x');
+    expect(() => fa.run(['--from', fixture], assets)).toThrow(/install failed .*restored/);
+    expect(fs.readFileSync(target('a.bin'), 'utf8')).toBe('old-a');
+    expect(fs.readFileSync(target('b.bin'), 'utf8')).toBe('old-b');
+    expect(fs.existsSync(`${target('a.bin')}.prev`)).toBe(false);
+    expect(leftovers()).toEqual([]);
+    fs.rmSync(`${target('b.bin')}.prev`, { recursive: true });
+
+    // And the same pass succeeds once nothing is in the way, with no .prev left.
+    fa.run(['--from', fixture], assets);
+    expect(fs.readFileSync(target('a.bin'), 'utf8')).toBe('new-a');
+    expect(fs.readFileSync(target('b.bin'), 'utf8')).toBe('new-b');
+    expect(fs.readdirSync(probeDir()).filter((f) => f.endsWith('.prev') || f.endsWith('.partial'))).toEqual([]);
+  });
+
+  it('test_duplicate_basenames_refused', () => {
+    const assets = [
+      { path: path.join(PROBE_REL, 'x', 'same.bin').split(path.sep).join('/'), sha256: '3'.repeat(64) },
+      { path: path.join(PROBE_REL, 'y', 'same.bin').split(path.sep).join('/'), sha256: '4'.repeat(64) },
+    ];
+    expect(() => fa.run(['--from', makeTempDir()], assets)).toThrow(/share the basename same\.bin/);
   });
 });

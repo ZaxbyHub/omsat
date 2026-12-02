@@ -408,10 +408,11 @@ disagree until `OMSAT_NUM_THREADS` pins one value.
 **Disclosure:** the thread-budget change itself (the headline of issue #25) has no
 before/after measurement in this table — the only measured stage is feature extraction.
 Model-dependent stages are disclosed below rather than fabricated. The MedASR
-`model.int8.onnx` asset is absent on this host and carries no
-golden hash, so the model-load and warm-inference stages could not be measured; the bench
-gate records that stage as an honest "not provisioned" row (maintainer-gated provisioning
-via `radiology-electron/scripts/fetch-assets.js`) instead of reporting numbers it did not measure. This is
+`model.int8.onnx` asset was absent on the measuring host, so the model-load and warm-inference
+stages could not be measured; the bench
+gate records that stage as an honest "not provisioned" row (provisioning at build time
+via `radiology-electron/scripts/fetch-assets.js`; the asset's golden hash and source are
+recorded in `models/MODEL_MANIFEST.md`) instead of reporting numbers it did not measure. This is
 the gate working as designed. Historical claims elsewhere in this document describe the
 v1.0.15-era build only (see the note at the top of the Optimizations section) and are not
 re-measured here.

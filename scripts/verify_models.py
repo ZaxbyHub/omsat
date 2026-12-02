@@ -20,7 +20,9 @@ Modes:
 Note: on a clean checkout the fetched-at-build binaries (openvino_model.bin,
 model.int8.onnx) are absent, so check mode legitimately exits 1 listing exactly
 those absences. That red is the fail-closed contract (issue #19 / AC8), not a
-script fault; provision the binaries (E-2 fetch-assets) to turn it green.
+script fault; provision the binaries per the manifest's "Provisioning Sources"
+section (air-gapped fetch-assets --from, or --only model.int8.onnx --from with
+just the public ONNX in hand) to turn it green.
 """
 
 import hashlib
@@ -208,8 +210,9 @@ This document describes the model files included in RadiologyApp and provides ve
 **Files Required**:
 - `abbreviations.json` - Medical abbreviation mapping
 - `radlex-core.json` - RADLEX medical terminology database
-- `hotwords.txt` - Generated single-word hotword list (SymSpell biasing;
-  regenerate with `node scripts/generate-hotwords.js`, do not hand-edit)
+- `hotwords.txt` - Generated single-word hotword list (SymSpell biasing; its
+  only input is `radlex-core.json` — regenerate with
+  `node scripts/generate-hotwords.js`, do not hand-edit)
 
 ## File Verification
 
@@ -223,6 +226,45 @@ This document describes the model files included in RadiologyApp and provides ve
         md_content += f"| `{name}` | {size_human} | {sha256} |\n"
 
     md_content += """
+Text-asset golden rows are the sha256 of each file's canonical LF bytes —
+exactly what git stores (the committed blobs are LF-native) and what
+`.gitattributes` pins with `text eol=lf` for every golden-hashed text asset,
+so every platform verifies the same bytes. The attribute applies when git
+writes a file: a working copy checked out as CRLF before it existed keeps
+CRLF bytes and fails these rows until the six files are checked out again
+(delete them, then `git checkout -- <paths>`).
+
+## Provisioning Sources (build-time only)
+
+Both fetched-at-build binaries are installable from `radiology-electron/` by
+`npm run fetch-assets -- --from <provisioned-dir>` (air-gapped) after
+SHA256 verification against the rows above:
+
+- `data/models/medasr-onnx/model.int8.onnx` — the sherpa-onnx maintainer's
+  int8 export of the MedASR CTC model:
+  `https://huggingface.co/csukuangfj/sherpa-onnx-medasr-ctc-en-int8-2025-12-25`
+  (the file is served at that repository's root —
+  `<url>/resolve/main/model.int8.onnx`; the package's `tokens.txt` is
+  byte-equivalent to the tracked token table modulo line endings, and the
+  artifact loads through the worker's `OfflineRecognizer.from_medasr_ctc`
+  constructor). Obtain the file from that source into a provisioned
+  directory and install air-gapped with
+  `npm run fetch-assets -- --only model.int8.onnx --from <dir>` — plain
+  `--from`/`--url` verify and install EVERY fetchable asset, which requires
+  the openvino_model.bin source too. `fetch-assets --url <base>` expects a
+  mirror that serves every fetchable asset at its repo-relative path
+  (`<base>/data/models/...`); the recorded Hugging Face repository does not
+  have that layout, so `--url` does not apply to it.
+- `data/models/medasr-openvino/openvino_model.bin` — no public mirror
+  is known: the MedASR upstream on Hugging Face is access-gated and ships no
+  OpenVINO artifacts. The golden hash pins the maintainer-side optimum
+  export; provision it air-gapped from the build machine's provisioned
+  directory (plain `--from` installs both binaries at once; `--only
+  openvino_model.bin` installs this asset alone).
+
+The installed application is offline by construction and provisions nothing:
+these sources are for build machines only.
+
 ## Installation/Verification Procedure
 
 ### Prerequisites
@@ -258,7 +300,8 @@ This document describes the model files included in RadiologyApp and provides ve
    - Exit code 1 if any file is missing, tampered, or has no golden row
    - On a clean checkout the fetched-at-build binaries (openvino_model.bin,
      model.int8.onnx) are absent and check mode exits 1 listing them; that red
-     is the fail-closed contract, not a script fault.
+     is the fail-closed contract, not a script fault. Provision them per
+     "Provisioning Sources" above to turn check mode green.
 
 3. **Regenerating the golden manifest** (explicit, maintainers only):
    ```bash
@@ -287,24 +330,26 @@ To verify file integrity after transfer in air-gapped environment:
 
 ## Troubleshooting
 
+The installed application is offline by construction (`TRANSFORMERS_OFFLINE=1`, `HF_HUB_OFFLINE=1`): it cannot download or restore model files at runtime, and a missing model file raises a RuntimeError in the worker. All restoration below happens on the **build machine**, or by reinstalling the application.
+
 ### Missing Files
 
 If any files are missing:
-- Re-download from official sources
-- Verify network connection if files were downloaded
+- Restore them at build time on the build machine: `npm run fetch-assets` (SHA256-verified; air-gapped `--from <provisioned-dir>` or dev-time `--url` mode), or copy them from the provisioned asset directory and verify with `python scripts/verify_models.py`
+- For an installed application, reinstall the application — the installed app cannot fetch models
 - Check file permissions
 
 ### Corrupted Files
 
 If any files are corrupted:
-- Re-download the affected file
+- Restore the affected file at build time via `npm run fetch-assets` on the build machine (hash-enforced), or reinstall the application
 - Verify file size matches expected value
-- Check SHA256 hash
+- Check SHA256 hash against the table above
 
 ### JSON Validation Errors
 
 If JSON files fail validation:
-- Re-download the affected file
+- Restore the affected file at build time via `npm run fetch-assets` on the build machine, or reinstall the application
 - Ensure file was not truncated during transfer
 - Verify file encoding is UTF-8
 """

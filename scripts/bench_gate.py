@@ -18,9 +18,9 @@ Modes
 --run        Measure what this host supports (markdown table on stdout;
              write a JSON artifact wherever --output points).
              Stages that need unprovisioned assets (the MedASR ONNX model is
-             maintainer-gated, golden-hash via fetch-assets) are recorded as
-             disclosed "not provisioned" rows — those are honest holes, not
-             failures. A measurement ERROR exits nonzero.
+             a fetched-at-build binary, golden-hash via fetch-assets) are
+             recorded as disclosed "not provisioned" rows — those are honest
+             holes, not failures. A measurement ERROR exits nonzero.
 --gate       Compare a fresh --run against the committed baseline
              (scripts/bench-baseline.json) at ±10% tolerance on measured
              stages. Baseline mismatches on host fingerprint disclose and
@@ -243,9 +243,10 @@ def model_stage_status() -> dict[str, Any]:
         "status": "not-provisioned",
         "model": str(model_path),
         "reason": (
-            "model.int8.onnx is absent and carries no golden hash; provisioning "
-            "is maintainer-gated (fetch-assets refuses unhashed assets). These "
-            "rows are disclosed, not fabricated."
+            "model.int8.onnx is absent on this host; provision it with "
+            "fetch-assets (its golden hash is recorded in "
+            "models/MODEL_MANIFEST.md). These rows are disclosed, not "
+            "fabricated."
         ),
     }
 
@@ -296,7 +297,7 @@ def markdown_table(report: dict[str, Any]) -> str:
     ]
     for name, stage in report["stages"].items():
         if stage.get("status") == "not-provisioned":
-            lines.append(f"| {name} | not provisioned (maintainer-gated asset) |")
+            lines.append(f"| {name} | not provisioned (asset absent; provision via fetch-assets) |")
         elif stage.get("status") == "provisioned-unmeasured":
             lines.append(f"| {name} | provisioned but unmeasured (disclosed) |")
         elif stage.get("status") == "error":
@@ -509,7 +510,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="OMSAT benchmark gate (issue #25)")
     parser.add_argument("--selftest", action="store_true", help="deterministic selftest, writes nothing (stdlib + optional psutil)")
     parser.add_argument("--run", action="store_true", help="measure what this host supports")
-    parser.add_argument("--gate", action="store_true", help="compare against scripts/bench-baseline.json at ±10%")
+    parser.add_argument("--gate", action="store_true", help="compare against scripts/bench-baseline.json at ±10%%")
     parser.add_argument("--rebaseline", action="store_true", help="with --gate: write a new baseline explicitly")
     parser.add_argument("--iterations", type=int, default=30, help="iterations per timed stage (baseline recorded at 30)")
     parser.add_argument("--output", help="write the run report JSON here")

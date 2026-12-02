@@ -24,9 +24,9 @@
  * Model/vocabulary assets whose SHA-256 is recorded in models/MODEL_MANIFEST.md
  * are hash-enforced via KNOWN_MODEL_HASHES below: when the file exists, its
  * content must match the recorded hash (crypto sha256) or the gate fails.
- * Declared artifacts without a recorded hash (silero VAD, medasr-onnx
- * model.int8.onnx, medical_dictionary.txt) keep presence + size checks
- * only; they are provisioned manually until their hashes are recorded in
+ * Declared artifacts without a recorded hash (silero VAD,
+ * medical_dictionary.txt) keep presence + size checks only; they are
+ * provisioned manually until their hashes are recorded in
  * the golden manifest (fetch-assets refuses unrecorded assets).
  */
 
@@ -78,15 +78,17 @@ function pythonRuntimePath(platform) {
  */
 const KNOWN_MODEL_HASHES = {
   'data/models/medasr-openvino/openvino_model.xml':
-    '21099268c5e70e0128fe92346812aebc89bbdb0371bbf952eb43dc25d7961aab',
+    '230da6fcd7221c97cdcd22d6e55099c81c1c9fa366f82c852a557f7c8beb3a20',
   'data/models/medasr-openvino/openvino_model.bin':
     '86048b272b07a2580b172af2e5c4c47d7a70ebb08f4e98379f5d543c31651e1e',
+  'data/models/medasr-onnx/model.int8.onnx':
+    '2c20f03265ee6144c566fd18b0f7bbb4f0d005d11ce9440dd641920210f4c33a',
   'data/models/medasr-onnx/tokens.txt':
-    'a405ccee5098d89edb040f95ceaf92331b53bf0910e9d2d4dd001affcf0074b9',
+    'b43987c0f8f660068a166d155f02b1e439d1f03dda36d50759b4e282e98814f2',
   'data/vocabulary/abbreviations.json':
-    'bc0d81ce55ae5146a41d4649b0ca9c33e173d537720b07925c762c2feff3a52f',
+    '9abc1fc98cecf8a56d6c312eb925c0b68f899601295bf0b9eec827b3a8c53271',
   'data/vocabulary/radlex-core.json':
-    'efbb33837a8dee99ce5172b3b1388a621ed2ae3b1d186e47f4502a3c16b1053d',
+    'abcc105c0e7995b9e4ba792488b0895198fb9e54faa05e2c787490633a7c9825',
   'data/vocabulary/hotwords.txt':
     '23828792ae791b5e98efb793ba560ffc44bc411eb1cfebebc9af0329fc61dae8'
 };

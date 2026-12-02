@@ -65,12 +65,13 @@ Model/vocabulary assets whose golden SHA-256 is recorded in `models/MODEL_MANIFE
 
 - `data/models/medasr-openvino/openvino_model.xml`
 - `data/models/medasr-openvino/openvino_model.bin`
+- `data/models/medasr-onnx/model.int8.onnx`
 - `data/models/medasr-onnx/tokens.txt`
 - `data/vocabulary/abbreviations.json`
 - `data/vocabulary/radlex-core.json`
 - `data/vocabulary/hotwords.txt`
 
-Declared artifacts without a recorded hash (`data/models/medasr-onnx/model.int8.onnx`, `data/models/silero-vad/silero_vad.onnx`, `data/vocabulary/medical_dictionary.txt`) keep presence + size checks only; they are provisioned manually until their hashes are recorded in the golden manifest (`npm run fetch-assets` refuses unrecorded assets).
+Declared artifacts without a recorded hash (`data/models/silero-vad/silero_vad.onnx`, `data/vocabulary/medical_dictionary.txt`) keep presence + size checks only; they are provisioned manually until their hashes are recorded in the golden manifest (`npm run fetch-assets` refuses unrecorded assets). Text-asset golden values are the sha256 of each file's canonical LF bytes; `.gitattributes` pins every golden-hashed text asset to `text eol=lf` so the rows verify on every platform. The recorded provisioning source of `model.int8.onnx` (and the no-known-public-mirror status of `openvino_model.bin`) is documented in the `models/MODEL_MANIFEST.md` "Provisioning Sources" section.
 
 ## Running Verification
 
