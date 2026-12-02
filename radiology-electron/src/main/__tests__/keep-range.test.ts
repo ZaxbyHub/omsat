@@ -86,7 +86,10 @@ describe("transcribeAudio IPC handler", () => {
 	it("validates the optional keep range before transcribing", () => {
 		const handler = INDEX.slice(INDEX.indexOf('registerIpcHandler("omsat:transcribeAudio"'));
 		const body = handler.slice(0, handler.indexOf("});"));
-		expect(body).toMatch(/keepRange !== undefined && !isKeepRange\(keepRange\)/);
+		// The guard must return before transcribing, not just log.
+		expect(body).toMatch(
+			/if \(keepRange !== undefined && !isKeepRange\(keepRange\)\) \{[^}]*return \{ error: "INVALID_AUDIO" \};\s*\}/
+		);
 		expect(body.indexOf("isKeepRange")).toBeLessThan(body.indexOf("handleTranscribeWithErrorBoundary"));
 	});
 });

@@ -187,3 +187,42 @@ def test_user_vocab_still_applies(monkeypatch):
 def test_env_flag_parsing(monkeypatch, value, expected):
     monkeypatch.setenv("OMSAT_TEST_FLAG", value)
     assert w._env_flag("OMSAT_TEST_FLAG") is expected
+
+
+@pytest.mark.parametrize("entries", [
+    {"fracture.": "fractures", "fracture": "fracture line"},
+    {"fracture": "fracture line", "fracture.": "fractures"},
+])
+def test_a_clean_vocab_key_beats_an_old_punctuated_one(monkeypatch, entries):
+    # The clean key is the newer correction, whatever its order in the file.
+    monkeypatch.setattr(w, "load_user_vocab", lambda *a, **k: entries)
+    assert w.postprocess_results("no fracture {period}") == "No fracture line."
+
+
+@pytest.mark.parametrize(
+    "word, expected",
+    [
+        ("\u201cfracture\u201d", "fracture"),
+        ("fracture\u2026", "fracture"),
+        ("[mass]", "mass"),
+        ("*mass*", "mass"),
+        ("\u00bfqu\u00e9?", "qu\u00e9"),
+        ("cafe\u0301.", "cafe\u0301"),
+        ("-", "-"),
+        ("+5", "+5"),
+        ("-.5,", "-.5"),
+        ("(-5%),", "-5%"),
+        ("120/80.", "120/80"),
+        ("left-sided", "left-sided"),
+    ],
+)
+def test_vocab_key_matches_the_renderer_rule(word, expected):
+    # Same cases as src/renderer/__tests__/vocab-key.test.ts.
+    assert w._vocab_key(word) == expected
+
+
+def test_postprocess_can_leave_the_first_word_lowercase(monkeypatch):
+    monkeypatch.setattr(w, "load_user_vocab", lambda *a, **k: {})
+    assert w.postprocess_results("normal {period} next", capitalise_start=False) == "normal. Next"
+    assert w.postprocess_results("{new paragraph} next", capitalise_start=False) == "\n\nNext"
+    assert w.postprocess_results("normal {period} next") == "Normal. Next"

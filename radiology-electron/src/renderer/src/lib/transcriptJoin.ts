@@ -6,7 +6,8 @@
 const ATTACHES_TO_PREVIOUS = /^[.,;:?!)/\n]/;
 const OPENS_TO_NEXT = /[(/]$/;
 const LEADING_MARKS = /^([.,;:?!]+)[ \t]*/;
-const SENTENCE_END = '.?!';
+// Which of two marks at a seam is kept: the stronger one, else the first.
+const STRENGTH = (mark: string): number => ('?!'.includes(mark) ? 2 : mark === '.' ? 1 : 0);
 
 export function chunkSeparator(previous: string, next: string): string {
   if (!previous || !next) return '';
@@ -19,7 +20,8 @@ export function chunkSeparator(previous: string, next: string): string {
 /** The transcript after appending `next`. When both sides of the seam carry a
  * mark (the model wrote it at the end of one chunk and the spoken command
  * again at the start of the next), one mark is kept: a sentence end beats a
- * comma, colon or semicolon. */
+ * comma, colon or semicolon, and a question or exclamation mark beats a
+ * period. */
 export function joinTranscript(previous: string, next: string): string {
   let body = next.replace(/^[ \t]+/, '');
   const trimmed = previous.replace(/[ \t]+$/, '');
@@ -28,7 +30,7 @@ export function joinTranscript(previous: string, next: string): string {
   if (lead && tail && '.,;:?!'.includes(tail)) {
     const incoming = lead[1][0];
     body = body.slice(lead[0].length);
-    if (SENTENCE_END.includes(incoming) && !SENTENCE_END.includes(tail)) {
+    if (STRENGTH(incoming) > STRENGTH(tail)) {
       previous = trimmed.slice(0, -1) + incoming;
     }
   }

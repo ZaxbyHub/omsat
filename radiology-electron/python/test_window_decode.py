@@ -220,7 +220,8 @@ def test_windowed_transcribe_applies_the_previous_tail(fake_sherpa, monkeypatch)
     monkeypatch.setattr(w, "vad_filter", lambda a: a)
     audio = np.full(16000 * 4, 0.1, dtype=np.float32)
     out = w.transcribe(audio_data=audio, keep_range=(0.0, INF), prev_tail=("no", 0.15))
-    assert out["text"].startswith("Acute fracture")
+    # "no" is dropped at the seam, and the window continues its sentence.
+    assert out["text"].startswith("acute fracture")
 
 
 def test_windowed_transcribe_skips_tail_and_stitching(fake_sherpa, monkeypatch):
@@ -245,11 +246,15 @@ def test_windowed_transcribe_silent_window_is_empty(fake_sherpa, monkeypatch):
 def test_openvino_fallback_decodes_only_the_owned_audio(monkeypatch):
     seen = []
     monkeypatch.setattr(w, "INFERENCE_BACKEND", "openvino")
-    monkeypatch.setattr(w, "run_inference", lambda a: seen.append(len(a)) or {"text": "x", "confidence": 1.0, "latency_ms": 1})
-    audio = np.zeros(16000 * 20, dtype=np.float32)
+    monkeypatch.setattr(
+        w, "run_inference",
+        lambda a: seen.append((len(a), int(a[0]), int(a[-1]))) or {"text": "x", "confidence": 1.0, "latency_ms": 1},
+    )
+    # Each sample holds its own index, so the slice's offset is checked too.
+    audio = np.arange(16000 * 20, dtype=np.float32)
     assert w._run_window_inference(audio, 1.0, 19.0)["text"] == "x"
     assert w._run_window_inference(audio, 1.0, INF)["text"] == "x"
-    assert seen == [16000 * 18, 16000 * 19]
+    assert seen == [(16000 * 18, 16000, 16000 * 19 - 1), (16000 * 19, 16000, 16000 * 20 - 1)]
 
 
 def test_audio_frame_header_carries_the_keep_range(monkeypatch):
@@ -273,3 +278,29 @@ def test_bad_keep_range_is_rejected_after_the_frame_is_consumed(monkeypatch):
     out = w._handle_audio_frame_request({"bytes": 4, "payload": {"keep_from_s": -3}})
     assert consumed == [4]
     assert out["code"] == "INVALID_REQUEST_FORMAT"
+
+
+@pytest.mark.parametrize(
+    "prev_tail, expected",
+    [
+        (None, True),
+        (("", 1.0), True),
+        (("period", 0.9), True),
+        (("questionmark", 0.9), True),
+        (("newparagraph", 0.9), True),
+        (("newline", 0.9), True),
+        (("fracture", 0.9), False),
+        (("comma", 0.9), False),
+    ],
+)
+def test_window_starts_sentence(prev_tail, expected):
+    assert w.window_starts_sentence(prev_tail) is expected
+
+
+def test_a_window_continuing_a_sentence_is_not_capitalised(fake_sherpa, monkeypatch):
+    monkeypatch.setattr(w, "vad_filter", lambda a: a)
+    audio = np.full(16000 * 4, 0.1, dtype=np.float32)
+    continuing = w.transcribe(audio_data=audio, keep_range=(0.0, INF), prev_tail=("mild", 9.0))
+    assert continuing["text"].startswith("no acute fracture.")
+    after_period = w.transcribe(audio_data=audio, keep_range=(0.0, INF), prev_tail=("period", 9.0))
+    assert after_period["text"].startswith("No acute fracture.")

@@ -26,6 +26,9 @@ describe('transcript chunk join', () => {
   it('lets a sentence end replace a weaker mark at the seam', () => {
     expect(joinTranscript('No mass,', '. Next')).toBe('No mass. Next');
     expect(joinTranscript('Is it normal:', '? Yes')).toBe('Is it normal? Yes');
+    expect(joinTranscript('Is it normal.', '? Yes')).toBe('Is it normal? Yes');
+    expect(joinTranscript('Stop.', '! Now')).toBe('Stop! Now');
+    expect(joinTranscript('Is it normal?', '. Yes')).toBe('Is it normal? Yes');
     expect(joinTranscript('Normal.', ', next')).toBe('Normal. next');
   });
 

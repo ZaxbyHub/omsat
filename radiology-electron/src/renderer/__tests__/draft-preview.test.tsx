@@ -140,12 +140,12 @@ test('no draft is sent while a committed window is in flight', async () => {
   await answer(true, 'draft one');
   await act(async () => { feedAudio(processor, FIRST_WINDOW_CALLBACKS - SIX_SECONDS); await drain(); });
   const draftsBefore = openEndedCalls(transcribeAudio).length;
-  // The committed window is held; 10 s more audio would make drafts due.
+  // The committed window is held; about 12 s more audio would make drafts due.
   await act(async () => { feedAudio(processor, 2 * SIX_SECONDS); await drain(); });
   expect(openEndedCalls(transcribeAudio)).toHaveLength(draftsBefore);
   expect(useAppStore.getState().isProcessingChunk).toBe(true);
-  // A second draft of window 0 went out at 12 s, before the commit; it is
-  // still held. Once the window lands, that stale draft is dropped...
+  // A second draft of window 0 went out at about 12 s, before the window
+  // committed; it is still held. Once the window lands, that stale draft is dropped...
   await answer(false, 'Window one.');
   await answer(true, 'stale draft of window one');
   expect(useAppStore.getState().draftText).toBe('');
@@ -254,4 +254,52 @@ test('a draft still pending from the last recording does not block drafts in the
   await act(async () => { feedAudio(next, SIX_SECONDS); await drain(); });
   expect(openEndedCalls(transcribeAudio), 'still one draft in flight at a time').toHaveLength(before + 1);
   expect(useAppStore.getState().draftText).toBe('');
+});
+
+test('a draft answered after New Session never shows in the new session', async () => {
+  const { processor } = await start();
+  await act(async () => { feedAudio(processor, SIX_SECONDS); await drain(); });
+  const draft = pending.find((p) => p.keep.keepToS === null)!;
+  pending.splice(pending.indexOf(draft), 1);
+  act(() => { useAppStore.getState().clearSession(); });
+  // Same recording, same window, not yet committed: only the session epoch
+  // tells this answer apart from a current draft.
+  await act(async () => { draft.resolve({ text: 'previous patient words' }); await drain(); });
+  expect(useAppStore.getState().draftText).toBe('');
+});
+
+/** Answer every held request: drafts empty, windows with `window(index)`. */
+async function answerAll(window: (keep: Keep) => object) {
+  for (const p of pending.splice(0)) {
+    p.resolve(p.keep.keepToS === null ? { text: '' } : (window(p.keep) as { text: string }));
+  }
+  await act(async () => { await drain(); });
+}
+
+const EIGHTEEN_SECONDS = Math.ceil((18 * 16000) / 4096);
+type KeepWithTail = Keep & { prevTail?: { text: string; startS: number } };
+
+test('New Session forgets the seam tail', async () => {
+  const { processor } = await start();
+  await act(async () => { feedAudio(processor, FIRST_WINDOW_CALLBACKS); await drain(); });
+  await answerAll(() => ({ text: 'Window one.', tail: { text: 'normocephalic', start_s: 18.96 } }));
+  act(() => { useAppStore.getState().clearSession(); });
+  await act(async () => { feedAudio(processor, EIGHTEEN_SECONDS); await drain(); });
+  const windows = fullWindowCalls(transcribeAudio);
+  expect(windows).toHaveLength(2);
+  expect((windows[1][1] as KeepWithTail).prevTail, 'a tail from before the clear').toBeUndefined();
+});
+
+test('a tail goes only with the window right after the one that returned it', async () => {
+  const { processor } = await start();
+  await act(async () => { feedAudio(processor, FIRST_WINDOW_CALLBACKS); await drain(); });
+  await answerAll(() => ({ text: 'Window one.', tail: { text: 'normocephalic', start_s: 18.96 } }));
+  // The second window returns no tail (nothing it kept had a key).
+  await act(async () => { feedAudio(processor, EIGHTEEN_SECONDS); await drain(); });
+  await answerAll(() => ({ text: '' }));
+  await act(async () => { feedAudio(processor, EIGHTEEN_SECONDS); await drain(); });
+  const windows = fullWindowCalls(transcribeAudio);
+  expect(windows).toHaveLength(3);
+  expect((windows[1][1] as KeepWithTail).prevTail?.text).toBe('normocephalic');
+  expect((windows[2][1] as KeepWithTail).prevTail, "window 0's tail is not at window 2's seam").toBeUndefined();
 });

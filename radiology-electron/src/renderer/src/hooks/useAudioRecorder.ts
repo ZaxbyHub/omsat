@@ -49,7 +49,10 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
   const processingCountRef = useRef(0);
 
   // Window schedule for the current recording (fresh per start).
-  const schedulerRef = useRef(new WindowScheduler());
+  // Built once: useRef's argument is evaluated on every render, and a
+  // scheduler holds a 20 s sample buffer.
+  const [initialScheduler] = useState(() => new WindowScheduler());
+  const schedulerRef = useRef(initialScheduler);
   // Committed windows are submitted one after another so their text always
   // lands in order, whatever the retry or inference timing.
   const commitChainRef = useRef<Promise<void>>(Promise.resolve());

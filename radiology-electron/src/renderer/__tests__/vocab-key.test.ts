@@ -34,6 +34,24 @@ describe('Training Mode vocabulary key', () => {
     expect(splitEdgePunctuation(decomposed)).toEqual({ lead: '', core: 'café', trail: '.' });
   });
 
+  it('matches the worker key rule (python/test_format_tokens.py)', () => {
+    const cases: Array<[string, string]> = [
+      ['\u201cfracture\u201d', 'fracture'],
+      ['fracture\u2026', 'fracture'],
+      ['[mass]', 'mass'],
+      ['*mass*', 'mass'],
+      ['\u00bfqu\u00e9?', 'qu\u00e9'],
+      ['cafe\u0301.', 'cafe\u0301'],
+      ['-', '-'],
+      ['+5', '+5'],
+      ['-.5,', '-.5'],
+      ['(-5%),', '-5%'],
+      ['120/80.', '120/80'],
+      ['left-sided', 'left-sided'],
+    ];
+    for (const [word, key] of cases) expect(spokenKey(word), word).toBe(key);
+  });
+
   it('returns the punctuation to put back around the correction', () => {
     expect(splitEdgePunctuation('(fracture),')).toEqual({ lead: '(', core: 'fracture', trail: '),' });
   });

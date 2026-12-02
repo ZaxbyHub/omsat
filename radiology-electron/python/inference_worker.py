@@ -16,6 +16,7 @@ import time
 import logging
 import math
 import re
+import unicodedata
 import shutil
 import gc
 from pathlib import Path
@@ -3073,9 +3074,11 @@ def vad_filter(audio: np.ndarray, sample_rate: int = 16000):
 # ── Post-processing pipeline ───────────────────────────────────────────────────
 
 
-def cleanup_asr_artifacts(text: str) -> str:
+def cleanup_asr_artifacts(text: str, capitalise_start: bool = True) -> str:
     """Clean up common ASR transcription artifacts.
     Handles orphan dashes, stuttered punctuation, spacing issues, etc.
+    capitalise_start=False leaves the first character as it is (a window that
+    continues the previous window's sentence).
     """
     if not text:
         return text
@@ -3100,7 +3103,7 @@ def cleanup_asr_artifacts(text: str) -> str:
     text = re.sub(r"  +", " ", text)
     # Capitalize first character of text
     text = text.strip()
-    if text and text[0].islower():
+    if capitalise_start and text and text[0].islower():
         text = text[0].upper() + text[1:]
     # Capitalize after period-space (sentence starts)
     text = re.sub(r"(\.\s+)([a-z])", lambda m: m.group(1) + m.group(2).upper(), text)
@@ -3206,13 +3209,14 @@ def _repair_split_tokens(text: str) -> str:
     return _LEADING_HEADER_TAIL_RE.sub(" ", text, count=1)
 
 
-def render_format_tokens(text: str) -> str:
+def render_format_tokens(text: str, capitalise_start: bool = True) -> str:
     """Turn MedASR format tokens and section headers into written form.
 
     "{comma}" -> ",", "{new paragraph}" -> blank line, "[FINDINGS] {colon}" ->
     "Findings:". An unknown "{word}" keeps its inner text (content is never
     dropped); stray brackets left by an unclosed header are removed. Sentence
-    starts (after . ? ! or a line break) are capitalised.
+    starts (after . ? ! or a line break) are capitalised, and so is the start
+    of the text unless capitalise_start is False.
     """
     if not text:
         return text
@@ -3261,28 +3265,43 @@ def render_format_tokens(text: str) -> str:
     text = re.sub(r"([.,;:?!])(?=[A-Za-z(])", r"\1 ", text)
     text = re.sub(r"\n{3,}", "\n\n", text)
     # Capitalise sentence starts.
+    starts = r"^\s*|[.?!]\s+|\n\s*" if capitalise_start else r"[.?!]\s+|\n\s*"
     text = re.sub(
-        r"((?:^\s*|[.?!]\s+|\n\s*)(?:- )?)([a-z])",
+        rf"((?:{starts})(?:- )?)([a-z])",
         lambda m: m.group(1) + m.group(2).upper(),
         text,
     )
     return text.strip(" \t")
 
 
+def _is_key_core(ch: str) -> bool:
+    return unicodedata.category(ch)[0] in "LNM"
+
+
 def _vocab_key(word: str) -> str:
-    """A vocabulary key without the clicked word's edge punctuation. A leading
-    decimal point before a digit (".5") is part of the value, not punctuation;
-    signs and percent signs are never stripped."""
-    key, prev = word, None
-    while key != prev:
-        prev = key
-        key = re.sub(r"^[,;:?!()\"']+", "", key)
-        key = re.sub(r"^\.+(?!\d)", "", key)
-        key = re.sub(r"[.,;:?!()\"']+$", "", key)
-    return key
+    """A vocabulary key without the clicked word's edge punctuation; the same
+    rule as the renderer's splitEdgePunctuation (src/renderer/src/lib/vocabKey.ts).
+    Any character that is not a letter, number or combining mark is stripped
+    from both edges, except a sign or decimal point directly before a leading
+    digit ("-5", ".5", "-.5") and a percent sign directly after a trailing one
+    ("5%"). A word with no letter or digit is returned unchanged."""
+    start = next((i for i, ch in enumerate(word) if _is_key_core(ch)), -1)
+    if start < 0:
+        return word
+    end = len(word) - 1
+    while end > start and not _is_key_core(word[end]):
+        end -= 1
+    if unicodedata.category(word[start])[0] == "N":
+        if start > 0 and word[start - 1] == ".":
+            start -= 1
+        if start > 0 and word[start - 1] in "-+":
+            start -= 1
+    if unicodedata.category(word[end])[0] == "N" and word[end + 1 : end + 2] == "%":
+        end += 1
+    return word[start : end + 1]
 
 
-def postprocess_results(text: str) -> str:
+def postprocess_results(text: str, capitalise_start: bool = True) -> str:
     """Apply post-processing pipeline.
     Stage 0: Render MedASR format tokens ({comma}, {new paragraph}, [FINDINGS])
     Stage 1: User vocabulary (highest confidence — explicit user mappings)
@@ -3290,17 +3309,22 @@ def postprocess_results(text: str) -> str:
     Stage 3: Clinical spell correction — off unless OMSAT_SPELL_CORRECT=1
     Stage 4: ASR artifact cleanup (orphan dashes, stutters, formatting)
     Stages 1-4 run per line so the rendered line breaks survive.
+    capitalise_start=False keeps the first word's case: the text continues
+    a sentence from the previous window.
     """
-    text = render_format_tokens(text)
+    text = render_format_tokens(text, capitalise_start)
     # Keys saved by older Training Mode builds can carry the clicked word's
     # punctuation ("fracture."), which a word-boundary match never hits.
-    user_vocab = {}
-    for wrong, right in load_user_vocab().items():
-        key = _vocab_key(wrong) if isinstance(wrong, str) else wrong
-        user_vocab.setdefault(key or wrong, right)
+    # A clean key always wins over an old punctuated one for the same word:
+    # the clean entry is the user's newer correction.
+    entries = list(load_user_vocab().items())
+    user_vocab = {wrong: right for wrong, right in entries if not isinstance(wrong, str) or _vocab_key(wrong) == wrong}
+    for wrong, right in entries:
+        if isinstance(wrong, str):
+            user_vocab.setdefault(_vocab_key(wrong) or wrong, right)
     abbrevs = load_abbreviations() if ENABLE_ABBREVIATION_EXPANSION else {}
     lines = []
-    for line in text.split("\n"):
+    for i, line in enumerate(text.split("\n")):
         # Stage 1 — User vocab (explicit corrections first)
         line = apply_user_vocab(line, user_vocab)
         # Stage 2 — Abbreviation expansion
@@ -3310,7 +3334,7 @@ def postprocess_results(text: str) -> str:
         if ENABLE_SPELL_CORRECTION:
             line = medical_spell_correct(line)
         # Stage 4 — Clean up ASR artifacts (orphan dashes, duplicate punctuation, formatting)
-        lines.append(cleanup_asr_artifacts(line))
+        lines.append(cleanup_asr_artifacts(line, capitalise_start or i > 0))
     return "\n".join(lines)
 
 
@@ -3379,6 +3403,23 @@ SEAM_DEDUPE_SECONDS = 0.12
 
 def _unit_key(text: str) -> str:
     return re.sub(r"[^0-9a-z]+", "", text.lower())
+
+
+# Tail keys of the spoken commands that end a sentence or a line. A window
+# whose previous window ended on one of these starts a sentence.
+_SENTENCE_END_TAIL_KEYS = frozenset(
+    _unit_key(name) for name, mark in _FORMAT_TOKENS.items() if mark in (".", "?", "!", "\n", "\n\n")
+)
+
+
+def window_starts_sentence(prev_tail: Optional[Tuple[str, float]]) -> bool:
+    """Whether a window's first word should be capitalised. Only when the
+    previous window's last kept unit is known to be an ordinary word does the
+    window continue its sentence; with no tail, or a sentence-ending command,
+    or an empty key, it starts one."""
+    if prev_tail is None or not prev_tail[0]:
+        return True
+    return prev_tail[0] in _SENTENCE_END_TAIL_KEYS
 
 
 def select_window_units(
@@ -3654,7 +3695,9 @@ def transcribe(
                 return inference_result
             window_text = inference_result["text"]
             try:
-                final_text = postprocess_results(window_text)
+                final_text = postprocess_results(
+                    window_text, window_starts_sentence(prev_tail)
+                )
             except Exception as e:
                 logger.warning(f"[transcribe] Post-processing failed (non-fatal): {e}")
                 final_text = window_text

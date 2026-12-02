@@ -260,7 +260,9 @@ test('stopRecording does not resolve while an in-flight chunk transcription is p
       ipcStop,
       'C4: stop must not have reached the stop IPC while a chunk is still in flight (the await-all gates the whole stop chain)'
     ).not.toHaveBeenCalled();
-    released = true; // the stop-time final window and any draft settle at once
+    // From here the stop-time final window and any draft answer as soon as
+    // they are sent; the held chunks answer below.
+    released = true;
     resolvers.forEach((resolve) => resolve({ text: 'late chunk' }));
     await stop;
   });
