@@ -21,7 +21,7 @@ function App(): JSX.Element {
   const [recordError, setRecordError] = useState<string | null>(null);
 
   const { startRecording, stopRecording, audioLevel, error: transcriptionError, clearError } = useAudioRecorder({
-    onTranscription: (text) => appendTranscript(' ' + text)
+    onTranscription: (text) => appendTranscript(text)
   });
 
   useKeyboardShortcuts();

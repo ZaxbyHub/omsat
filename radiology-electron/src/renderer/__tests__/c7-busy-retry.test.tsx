@@ -14,17 +14,20 @@
  * to the IPC boundary:
  *   1. startRecording against a fake AudioContext graph (ScriptProcessor
  *      node captured via the fake class).
- *   2. vi.setSystemTime(+8010ms) then ONE onaudioprocess delivery of LOUD
- *      samples (rms >= 0.01 passes the VAD gate) — the timed 8 s branch
- *      flushes synchronously, invoking transcribeAudio exactly once.
+ *   2. 20 s of LOUD samples (rms >= 0.01 passes the VAD gate) are delivered
+ *      through onaudioprocess: the window schedule is counted in samples, so
+ *      this commits exactly one full window (keep range [0, 19)).
  *   3. NO further audio is delivered; the clock is advanced 60 s (async
- *      advance flushes microtasks). Only a RETRY of the busy chunk can
- *      produce a second transcribeAudio call — at base the count stays 1.
+ *      advance flushes microtasks). Only a RETRY of the busy window can
+ *      produce a second full-window transcribeAudio call.
+ * Drafts (open-ended keep range) are answered separately by the mock and
+ * excluded from the counts: they are display-only and never retried.
  */
-import { test, expect, vi, beforeEach, afterEach } from 'vitest';
+import { test, expect, vi, beforeEach, afterEach, type Mock } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import { useAudioRecorder } from '../src/hooks/useAudioRecorder';
 import { useAppStore } from '../src/stores/appStore';
+import { feedFirstWindow, fullWindowCalls } from './windowFeed';
 
 function makeFakeTrack() {
   return {
@@ -69,6 +72,8 @@ class FakeAudioContext {
 }
 
 let transcribeAudio: ReturnType<typeof vi.fn>;
+// Responses for committed full windows; drafts always get an empty text.
+let commitResponse: Mock<() => Promise<{ text?: string; error?: string }>>;
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
@@ -102,7 +107,10 @@ beforeEach(() => {
     },
   });
   // First transcription is rejected BUSY; any retry succeeds.
-  transcribeAudio = vi.fn(async () => ({ error: 'BUSY_TRY_LATER' }));
+  commitResponse = vi.fn(async () => ({ error: 'BUSY_TRY_LATER' }));
+  transcribeAudio = vi.fn(async (_wav: Uint8Array, keep?: { keepToS: number | null }) =>
+    keep?.keepToS === null ? { text: '' } : commitResponse()
+  );
   (window as any).electronAPI = {
     transcribeAudio,
     startRecording: vi.fn(async () => undefined),
@@ -122,8 +130,8 @@ async function drainMicrotasks(ticks = 10) {
 }
 
 test('BUSY_TRY_LATER chunk is retried, not silently dropped', async () => {
-  transcribeAudio.mockImplementationOnce(async () => ({ error: 'BUSY_TRY_LATER' }));
-  transcribeAudio.mockImplementation(async () => ({ text: 'recovered' }));
+  commitResponse.mockImplementationOnce(async () => ({ error: 'BUSY_TRY_LATER' }));
+  commitResponse.mockImplementation(async () => ({ text: 'recovered' }));
 
   const onTranscription = vi.fn();
   const { result } = renderHook(() => useAudioRecorder({ onTranscription }));
@@ -135,24 +143,21 @@ test('BUSY_TRY_LATER chunk is retried, not silently dropped', async () => {
   const processor = context.scriptProcessors[0];
   expect(processor?.onaudioprocess, 'C7: setup — ScriptProcessor handler not installed').toBeTruthy();
 
-  // Cross the 8 s chunk boundary and deliver ONE loud callback (rms 0.5).
-  vi.setSystemTime(Date.now() + 8010);
+  // Deliver one full window of loud audio (rms 0.5).
   act(() => {
-    const loud = new Float32Array(4096).fill(0.5);
-    processor.onaudioprocess!({ inputBuffer: { getChannelData: () => loud } });
+    feedFirstWindow(processor);
   });
-  // The timed flush calls transcribeAudio synchronously on this path.
-  expect(transcribeAudio).toHaveBeenCalledTimes(1);
-
-  // Drain so the BUSY error result is processed and any feedback state lands.
+  // Drain so the queued window is submitted, the BUSY result is processed
+  // and any feedback state lands.
   await act(async () => { await drainMicrotasks(); });
+  expect(fullWindowCalls(transcribeAudio)).toHaveLength(1);
 
   // No further audio. Give any bounded retry schedule 60 s of room.
   await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
 
   // LOAD-BEARING (RED at base: 1): the busy chunk must be RETRIED.
   expect(
-    transcribeAudio.mock.calls.length,
+    fullWindowCalls(transcribeAudio).length,
     'C7: a BUSY_TRY_LATER chunk must be retried (bounded) instead of silently dropped — at base transcribeAudio is called exactly once and the chunk is lost (F-058 / A-transcribe-012)'
   ).toBeGreaterThanOrEqual(2);
 
@@ -171,7 +176,7 @@ test('the BUSY retry is BOUNDED: an always-busy backend terminates with a visibl
   // `attempt < 1e6` (unbounded retry, FSM-freezing stop) kept every test
   // green. Every attempt here is BUSY; after the bound the recorder must stop
   // retrying and surface the terminal drop notice.
-  transcribeAudio.mockImplementation(async () => ({ error: 'BUSY_TRY_LATER' }));
+  commitResponse.mockImplementation(async () => ({ error: 'BUSY_TRY_LATER' }));
 
   const { result } = renderHook(() => useAudioRecorder({}));
   await act(async () => {
@@ -179,10 +184,8 @@ test('the BUSY retry is BOUNDED: an always-busy backend terminates with a visibl
   });
   const processor = FakeAudioContext.instances[0].scriptProcessors[0];
 
-  vi.setSystemTime(Date.now() + 8010);
   act(() => {
-    const loud = new Float32Array(4096).fill(0.5);
-    processor.onaudioprocess!({ inputBuffer: { getChannelData: () => loud } });
+    feedFirstWindow(processor);
   });
   await act(async () => { await drainMicrotasks(); });
   await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
@@ -190,7 +193,7 @@ test('the BUSY retry is BOUNDED: an always-busy backend terminates with a visibl
   // LOAD-BOUND (GREEN at base too — 1 call is within any bound; the M12
   // mutation is what fails here): 1 initial submit + at most 3 retries.
   expect(
-    transcribeAudio.mock.calls.length,
+    fullWindowCalls(transcribeAudio).length,
     'C7: the BUSY retry must be BOUNDED — an unbounded retry loop (mutated bound) freezes stop on allSettled and spams the backend'
   ).toBeLessThanOrEqual(4);
 

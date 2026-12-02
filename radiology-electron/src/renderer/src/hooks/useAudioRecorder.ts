@@ -1,26 +1,27 @@
-import { useState, useRef, useCallback } from 'react';
+import { useState, useRef, useCallback, useEffect } from 'react';
 import { useAppStore } from '../stores/appStore';
 import { quantizeLevel } from '../lib/audioLevel';
+import { WindowScheduler, hasSpeech, STRIDE_SECONDS, type WindowRequest } from '../lib/windowScheduler';
 
 interface UseAudioRecorderProps {
   onTranscription?: (text: string) => void;
 }
 
-// Chunk cadence constants (issue #18, F-058): the buffer capacity is DERIVED
-// from the documented chunk duration so the two can never drift again. The
-// docs (README.md, API.md) promise 8-second chunks; the +4096 margin holds
-// one ScriptProcessor callback so the bounds branch never fires before the
-// timer on continuous audio.
-const CHUNK_DURATION_MS = 8000;
-const MAX_AUDIO_BUFFER = Math.ceil(16000 * CHUNK_DURATION_MS / 1000) + 4096;
+// Live decoding uses overlapping windows (lib/windowScheduler.ts): 20 s of
+// audio every 18 s, each request owning the words between the midpoints of
+// its overlaps, plus a display-only draft of the pending window every ~6 s.
+// The schedule is counted in samples, so it cannot drift from the audio, and
+// the scheduler's buffer is one window by construction (the old chunk-era
+// capacity flush has nothing left to guard).
 
-// BUSY backpressure (issue #18, F-058b / A-transcribe-012): a chunk the
+// BUSY backpressure (issue #18, F-058b / A-transcribe-012): a window the
 // backend declines with BUSY_TRY_LATER is retried with a bounded backoff
-// instead of being silently discarded.
+// instead of being silently discarded. Drafts are never retried.
 const MAX_BUSY_RETRIES = 3;
 const BUSY_RETRY_DELAY_MS = 1000;
 
-// Silence threshold for the renderer-side VAD prefilter (A-transcribe-013).
+// Silence threshold for the renderer-side VAD prefilter (A-transcribe-013),
+// applied per 0.5 s frame of the owned span (see hasSpeech).
 const SILENCE_RMS_THRESHOLD = 0.01;
 
 export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}) {
@@ -30,6 +31,7 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
   const setRecording = useAppStore((s) => s.setRecording);
   const setRecordingStatus = useAppStore((s) => s.setRecordingStatus);
   const setRecorderNotice = useAppStore((s) => s.setRecorderNotice);
+  const setDraftText = useAppStore((s) => s.setDraftText);
 
   const streamRef = useRef<MediaStream | null>(null);
   const contextRef = useRef<AudioContext | null>(null);
@@ -37,29 +39,45 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
   const sourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
   const filterRef = useRef<BiquadFilterNode | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
-  // EVERY in-flight chunk transcription, not just the latest: stop awaits
-  // all of them so a chunk flushed early cannot append after the stop
+  // EVERY in-flight window transcription, not just the latest: stop awaits
+  // all of them so a window submitted early cannot append after the stop
   // (issue #18, F-061/PRR-003).
   const transcriptionPromisesRef = useRef<Set<Promise<void>>>(new Set());
-  // Count of in-flight chunk submissions backing the Processing indicator
+  // Count of in-flight window submissions backing the Processing indicator
   // (review PRR-009): overlapping submits keep it truthy until the last one
-  // settles.
+  // settles. Drafts do not count.
   const processingCountRef = useRef(0);
 
-  // Buffer for accumulation
-  const audioBufferRef = useRef<Float32Array[]>([]);
-  const bufferLengthRef = useRef(0);
-  const lastChunkTimeRef = useRef(0);
+  // Window schedule for the current recording (fresh per start).
+  // Built once: useRef's argument is evaluated on every render, and a
+  // scheduler holds a 20 s sample buffer.
+  const [initialScheduler] = useState(() => new WindowScheduler());
+  const schedulerRef = useRef(initialScheduler);
+  // Committed windows are submitted one after another so their text always
+  // lands in order, whatever the retry or inference timing.
+  const commitChainRef = useRef<Promise<void>>(Promise.resolve());
+  // Highest committed window index whose result has settled.
+  const landedRef = useRef(-1);
+  // Index of the commit that the visible draft previews, or null.
+  const draftIndexRef = useRef<number | null>(null);
+  // Start generation of the recording whose draft is in flight, or null.
+  // Scoped to the recording: a draft still pending from a previous recording
+  // must not block (or, when it settles, unblock) this recording's drafts.
+  const draftInFlightRef = useRef<number | null>(null);
+  // The last committed window's last kept word (the worker's key, with its
+  // start converted to the NEXT window's seconds): sent with the next window
+  // so a word both windows own at the seam is emitted once.
+  const tailRef = useRef<{ index: number; text: string; startS: number } | null>(null);
   const audioLevelUpdateTimeRef = useRef<number>(0);
 
   // Stop-side re-entry latch: gates on the hook's OWN live resources, never
   // on the App-level store status (issue #18 plan, critic R1-2 — the stop
   // path must work when the hook is driven directly).
   const stopInFlightRef = useRef(false);
-  // Set once the stop's own final flush has run: any flushChunk call after
-  // this point (an 8s cadence or capacity boundary crossing inside the
-  // await-all window) is REFUSED, so no chunk can be submitted after stop
-  // began (review PRR-005 — probe-verified post-stop append).
+  // Set once the stop's own final window has been submitted: any later
+  // submission (a window boundary crossing inside the await-all window) is
+  // REFUSED, so nothing can be submitted after stop began (review PRR-005 —
+  // probe-verified post-stop append).
   const stopRequestedRef = useRef(false);
   // Start generation: captured by each startRecording and bumped by every
   // stopRecording, so an out-of-band stop or disconnect invalidates an
@@ -69,50 +87,62 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
   // in startRecording can reach it without an ordering cycle.
   const stopRecordingRef = useRef<(() => Promise<void>) | null>(null);
 
-  // flushChunk must be defined before startRecording since it's called inside startRecording
-  const flushChunk = useCallback((): Promise<void> => {
-    // Refuse submissions once a stop has passed its own final flush: the
+  // A New Session clear mid-recording: audio already captured belongs to
+  // the old session. The pending window stops owning it, the seam tail is
+  // forgotten, and in-flight results are dropped by the epoch check.
+  useEffect(
+    () =>
+      useAppStore.subscribe((state, prev) => {
+        if (state.sessionEpoch === prev.sessionEpoch) return;
+        schedulerRef.current.markClear();
+        tailRef.current = null;
+        draftIndexRef.current = null;
+      }),
+    []
+  );
+
+  // The keep range to send for a window: the previous window's tail joins it
+  // when that window committed and returned one.
+  const keepWithTail = (request: WindowRequest) => {
+    const tail = tailRef.current;
+    return tail && tail.index === request.index - 1
+      ? { ...request.keep, prevTail: { text: tail.text, startS: tail.startS } }
+      : request.keep;
+  };
+
+  const track = useCallback((p: Promise<void>): Promise<void> => {
+    transcriptionPromisesRef.current.add(p);
+    void p.finally(() => transcriptionPromisesRef.current.delete(p));
+    return p;
+  }, []);
+
+  // A committed window has settled (text appended, skipped, or failed): the
+  // draft that previewed it is now stale.
+  const settleCommit = useCallback((index: number) => {
+    landedRef.current = Math.max(landedRef.current, index);
+    if (draftIndexRef.current !== null && draftIndexRef.current <= index) {
+      draftIndexRef.current = null;
+      setDraftText('');
+    }
+  }, [setDraftText]);
+
+  // Submit one committed window, queued behind the previous one.
+  const submitCommit = useCallback((request: WindowRequest): Promise<void> => {
+    // Refuse submissions once a stop has passed its own final window: the
     // await-all snapshot must stay complete (review PRR-005).
     if (stopRequestedRef.current) {
       return Promise.resolve();
     }
-    const track = (p: Promise<void>): Promise<void> => {
-      transcriptionPromisesRef.current.add(p);
-      void p.finally(() => transcriptionPromisesRef.current.delete(p));
-      return p;
-    };
-
-    if (bufferLengthRef.current === 0) {
-      return track(Promise.resolve());
-    }
-
-    // Flatten buffer
-    const fullBuffer = new Float32Array(bufferLengthRef.current);
-    let offset = 0;
-    for (const chunk of audioBufferRef.current) {
-      fullBuffer.set(chunk, offset);
-      offset += chunk.length;
-    }
-
-    // Reset buffer immediately to continue recording without gap
-    audioBufferRef.current = [];
-    bufferLengthRef.current = 0;
-
-    // Simple VAD: Check RMS
-    let sum = 0;
-    for (let i = 0; i < fullBuffer.length; i++) {
-      sum += fullBuffer[i] * fullBuffer[i];
-    }
-    const rms = Math.sqrt(sum / fullBuffer.length);
-
-    if (rms < SILENCE_RMS_THRESHOLD) {
+    if (!hasSpeech(request.samples, request.keep, SILENCE_RMS_THRESHOLD)) {
       // Visible feedback instead of a silent vanish (issue #18, F-059).
       setRecorderNotice({ kind: 'silence', text: 'Quiet audio skipped — no speech detected' });
-      return track(Promise.resolve());
+      const skipped = commitChainRef.current.then(() => settleCommit(request.index));
+      commitChainRef.current = skipped;
+      return track(skipped);
     }
 
     // Convert to WAV (16-bit PCM)
-    const wavBuffer = encodeWAV(fullBuffer, 16000);
+    const wavBuffer = encodeWAV(request.samples, 16000);
 
     // Session epoch at SUBMIT time: a result whose IPC resolves after a
     // clear belongs to a prior session and must be dropped (issue #18, F-061).
@@ -120,15 +150,24 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
 
     const submit = async (attempt: number): Promise<void> => {
       // In-flight counter, not a bare boolean: overlapping submits (a BUSY
-      // retry chain crossing the next 8s cadence boundary, or inference
+      // retry chain crossing the next window boundary, or inference
       // latency > cadence) must keep the Processing indicator truthful
       // (review PRR-009 — probe-verified early flip with a bare boolean).
       processingCountRef.current += 1;
       setProcessingChunk(true);
       try {
-        const result = await window.electronAPI.transcribeAudio(wavBuffer);
+        // Read at send time: the chain guarantees the previous window has
+        // settled, so its tail (if any) is known.
+        const result = await window.electronAPI.transcribeAudio(wavBuffer, keepWithTail(request));
         if (useAppStore.getState().sessionEpoch !== epochAtSubmit) {
           return;
+        }
+        if (result.tail && request.keep.keepToS !== null) {
+          tailRef.current = {
+            index: request.index,
+            text: result.tail.text,
+            startS: result.tail.start_s - STRIDE_SECONDS,
+          };
         }
         if (result.text && onTranscription) {
           onTranscription(result.text);
@@ -143,7 +182,7 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
           }
           setRecorderNotice({ kind: 'busy', text: 'Chunk dropped — backend stayed busy' });
         } else if (result.error) {
-          console.error('[flushChunk] Backend error:', result.error);
+          console.error('[submitCommit] Backend error:', result.error);
           setError(
             result.code
               ? `Transcription failed: ${result.code} - ${result.error}`
@@ -151,7 +190,7 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
           );
         }
       } catch (err) {
-        console.error('[flushChunk] Transcription error:', err);
+        console.error('[submitCommit] Transcription error:', err);
         const detail = err instanceof Error ? err.message : String(err);
         setError(`Transcription failed: ${detail}`);
       } finally {
@@ -163,8 +202,57 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
       }
     };
 
-    return track(submit(1));
-  }, [onTranscription, setProcessingChunk, setRecorderNotice]);
+    const queued = commitChainRef.current
+      .then(() => submit(1))
+      .finally(() => settleCommit(request.index));
+    commitChainRef.current = queued.catch(() => undefined);
+    return track(queued);
+  }, [onTranscription, setProcessingChunk, setRecorderNotice, settleCommit, track]);
+
+  // Ask for a draft of the pending window when one is due and the engine is
+  // idle. Best effort: never retried, errors ignored, and a result that
+  // arrives after its window committed (or after a clear or stop) is dropped.
+  const maybeDraft = useCallback(() => {
+    if (
+      stopRequestedRef.current ||
+      draftInFlightRef.current === startGenerationRef.current ||
+      processingCountRef.current > 0
+    ) return;
+    const scheduler = schedulerRef.current;
+    if (!scheduler.draftDue()) return;
+    const request = scheduler.draft();
+    if (!request || !hasSpeech(request.samples, request.keep, SILENCE_RMS_THRESHOLD)) return;
+    const epochAtSubmit = useAppStore.getState().sessionEpoch;
+    // A draft belongs to this recording: a stop or a new start bumps the
+    // generation, so a late answer can never surface in the next recording.
+    const generationAtSubmit = startGenerationRef.current;
+    draftInFlightRef.current = generationAtSubmit;
+    void window.electronAPI
+      .transcribeAudio(encodeWAV(request.samples, 16000), keepWithTail(request))
+      .then((result) => {
+        if (
+          stopRequestedRef.current ||
+          startGenerationRef.current !== generationAtSubmit ||
+          useAppStore.getState().sessionEpoch !== epochAtSubmit ||
+          request.index <= landedRef.current ||
+          typeof result?.text !== 'string'
+        ) {
+          return;
+        }
+        draftIndexRef.current = request.index;
+        setDraftText(result.text.trim());
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (draftInFlightRef.current === generationAtSubmit) draftInFlightRef.current = null;
+      });
+  }, [setDraftText]);
+
+  // The recording's last, partial window (stop path).
+  const flushFinal = useCallback((): Promise<void> => {
+    const request = schedulerRef.current.finish();
+    return request ? submitCommit(request) : track(commitChainRef.current);
+  }, [submitCommit, track]);
 
   const stopRecording = useCallback(async (): Promise<void> => {
     if (stopInFlightRef.current) return;
@@ -185,12 +273,12 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
     try {
       setRecordingStatus('stopping');
 
-      // Flush remaining audio, then wait for EVERY in-flight chunk
-      // transcription — not just the latest one (issue #18, PRR-003).
-      await flushChunk();
-      // From here on, refuse NEW flush submissions: a cadence or capacity
-      // boundary crossing inside the await-all window must not add a chunk
-      // that stop will never await (review PRR-005).
+      // Submit the last, partial window, then wait for EVERY in-flight
+      // window transcription — not just the latest one (issue #18, PRR-003).
+      await flushFinal();
+      // From here on, refuse NEW submissions: a window boundary crossing
+      // inside the await-all window must not add a window that stop will
+      // never await (review PRR-005).
       stopRequestedRef.current = true;
       if (transcriptionPromisesRef.current.size > 0) {
         await Promise.allSettled([...transcriptionPromisesRef.current]);
@@ -233,10 +321,13 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
       setRecorderNotice({ kind: 'info', text: 'Recording stopped with cleanup errors' });
     } finally {
       setAudioLevel(0);
+      // The final window has committed (or failed): no draft outlives stop.
+      draftIndexRef.current = null;
+      setDraftText('');
       setRecording(false);
       stopInFlightRef.current = false;
     }
-  }, [flushChunk, setRecording, setRecordingStatus, setRecorderNotice]);
+  }, [flushFinal, setDraftText, setRecording, setRecordingStatus, setRecorderNotice]);
 
   stopRecordingRef.current = stopRecording;
 
@@ -334,33 +425,17 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
 
       // Processor for raw PCM access.
       // Buffer size 4096 = ~0.25s at 16kHz
-      // Shared accumulation: bounds check, early flush, chunk timing, and
-      // the throttled (quantized) level meter live in ONE place (issue #17).
+      // Shared accumulation: window scheduling, drafts, and the throttled
+      // (quantized) level meter live in ONE place (issue #17).
       const accumulateSamples = (data: Float32Array) => {
         const now = Date.now();
-        // Clone: AudioBuffer channel data is a live view into a reused buffer;
-        // pushing it un-cloned aliases every chunk.
-        const copy = new Float32Array(data);
-
-        // Check buffer bounds before adding to prevent memory exhaustion.
-        // The capacity flush and the timer stamp share this block so the
-        // cadence can never desync (issue #18, F-058).
-        if (bufferLengthRef.current + copy.length > MAX_AUDIO_BUFFER) {
-          console.warn('[useAudioRecorder] Buffer full, flushing early to prevent memory exhaustion');
-          flushChunk().catch(console.error);
-          lastChunkTimeRef.current = now;
+        // The scheduler copies the samples into its own buffer (AudioBuffer
+        // channel data is a live view into a reused buffer), and its buffer
+        // is one window by construction, so it cannot grow without bound.
+        for (const request of schedulerRef.current.push(data)) {
+          submitCommit(request).catch(console.error);
         }
-
-        audioBufferRef.current.push(copy);
-        bufferLengthRef.current += copy.length;
-
-        // Check if we should flush chunk (every 8 seconds)
-        // 8s chunks give inference headroom on 10th-gen i5 target hardware.
-        // Clinical dictation sentences are typically 6-15s — 8s captures full context.
-        if (now - lastChunkTimeRef.current >= CHUNK_DURATION_MS) {
-          flushChunk().catch(console.error);
-          lastChunkTimeRef.current = now;
-        }
+        maybeDraft();
 
         // Update audio level for UI (throttled to 100ms; quantized to 8 bands
         // so steady-state levels commit identical state and React skips the
@@ -384,13 +459,15 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
       // outputDest (issue #18, C13).
       const outputDest = context.destination;
       processor.connect(outputDest);
-      // Stamp the cadence clock and reset the buffer BEFORE the handler can
-      // ever fire: a stale clock (0 on the first session, or the previous
-      // session's stamp) would flush a spurious ~0.26 s chunk on the first
-      // callback (review finding 5).
-      lastChunkTimeRef.current = Date.now();
-      audioBufferRef.current = [];
-      bufferLengthRef.current = 0;
+      // Fresh window schedule BEFORE the handler can ever fire: audio left
+      // in a previous recording's scheduler must never open this one
+      // (review finding 5).
+      schedulerRef.current = new WindowScheduler();
+      commitChainRef.current = Promise.resolve();
+      landedRef.current = -1;
+      draftIndexRef.current = null;
+      tailRef.current = null;
+      setDraftText('');
       processor.onaudioprocess = (e) => {
         accumulateSamples(e.inputBuffer.getChannelData(0));
       };
@@ -446,7 +523,7 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
       }
       throw err;
     }
-  }, [flushChunk, setRecording, setRecordingStatus, setRecorderNotice]);
+  }, [submitCommit, maybeDraft, setDraftText, setRecording, setRecordingStatus, setRecorderNotice]);
 
   // Helper: Encode Float32Array to 16-bit PCM WAV ArrayBuffer.
   // Bulk conversion (issue #18, M9): one typed-array view over the data

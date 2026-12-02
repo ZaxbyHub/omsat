@@ -35,6 +35,22 @@ export interface InferenceResult {
   error?: string
   code?: string
   error_type?: string
+  /** Windowed requests: the window's last kept unit (normalized key, start
+   * in the window's seconds). */
+  tail?: { text: string; start_s: number }
+}
+
+/**
+ * Overlapping-window keep range (mirrors src/shared/keep-range.ts): the span,
+ * in seconds from the start of the sent window, whose words the request owns.
+ * `keepToS: null` means to the end of the window.
+ */
+export interface KeepRange {
+  keepFromS: number
+  keepToS: number | null
+  /** The previous window's last kept unit (worker key; start in this
+   * window's seconds), for the seam dedupe. */
+  prevTail?: { text: string; startS: number }
 }
 
 /**
@@ -158,7 +174,7 @@ export interface ElectronAPI {
    * }
    * ```
    */
-  transcribeAudio(audioBuffer: Uint8Array): Promise<InferenceResult>
+  transcribeAudio(audioBuffer: Uint8Array, keepRange?: KeepRange): Promise<InferenceResult>
 
   // --- Vocabulary Management ---
 

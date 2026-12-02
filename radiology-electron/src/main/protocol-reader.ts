@@ -131,8 +131,15 @@ export function encodeRequest(
 }
 
 /** Encode a binary audio frame header line (raw frame bytes follow separately). */
-export function encodeAudioHeader(id: string, byteCount: number): string {
-	return `${JSON.stringify({ id, type: "audio", bytes: byteCount, v: PROTOCOL_VERSION })}\n`;
+export function encodeAudioHeader(
+	id: string,
+	byteCount: number,
+	payload?: Record<string, unknown>,
+): string {
+	const envelope = payload
+		? { id, type: "audio", bytes: byteCount, payload, v: PROTOCOL_VERSION }
+		: { id, type: "audio", bytes: byteCount, v: PROTOCOL_VERSION };
+	return `${JSON.stringify(envelope)}\n`;
 }
 
 export class ProtocolReader {

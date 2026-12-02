@@ -26,6 +26,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { useAudioRecorder } from '../src/hooks/useAudioRecorder';
 import { useAppStore } from '../src/stores/appStore';
+import { feedFirstWindow, fullWindowCalls } from './windowFeed';
 
 // Source-scan target: the recorder hook, resolved from THIS file's location
 // so the check is independent of the vitest working directory (review PRR-016).
@@ -185,25 +186,42 @@ test('stop awaits ALL in-flight chunk transcriptions (promise collection, PRR-00
     collectionAdd || collectionType || collectionInit,
     'C4: useAudioRecorder must collect EVERY in-flight transcription promise in a collection (Set/array) so stopRecording can await ALL of them — at base only a single transcriptionPromiseRef.current = p overwrite exists and stop awaits just the latest chunk (PRR-003)'
   ).toBe(true);
+
+  // The collection is useless unless stop awaits it. The behavioral test
+  // below cannot isolate this await (the commit queue also gates stop), so
+  // pin it here: inside stopRecording, after the final window is queued and
+  // the refusal latch is set, the whole collection is awaited.
+  const stopBody = RECORDER_SOURCE.slice(
+    RECORDER_SOURCE.indexOf('const stopRecording = useCallback('),
+    RECORDER_SOURCE.indexOf('stopRecordingRef.current = stopRecording')
+  );
+  const finalAt = stopBody.indexOf('await flushFinal()');
+  const latchAt = stopBody.indexOf('stopRequestedRef.current = true');
+  const awaitAllAt = stopBody.search(/await Promise\.allSettled\(\[\.\.\.transcriptionPromisesRef\.current\]\)/);
+  expect(finalAt, 'C4: stopRecording must await the final window').toBeGreaterThan(-1);
+  expect(latchAt, 'C4: stopRecording must set the refusal latch after the final window').toBeGreaterThan(finalAt);
+  expect(awaitAllAt, 'C4: stopRecording must await every tracked transcription after the latch').toBeGreaterThan(latchAt);
 });
 
 test('stopRecording does not resolve while an in-flight chunk transcription is pending (behavioral, PRR-003)', async () => {
-  // Behavioral pin (implementation review M10/M10b, round 2 F1): deleting the
-  // `await Promise.allSettled([...transcriptionPromisesRef.current])` from
-  // stopRecording leaves the source scan green — this test fails that
-  // mutation. Discriminating state: the TIMED flush path (which empties the
-  // buffer completely) leaves ONE held chunk in flight and an EMPTY leftover
-  // buffer, so stop's own `await flushChunk()` submits nothing and the ONLY
-  // thing gating stop is the await-all. Round-2 F1: a capacity-flush setup
-  // leaves 4096 buffered samples whose stop-side flush gated stop by itself
-  // and let M10 stay green — this shape closes that hole.
+  // Behavioral pin (implementation review M10/M10b, round 2 F1): stop must
+  // not settle while a committed window's transcription is in flight.
+  // Windowed decoding queues every committed window behind the previous one
+  // and stop's final window joins that queue, so stop is now gated twice: by
+  // the queue (await flushFinal) and by the await-all over
+  // transcriptionPromisesRef. Deleting the await-all alone (the old M10
+  // mutation) therefore no longer turns this red; deleting both does. The
+  // await-all stays as defence in depth for any tracked promise outside the
+  // queue.
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
   const resolvers: Array<(value: { text: string }) => void> = [];
-  const transcribeAudio = vi.fn(
-    () =>
-      new Promise<{ text: string }>((resolve) => {
-        resolvers.push(resolve);
-      })
+  let released = false;
+  const transcribeAudio = vi.fn(() =>
+    released
+      ? Promise.resolve({ text: '' })
+      : new Promise<{ text: string }>((resolve) => {
+          resolvers.push(resolve);
+        })
   );
   (window as any).electronAPI.transcribeAudio = transcribeAudio;
   const onTranscription = vi.fn();
@@ -214,14 +232,11 @@ test('stopRecording does not resolve while an in-flight chunk transcription is p
   });
   const processor = FakeAudioContext.instances[0].scriptProcessors[0];
 
-  // Cross the 8 s boundary and deliver ONE loud callback: the TIMED flush
-  // runs after the push, so the chunk is in flight AND the buffer is empty.
+  // One full loud window: the window commits and its transcription is held.
   await act(async () => {
-    vi.setSystemTime(Date.now() + 8010);
-    const loud = new Float32Array(4096).fill(0.5);
-    processor.onaudioprocess!({ inputBuffer: { getChannelData: () => loud } });
+    feedFirstWindow(processor);
   });
-  expect(transcribeAudio, 'C4 setup: the timed flush must have submitted the chunk').toHaveBeenCalledTimes(1);
+  expect(fullWindowCalls(transcribeAudio), 'C4 setup: the full window must have been submitted').toHaveLength(1);
 
   const stopSettled = { value: false };
   const ipcStop = (window as any).electronAPI.stopRecording as ReturnType<typeof vi.fn>;
@@ -245,6 +260,9 @@ test('stopRecording does not resolve while an in-flight chunk transcription is p
       ipcStop,
       'C4: stop must not have reached the stop IPC while a chunk is still in flight (the await-all gates the whole stop chain)'
     ).not.toHaveBeenCalled();
+    // From here the stop-time final window and any draft answer as soon as
+    // they are sent; the held chunks answer below.
+    released = true;
     resolvers.forEach((resolve) => resolve({ text: 'late chunk' }));
     await stop;
   });
