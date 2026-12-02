@@ -21,6 +21,11 @@ something. Whether WPAD would have run without the switch depends on the
 host's proxy settings; src/main/__tests__/offline-network.test.ts pins the
 switch itself on every OS.
 
+Not proven by a single run: that Chromium flushed every event before the
+forced stop. The same forced stop of a build WITHOUT the switch does leave
+its WPAD/DNS/socket events in the log (that is how the defect was measured),
+which is the evidence that events reach the file before the stop.
+
 The net-log covers Chromium (main and renderer) only; the Python worker is a
 separate process this check cannot see.
 
@@ -38,6 +43,9 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from typing import Any
+
+KEEP_MARKER = ".check-startup-netlog"
 
 # Event-name prefixes that mean the network stack did something.
 ACTIVITY = (
@@ -58,14 +66,18 @@ def load(path: Path) -> tuple:
     the first line, then '"events": [', then one event per line; a process
     stopped by force leaves the array open and may cut the last line short."""
     try:
-        text = path.read_text(encoding="utf-8", errors="replace")
+        text = path.read_text(encoding="utf-8", errors="replace").lstrip("\ufeff")
     except OSError as e:
         raise UnusableLog(f"cannot read {path}: {e}")
     try:
         whole = json.loads(text)
-        return whole["constants"], whole.get("events", []), ""
-    except (json.JSONDecodeError, KeyError, TypeError):
-        pass
+    except json.JSONDecodeError:
+        whole = None
+    if whole is not None:
+        # A finalized log: it must have the exact shape, or it proves nothing.
+        if not isinstance(whole, dict) or "constants" not in whole or not isinstance(whole.get("events"), list):
+            raise UnusableLog(f"{path} is JSON but not a net-log (needs constants and an events list)")
+        return whole["constants"], whole["events"], ""
     lines = text.splitlines()
     try:
         start = next(i for i, ln in enumerate(lines) if ln.strip() == '"events": [')
@@ -75,38 +87,65 @@ def load(path: Path) -> tuple:
     events, note = [], ""
     body = [ln.strip() for ln in lines[start + 1:]]
     for i, ln in enumerate(body):
+        lineno = start + 2 + i
         if not ln:
             continue
         if ln.startswith("]"):
+            # The writer only closes the array once; nothing event-like may follow.
+            if any('"type"' in rest for rest in body[i + 1:]):
+                raise UnusableLog(f"event data after the end of the events array (line {lineno}) in {path}")
             break
         try:
             events.append(json.loads(ln.rstrip(",")))
+            continue
         except json.JSONDecodeError:
-            if any(rest.strip() for rest in body[i + 1:]):
-                raise UnusableLog(f"unparsable event line {start + 2 + i} in {path}")
-            note = " (last line cut short by the stop, ignored)"
+            pass
+        # Only a genuinely cut-short FINAL line (one event, not closed) may be
+        # skipped; anything else means the log is damaged.
+        last = not any(rest.strip() for rest in body[i + 1:])
+        closed = ln.rstrip(",").endswith("}")
+        if not last or closed or "},{" in ln.replace(" ", ""):
+            raise UnusableLog(f"unparsable event line {lineno} in {path}")
+        note = " (last line cut short by the stop, ignored)"
     return constants, events, note
+
+
+def classify(constants: Any, events: list) -> tuple:
+    """(bad proxy configs, activity counter). Raises UnusableLog on any event
+    whose shape is not what Chromium writes."""
+    if not isinstance(constants, dict) or not isinstance(constants.get("logEventTypes"), dict):
+        raise UnusableLog("constants.logEventTypes is missing or not a mapping")
+    names = {v: k for k, v in constants["logEventTypes"].items() if isinstance(v, int)}
+    activity = collections.Counter()
+    bad_configs = []
+    for n, ev in enumerate(events):
+        if not isinstance(ev, dict) or not isinstance(ev.get("type"), int):
+            raise UnusableLog(f"event {n} is not an object with an integer type")
+        params = ev.get("params", {})
+        if not isinstance(params, dict):
+            raise UnusableLog(f"event {n} has non-object params")
+        name = names.get(ev["type"], f"UNKNOWN_EVENT_TYPE_{ev['type']}")
+        if name == "PROXY_CONFIG_CHANGED":
+            cfg = params.get("new_config", {})
+            if not isinstance(cfg, dict):
+                raise UnusableLog(f"event {n}: PROXY_CONFIG_CHANGED new_config is not an object")
+            if any(cfg.get(k) for k in ("auto_detect", "pac_url", "single_proxy", "proxy_per_scheme")):
+                bad_configs.append(cfg)
+        if not name.startswith(IGNORED) and (name.startswith(ACTIVITY) or name.startswith("UNKNOWN_EVENT_TYPE_")):
+            activity[name] += 1
+    return bad_configs, activity
 
 
 def analyse(path: Path) -> int:
     try:
         constants, events, note = load(path)
-        names = {v: k for k, v in constants["logEventTypes"].items()}
-    except (UnusableLog, KeyError, TypeError, AttributeError) as e:
+        bad_configs, activity = classify(constants, events)
+    except UnusableLog as e:
         print(f"FAIL unusable net-log: {e}")
         return 2
-    activity = collections.Counter()
-    bad_configs = []
-    for ev in events:
-        if not isinstance(ev, dict):
-            continue
-        name = names.get(ev.get("type"), f"UNKNOWN_EVENT_TYPE_{ev.get('type')}")
-        if name == "PROXY_CONFIG_CHANGED":
-            cfg = (ev.get("params") or {}).get("new_config") or {}
-            if any(cfg.get(k) for k in ("auto_detect", "pac_url", "single_proxy", "proxy_per_scheme")):
-                bad_configs.append(cfg)
-        if not name.startswith(IGNORED) and (name.startswith(ACTIVITY) or name.startswith("UNKNOWN_EVENT_TYPE_")):
-            activity[name] += 1
+    except Exception as e:  # never let a malformed log end in a traceback
+        print(f"FAIL unusable net-log: {e.__class__.__name__}: {e}")
+        return 2
     for cfg in bad_configs:
         print(f"FAIL proxy config is not direct: {json.dumps(cfg)}")
     for name, n in sorted(activity.items()):
@@ -145,9 +184,12 @@ def stop_tree(proc: subprocess.Popen) -> bool:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--seconds", type=int, default=30)
-    ap.add_argument("--keep-dir", help="keep the net-log, app output and user-data dir here (emptied first)")
+    ap.add_argument("--keep-dir", help="keep the net-log, app output and user-data dir here; must be new, empty, or a previous --keep-dir (it is emptied first)")
     ap.add_argument("--analyse", help="only analyse this existing net-log")
     args = ap.parse_args()
+    if args.seconds < 5:
+        print("FAIL --seconds must be at least 5")
+        return 2
     if args.analyse:
         return analyse(Path(args.analyse))
     app_dir = Path.cwd()
@@ -159,9 +201,22 @@ def main() -> int:
         print(f"FAIL electron binary not found at {exe} (run: node node_modules/electron/install.js)")
         return 2
     if args.keep_dir:
-        work = Path(args.keep_dir)
+        work = Path(args.keep_dir).resolve()
+        marker = work / KEEP_MARKER
+        # Only ever empty a directory this script created: never the app
+        # dir, an ancestor of it, or an unrelated non-empty directory.
+        if work == app_dir.resolve() or work in app_dir.resolve().parents:
+            print(f"FAIL --keep-dir {work} is the app directory or one of its parents")
+            return 2
+        if work.exists() and any(work.iterdir()) and not marker.is_file():
+            print(f"FAIL --keep-dir {work} is not empty and was not made by this script")
+            return 2
         shutil.rmtree(work, ignore_errors=True)  # never analyse a previous run's log
-        work.mkdir(parents=True)
+        if work.exists() and any(p.name != KEEP_MARKER for p in work.iterdir()):
+            print(f"FAIL could not empty --keep-dir {work} (files in use?)")
+            return 2
+        work.mkdir(parents=True, exist_ok=True)
+        marker.write_text("check-startup-netlog.py keep dir\n", encoding="utf-8")
         tmp = None
     else:
         tmp = tempfile.TemporaryDirectory(prefix="omsat-netlog-", ignore_cleanup_errors=True)
@@ -177,7 +232,14 @@ def main() -> int:
             time.sleep(args.seconds)
             exited = proc.poll() is not None
             code = proc.returncode
-            stop_tree(proc)
+            stopped = stop_tree(proc)
+            # The app must have been alive right up to our own stop: an exit
+            # code other than taskkill's/SIGKILL's means it died by itself.
+            if not exited and proc.returncode not in (1, -9):
+                exited, code = True, proc.returncode
+        if not stopped:
+            print("FAIL the app could not be stopped; its net-log may still be changing")
+            return 2
         if exited:
             # An app that died during startup never reached the code under
             # test, so a quiet log proves nothing.

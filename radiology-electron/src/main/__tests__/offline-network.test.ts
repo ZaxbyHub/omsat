@@ -30,7 +30,7 @@ describe("startup network switches", () => {
 		expect(MAIN_SOURCES.map((s) => s.file)).toContain("index.ts");
 		for (const { file, text } of MAIN_SOURCES) {
 			expect(text, file).not.toMatch(/appendSwitch\(\s*["'`](proxy-server|proxy-pac-url|proxy-auto-detect|proxy-bypass-list)["'`]/);
-			expect(text, file).not.toMatch(/\.setProxy\(/);
+			expect(text, file).not.toMatch(/\.setProxy\s*\(|\[\s*["'`]setProxy["'`]\s*\]/);
 		}
 	});
 });
