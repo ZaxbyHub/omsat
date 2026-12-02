@@ -8,6 +8,7 @@ import { test, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import { useAudioRecorder } from '../src/hooks/useAudioRecorder';
 import { useAppStore } from '../src/stores/appStore';
+import { feedAudio, feedFirstWindow, fullWindowCalls, FIRST_WINDOW_CALLBACKS } from './windowFeed';
 
 function makeFakeTrack() {
   const listeners: Record<string, Array<() => void>> = {};
@@ -172,13 +173,35 @@ test('the cadence clock is stamped BEFORE onaudioprocess can fire (review findin
 
   releaseStart();
   await startPromise;
-  // And the real cadence still fires after a genuine 8 s of clock.
+  // And the real window still commits once its 20 s of audio have arrived
+  // (the mid-start callback above counts toward it).
   await act(async () => {
-    vi.setSystemTime(Date.now() + 8010);
-    const loud = new Float32Array(4096).fill(0.5);
-    processor.onaudioprocess!({ inputBuffer: { getChannelData: () => loud } });
+    feedAudio(processor, FIRST_WINDOW_CALLBACKS - 1);
   });
-  expect(transcribeAudio).toHaveBeenCalledTimes(1);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+  expect(fullWindowCalls(transcribeAudio)).toHaveLength(1);
+});
+
+test('each recording starts a fresh window schedule (no audio or state from the last one)', async () => {
+  // The scheduler is finished by stop; reusing it would swallow every
+  // sample of the next recording, and leftover audio would open it.
+  const transcribeAudio = (window as any).electronAPI.transcribeAudio as ReturnType<typeof vi.fn>;
+  const { result } = renderHook(() => useAudioRecorder({}));
+  await act(async () => { await result.current.startRecording(); });
+  const first = FakeAudioContext.instances[0].scriptProcessors[0];
+  await act(async () => { feedAudio(first, 20); }); // ~5 s, no window yet
+  await act(async () => { await result.current.stopRecording(); });
+  const afterFirst = transcribeAudio.mock.calls.length;
+
+  await act(async () => { await result.current.startRecording(); });
+  const second = FakeAudioContext.instances[1].scriptProcessors[0];
+  await act(async () => { feedFirstWindow(second); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+  const windows = fullWindowCalls({ mock: { calls: transcribeAudio.mock.calls.slice(afterFirst) } });
+  expect(windows, 'the second recording must commit its own first window').toHaveLength(1);
+  // Its first window owns from its own start: keep range [0, 19).
+  expect(windows[0][1]).toEqual({ keepFromS: 0, keepToS: 19 });
+  await act(async () => { await result.current.stopRecording(); });
 });
 
 test('manually wiping the transcript bumps the session epoch (review finding 6)', async () => {

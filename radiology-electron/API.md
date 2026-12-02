@@ -28,7 +28,7 @@ Starts audio recording with the microphone.
 - Requests microphone access via system dialog
 - Enables echo cancellation, noise suppression, and auto-gain control
 - Applies a high-pass filter to remove rumble (cutoff is a user setting, 50-500 Hz, default 100 — issue #18)
-- Captures audio in fixed 8‑second (8000 ms) chunks as defined by `CHUNK_DURATION_MS` for consistent processing latency
+- Decodes audio in overlapping 20-second windows every 18 seconds (`WindowScheduler`, `src/renderer/src/lib/windowScheduler.ts`), counted in samples, plus a display-only draft of the pending window about every 6 seconds
 
 **Example:**
 ```typescript
@@ -152,12 +152,13 @@ switch (status.status) {
 
 ## Transcription
 
-### `transcribeAudio(audioBuffer: Uint8Array): Promise<InferenceResult>`
+### `transcribeAudio(audioBuffer: Uint8Array, keepRange?: KeepRange): Promise<InferenceResult>`
 
 Transcribes audio data using the MedASR model.
 
 **Parameters:**
 - `audioBuffer` - WAV-formatted audio as `Uint8Array`
+- `keepRange` (optional) - `{ keepFromS: number, keepToS: number | null, prevTail?: { text: string, startS: number } }`: for an overlapping window, the span in seconds from the window start whose words this request owns (`keepToS: null` = to the end). The worker decodes the whole window and returns only the words that start inside the span; a spoken command or bracketed header is kept or dropped as one unit. `prevTail` is the previous window's `tail` (below) with `startS = tail.start_s - 18` (its start in this window's seconds); the worker drops this window's first word when it is the same word starting within 0.12 s, so a word both windows decoded at the seam is emitted once. When `prevTail` is an ordinary word (not a spoken period, question or exclamation mark, or line break), the window continues that sentence and its first word is not capitalised. Without `keepRange` the buffer is transcribed as a single chunk, as before. Any other shape (unknown keys, non-finite numbers, `keepToS <= keepFromS`, a `prevTail.text` over 200 characters) is rejected with `INVALID_AUDIO`
 
 **Returns:**
 ```typescript
@@ -168,6 +169,7 @@ Transcribes audio data using the MedASR model.
   error?: string          // Error message (if transcription failed)
   code?: string           // Structured error code (e.g. AUDIO_LOAD_FAILED, INFERENCE_FAILED)
   error_type?: string     // Structured error classification from the worker
+  tail?: { text: string, start_s: number }  // Windowed requests (sherpa backend): the last kept word's normalized key and its start in this window's seconds; pass it as the next window's prevTail
 }
 ```
 

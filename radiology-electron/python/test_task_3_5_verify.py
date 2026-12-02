@@ -36,9 +36,10 @@ class TestTranscribeFunction(unittest.TestCase):
 
     def test_transcribe_signature_is_greedy_only(self):
         """The greedy decode path owns transcription: the signature carries only
-        the three audio inputs and no beam/decoding parameters exist anywhere."""
+        the three audio inputs plus the optional overlapping-window keep range,
+        and no beam/decoding parameters exist anywhere."""
         params = list(inspect.signature(transcribe).parameters)
-        self.assertEqual(params, ["audio_path", "pcm_data", "audio_data"])
+        self.assertEqual(params, ["audio_path", "pcm_data", "audio_data", "keep_range", "prev_tail"])
 
         decode_params = list(inspect.signature(ctc_greedy_decode).parameters)
         self.assertEqual(decode_params, ["logits", "tokenizer"])

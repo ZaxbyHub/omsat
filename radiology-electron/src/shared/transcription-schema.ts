@@ -29,5 +29,13 @@ export const TranscriptionResponseSchema = z
 		// create_error_response (inference_worker.py) always attaches error_type
 		// to transcription failures — reject nothing real.
 		error_type: z.string().optional(),
+		// Overlapping-window requests: the last unit the window kept (a
+		// normalized key and its start in the window's seconds), passed back
+		// with the next window so a word both windows own at the seam is
+		// emitted once.
+		tail: z
+			.object({ text: z.string().max(200), start_s: z.number() })
+			.strict()
+			.optional(),
 	})
 	.strict();

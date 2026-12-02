@@ -100,7 +100,8 @@
 ### How Recording Works
 
 - Recording runs continuously until you stop it — well suited to dictation and long-form notes
-- While you speak, audio is transcribed in 8-second segments, so text appears in the transcript live as you go (a "Processing..." indicator shows while a segment is being decoded)
+- While you speak, audio is decoded in overlapping 20-second windows, one every 18 seconds. Each window's final text is added to the transcript when it has been decoded (a "Processing..." indicator shows meanwhile)
+- Between windows, a grey draft line under the transcript shows what has been heard so far, refreshed about every 6 seconds while the engine is not busy decoding a window (on a slow computer it updates less often). The draft is a preview only: it is replaced by the final text and is never part of the transcript, so editing or copying the transcript never includes it
 - Audio is captured at a fixed 16 kHz sample rate, as required by the MedASR model — there is no sample-rate setting
 
 ## Transcription
@@ -108,8 +109,8 @@
 ### Viewing Results
 
 Transcribed text appears in the main display area:
-- **Live updates:** Text is appended as each 8-second segment is processed
-- **Editable transcript:** The transcript is a text field — fix typos directly at any time
+- **Live updates:** Final text is appended about every 18 seconds; the grey draft under the transcript previews the words in between
+- **Editable transcript:** The transcript is a text field — fix typos directly at any time. Deleting *all* of the text while recording counts as a New Session: speech not yet added to the transcript, including the grey draft, is discarded, so the new session starts clean. That is typically up to about 18 seconds of speech, but more if decoding is running behind (a slow computer, or the engine reporting busy)
 - **Counts:** Word and character counts are shown at the bottom of the transcript panel
 - **Notices:** Recording errors and lifecycle messages appear as inline text below the transcript
 
@@ -131,10 +132,10 @@ OMSAT-C keeps the transcript for the current session only — there is no save o
 
 Every transcription passes through built-in post-processing automatically:
 - **VAD filtering** — silence and non-speech segments are removed
-- **Abbreviation expansion** — common medical abbreviations are expanded to full terms
-- **Clinical spell correction** — recognized clinical terms are corrected automatically
+- **Spoken formatting** — dictated commands become formatting: say "period", "comma", "colon", "semicolon", "slash", "open/close parenthesis", "new line" or "new paragraph", and section headers such as "Findings" or "Impression" are written as headings ("Findings:")
+- **Your vocabulary** — corrections taught in Training Mode are applied
 
-These steps always run; there is nothing to enable or configure.
+Abbreviation expansion and clinical spell correction are **off**. Measured on real dictation they changed far more correct words than they fixed (for example "or" became "operating room" and "atraumatic" became "traumatic"). They can be switched back on for testing only, by setting the environment variables `OMSAT_ABBREVIATIONS=1` and `OMSAT_SPELL_CORRECT=1` before starting OMSAT-C.
 
 ### Teaching OMSAT-C New Words (Training Mode)
 
@@ -175,7 +176,7 @@ Capture always runs at a fixed 16 kHz; there is no sample-rate setting.
 ### Decoding (read-only)
 
 - Decoding is greedy CTC, fixed for the MedASR model (the fastest option)
-- Post-processing includes VAD filtering, abbreviation expansion, and clinical spell correction
+- Post-processing includes VAD filtering, spoken-formatting rendering, and your Training Mode vocabulary (abbreviation expansion and spell correction are off by default)
 
 ### Training & Vocabulary
 

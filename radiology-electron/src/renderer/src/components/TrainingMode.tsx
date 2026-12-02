@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useAppStore } from '../stores/appStore';
 import { isIpcFailure } from '../lib/ipcResult';
+import { spokenKey, splitEdgePunctuation } from '../lib/vocabKey';
 import { Button } from './common/Button';
 
 interface VocabularyCorrection {
@@ -75,7 +76,7 @@ export function TrainingMode() {
     setActiveWord({ text: word, occurrence });
 
     // Pre-fill with existing correction if available
-    const existing = corrections.find(c => c.spoken.toLowerCase() === word.toLowerCase());
+    const existing = corrections.find(c => spokenKey(c.spoken).toLowerCase() === spokenKey(word).toLowerCase());
     setCorrectionInput(existing ? existing.correct : '');
   }, [corrections]);
 
@@ -113,7 +114,8 @@ export function TrainingMode() {
         return;
       }
 
-      const result = await window.electronAPI.addVocabularyTerm(activeWord.text, correctionInput.trim());
+      const key = spokenKey(activeWord.text);
+      const result = await window.electronAPI.addVocabularyTerm(key, correctionInput.trim());
       if (isIpcFailure(result)) {
         // Failed save: surface the error and leave the form and the
         // transcript exactly as they are (issue #18, F-057c/PRR-025).
@@ -123,8 +125,8 @@ export function TrainingMode() {
 
       // Update local corrections list
       setCorrections((prev) => {
-        const filtered = prev.filter(c => c.spoken !== activeWord.text);
-        return [...filtered, { spoken: activeWord.text, correct: correctionInput.trim() }];
+        const filtered = prev.filter(c => c.spoken !== key);
+        return [...filtered, { spoken: key, correct: correctionInput.trim() }];
       });
 
       // Re-locate AFTER the await: a transcript mutation landing during the
@@ -135,7 +137,8 @@ export function TrainingMode() {
       const live = transcriptRef.current.split(/(\s+)/);
       const liveTarget = locateOccurrence(live, activeWord.text, activeWord.occurrence);
       if (liveTarget !== -1) {
-        live[liveTarget] = correctionInput.trim();
+        const { lead, trail } = splitEdgePunctuation(live[liveTarget]);
+        live[liveTarget] = lead + correctionInput.trim() + trail;
         setTranscript(live.join(''));
       }
 
@@ -166,7 +169,7 @@ export function TrainingMode() {
       setVocabError(null);
 
       // If the deleted correction was for the active word, clear the input
-      if (activeWord && activeWord.text === spoken) {
+      if (activeWord && spokenKey(activeWord.text) === spoken) {
         setCorrectionInput('');
       }
     } catch (error) {
@@ -197,7 +200,7 @@ export function TrainingMode() {
       const occurrence = (seen.get(word) ?? 0) + 1;
       seen.set(word, occurrence);
       const isActive = activeWord?.text === word && activeWord?.occurrence === occurrence;
-      const hasCorrection = corrections.some(c => c.spoken.toLowerCase() === word.toLowerCase());
+      const hasCorrection = corrections.some(c => spokenKey(c.spoken).toLowerCase() === spokenKey(word).toLowerCase());
 
       return (
         <span

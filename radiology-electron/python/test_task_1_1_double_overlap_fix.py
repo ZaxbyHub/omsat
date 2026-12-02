@@ -229,8 +229,9 @@ class TestFunctionSignatures(unittest.TestCase):
         args = node.args
         arg_names = [arg.arg for arg in args.args]
 
-        # Should have expected parameters (current 3-input audio contract)
-        expected_params = ['audio_path', 'pcm_data', 'audio_data']
+        # Should have expected parameters (3-input audio contract, plus the
+        # optional keep range for overlapping-window requests)
+        expected_params = ['audio_path', 'pcm_data', 'audio_data', 'keep_range', 'prev_tail']
         self.assertEqual(arg_names, expected_params,
             f"transcribe parameters should be {expected_params}, got {arg_names}")
 

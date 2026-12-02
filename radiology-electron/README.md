@@ -9,7 +9,8 @@ An offline-capable, secure medical transcription application built with Electron
 - **Offline-First Architecture**: Full transcription capabilities without internet connectivity
 - **sherpa-onnx MedASR Inference (default backend)**: INT8 ONNX CTC speech recognition with an OpenVINO backend as secondary/automatic fallback (`INFERENCE_BACKEND`)
 - **Real-Time Audio Processing**: Live transcription with streaming audio capture
-- **User Vocabulary Management**: Custom medical terminology and abbreviation expansion
+- **User Vocabulary Management**: Custom medical terminology taught in Training Mode
+- **Spoken Formatting**: Dictated punctuation, line breaks and section headers are rendered as formatting
 - **Secure Data Handling**: Local-only processing with no cloud data transmission
 - **Platform Support**: Windows 10/11 x64 is the supported platform; macOS and Linux are unsupported (broken-by-construction at this release — see audit F-119)
 
@@ -80,7 +81,7 @@ An offline-capable, secure medical transcription application built with Electron
 - **Real-Time Progress**: Structured PROGRESS messages at key milestones
 - **Retry Mechanism**: User-initiated backend restart via UI button
 - **Vocabulary Regex Caching**: O(1) pre‑compiled regex lookup improves post‑processing speed
-- **8-Second Audio Chunks**: Captures full clinical dictation sentences
+- **Overlapping 20-Second Windows**: Audio is decoded in 20 s windows every 18 s, each keeping only the words between the midpoints of its overlaps, with a live grey draft in between
 
 ## Project Structure
 
@@ -439,7 +440,7 @@ Tests cover:
 
 ### Audio Processing Improvements
 
-- **8-Second Chunk Intervals**: Audio is captured in 8-second chunks, providing headroom on target hardware (10th-gen i5) and capturing full clinical dictation sentences (typically 6-15 seconds).
+- **Overlapping Windows**: Audio is decoded in 20-second windows every 18 seconds. Each window keeps only the words that start between the midpoints of its overlaps with its neighbours, so every word is decoded with context on both sides and emitted once. On the Corti medical-dictation set, the raw model on 8-second chunks scored 12.9% word error rate and the app as previously shipped (8-second chunks plus its old post-processing) 18.5%; with windows and the new formatting the app scores 8.0%. A draft of the pending window is shown about every 6 seconds so text still appears while you speak.
 - **Vocabulary Regex Caching**: Pre-compiled regex patterns for vocabulary corrections to improve post-processing performance.
 
 ### User Recovery Options
@@ -515,7 +516,6 @@ These optimizations and reliability features work together to provide a stable, 
 
 Access the **Settings Panel** to:
 - Add custom medical terms and corrections
-- Manage abbreviation expansions
 - Import/export vocabulary files (JSON format)
 
 ### Keyboard Shortcuts
