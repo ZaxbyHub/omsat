@@ -510,7 +510,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="OMSAT benchmark gate (issue #25)")
     parser.add_argument("--selftest", action="store_true", help="deterministic selftest, writes nothing (stdlib + optional psutil)")
     parser.add_argument("--run", action="store_true", help="measure what this host supports")
-    parser.add_argument("--gate", action="store_true", help="compare against scripts/bench-baseline.json at ±10%")
+    parser.add_argument("--gate", action="store_true", help="compare against scripts/bench-baseline.json at ±10%%")
     parser.add_argument("--rebaseline", action="store_true", help="with --gate: write a new baseline explicitly")
     parser.add_argument("--iterations", type=int, default=30, help="iterations per timed stage (baseline recorded at 30)")
     parser.add_argument("--output", help="write the run report JSON here")

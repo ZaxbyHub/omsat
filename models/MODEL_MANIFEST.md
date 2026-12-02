@@ -50,11 +50,14 @@ This document describes the model files included in RadiologyApp and provides ve
 Text-asset golden rows are the sha256 of each file's canonical LF bytes —
 exactly what git stores (the committed blobs are LF-native) and what
 `.gitattributes` pins with `text eol=lf` for every golden-hashed text asset,
-so every platform verifies the same bytes.
+so every platform verifies the same bytes. The attribute applies when git
+writes a file: a working copy checked out as CRLF before it existed keeps
+CRLF bytes and fails these rows until the six files are checked out again
+(delete them, then `git checkout -- <paths>`).
 
 ## Provisioning Sources (build-time only)
 
-Both fetched-at-build binaries are installable by
+Both fetched-at-build binaries are installable from `radiology-electron/` by
 `npm run fetch-assets -- --from <provisioned-dir>` (air-gapped) after
 SHA256 verification against the rows above:
 

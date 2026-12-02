@@ -240,6 +240,21 @@ describe('asset gate (F-107, F-119)', () => {
       expect(rows.get(name)).toBe(asset.sha256);
     }
   });
+
+  it('every fetched-at-build manifest row is in both mirrors (reverse direction)', () => {
+    // The subset checks above cannot see a mirror entry being DELETED: a
+    // golden row recorded as "fetched at build" must stay fetchable and
+    // hash-enforced by the release gate.
+    const golden = fs.readFileSync(path.join(REPO_ROOT, 'models', 'MODEL_MANIFEST.md'), 'utf8');
+    const fetched = [...golden.matchAll(/^\| `([^`]+)` \| fetched at build \| ([0-9a-f]{64}) \|/gm)].map((m) => [m[1], m[2]]);
+    expect(fetched.map(([n]) => n).sort()).toEqual(['model.int8.onnx', 'openvino_model.bin']);
+    const fetchable = new Map(fa.FETCHABLE_ASSETS.map((a) => [path.basename(a.path), a.sha256]));
+    const known = new Map(Object.entries(vba.KNOWN_MODEL_HASHES).map(([p, h]) => [path.basename(p), h]));
+    for (const [name, hash] of fetched) {
+      expect(fetchable.get(name), `${name} must be in FETCHABLE_ASSETS`).toBe(hash);
+      expect(known.get(name), `${name} must be in KNOWN_MODEL_HASHES`).toBe(hash);
+    }
+  });
 });
 
 describe('DLL gate (F-108)', () => {
@@ -604,5 +619,48 @@ describe('fetch-assets gates (issue #20 / review PRR-001, Copilot r4118755886)',
     fa.run(['--only', 'onnx.bin', '--from', fixture], assets);
     expect(fs.readFileSync(path.join(probeDir(), 'onnx.bin'))).toEqual(content);
     expect(fs.existsSync(path.join(probeDir(), 'ov.bin'))).toBe(false);
+  });
+
+  // All-or-nothing, whatever the order: a pass whose LATER asset fails
+  // (missing or tampered) installs none of the earlier, valid ones.
+  it('test_pass_is_all_or_nothing_in_any_order', () => {
+    const fixture = makeTempDir();
+    fs.writeFileSync(path.join(fixture, 'good.bin'), 'good-content');
+    fs.writeFileSync(path.join(fixture, 'bad.bin'), 'tampered-content');
+    const rel = (n) => path.join(PROBE_REL, n).split(path.sep).join('/');
+    const good = { path: rel('good.bin'), sha256: fa.sha256File(path.join(fixture, 'good.bin')) };
+    // Valid asset first, tampered second.
+    expect(() => fa.run(['--from', fixture], [good, { path: rel('bad.bin'), sha256: '2'.repeat(64) }])).toThrow(
+      /SHA256 verification failed for .*bad\.bin/,
+    );
+    expect(fs.existsSync(path.join(probeDir(), 'good.bin'))).toBe(false);
+    // Valid asset first, missing second.
+    fs.rmSync(path.join(fixture, 'bad.bin'));
+    expect(() => fa.run(['--from', fixture], [good, { path: rel('bad.bin'), sha256: '2'.repeat(64) }])).toThrow(
+      /no verifiable source for .*bad\.bin/,
+    );
+    expect(fs.existsSync(path.join(probeDir(), 'good.bin'))).toBe(false);
+    // A successful pass leaves no .partial file behind.
+    fa.run(['--from', fixture], [good]);
+    expect(fs.readFileSync(path.join(probeDir(), 'good.bin'), 'utf8')).toBe('good-content');
+    expect(fs.readdirSync(probeDir()).filter((f) => f.endsWith('.partial'))).toEqual([]);
+  });
+
+  it('test_only_argument_edges', () => {
+    const fixture = makeTempDir();
+    fs.writeFileSync(path.join(fixture, 'onnx.bin'), 'only-edge-content');
+    const relOnnx = path.join(PROBE_REL, 'onnx.bin').split(path.sep).join('/');
+    const assets = [{ path: relOnnx, sha256: fa.sha256File(path.join(fixture, 'onnx.bin')) }];
+    // --only with no value, or followed by another flag, is refused.
+    expect(() => fa.run(['--from', fixture, '--only'], assets)).toThrow(/--only requires a value/);
+    expect(() => fa.run(['--only', '--from', fixture], assets)).toThrow(/--only requires a value/);
+    // An unknown selector is refused before any network side effect in --url
+    // mode (the URL points at a closed local port and is never contacted).
+    expect(() => fa.run(['--only', 'nope.bin', '--url', 'http://127.0.0.1:9'], assets)).toThrow(
+      /--only selector nope\.bin matches no fetchable asset/,
+    );
+    // The same asset named by basename and by path installs once.
+    fa.run(['--only', 'onnx.bin', '--only', relOnnx, '--from', fixture], assets);
+    expect(fs.readFileSync(path.join(probeDir(), 'onnx.bin'), 'utf8')).toBe('only-edge-content');
   });
 });

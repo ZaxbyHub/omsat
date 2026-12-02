@@ -15,7 +15,9 @@
  *
  * Both modes verify every artifact against its golden SHA-256 BEFORE it is
  * installed; a missing, tampered, or unrecorded artifact aborts with a
- * diagnostic naming the offending path. By default EVERY fetchable asset is
+ * diagnostic naming the offending path. A pass is all-or-nothing: every
+ * selected artifact is staged into a private temp dir and verified there
+ * before ANY is installed, and the staged bytes are the bytes installed. By default EVERY fetchable asset is
  * verified and installed in one pass; --only <asset> restricts the pass to
  * the named asset(s) so the public model.int8.onnx is installable alone
  * (plain --from/--url require every fetchable asset's source, including the
@@ -87,15 +89,30 @@ function fail(message) {
   throw new Error(`[fetch-assets] ERROR: ${message}`);
 }
 
-function installVerified(sourcePath, asset) {
-  const actual = sha256File(sourcePath);
-  if (actual !== asset.sha256) {
-    fail(`SHA256 verification failed for ${asset.path}: source ${sourcePath} has sha256 ${actual}, expected ${asset.sha256} (mismatch - refusing to install tampered or stale content)`);
+// Phase 1: copy the source into the private temp dir and verify THAT copy,
+// so the bytes hashed are exactly the bytes later installed (the source can
+// change after it is read; the staged copy cannot).
+function stageVerified(sourcePath, asset, stageDir) {
+  const staged = path.join(stageDir, path.basename(asset.path));
+  if (path.resolve(sourcePath) !== path.resolve(staged)) {
+    fs.copyFileSync(sourcePath, staged);
   }
+  const actual = sha256File(staged);
+  if (actual !== asset.sha256) {
+    fail(`SHA256 verification failed for ${asset.path}: source ${sourcePath} has sha256 ${actual}, expected ${asset.sha256} (mismatch - refusing to install tampered or stale content; nothing was installed)`);
+  }
+  return { asset, staged, sha256: actual };
+}
+
+// Phase 2, run only after EVERY selected asset verified: write each through a
+// .partial file and rename it into place, so a target is never half-written.
+function installStaged({ asset, staged, sha256 }) {
   const target = path.join(ROOT, asset.path);
+  const partial = `${target}.partial`;
   fs.mkdirSync(path.dirname(target), { recursive: true });
-  fs.copyFileSync(sourcePath, target);
-  console.log(`[fetch-assets] installed ${asset.path} (sha256 ${actual})`);
+  fs.copyFileSync(staged, partial);
+  fs.renameSync(partial, target);
+  console.log(`[fetch-assets] installed ${asset.path} (sha256 ${sha256})`);
 }
 
 function fetchFromUrl(urlBase, asset, tmpDir) {
@@ -174,16 +191,19 @@ function run(cliArgs = process.argv.slice(2), assets = FETCHABLE_ASSETS) {
       for (const asset of selected) {
         const sourcePath = path.join(fromDir, path.basename(asset.path));
         if (!fs.existsSync(sourcePath)) {
-          fail(`no verifiable source for ${asset.path}: ${sourcePath} not found in --from directory (source path missing)`);
+          fail(`no verifiable source for ${asset.path}: ${sourcePath} not found in --from directory (source path missing; nothing was installed)`);
         }
-        installVerified(sourcePath, asset);
-      }
-    } else {
-      for (const asset of selected) {
-        const sourcePath = fetchFromUrl(urlBase, asset, tmpDir);
-        installVerified(sourcePath, asset);
       }
     }
+    // All-or-nothing: every selected asset is staged and verified before any
+    // of them is installed, so a later failure never leaves earlier assets
+    // installed from a partial pass.
+    const verified = selected.map((asset) => stageVerified(
+      fromDir ? path.join(fromDir, path.basename(asset.path)) : fetchFromUrl(urlBase, asset, tmpDir),
+      asset,
+      tmpDir
+    ));
+    verified.forEach(installStaged);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

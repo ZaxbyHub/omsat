@@ -23,7 +23,7 @@
     },
     "model_load_and_warm_inference": {
       "status": "not-provisioned",
-      "reason": "model.int8.onnx is absent and carries no golden hash; provisioning is maintainer-gated (fetch-assets refuses unhashed assets). These rows are disclosed, not fabricated."
+      "reason": "model.int8.onnx is absent on this host; provision it with fetch-assets (its golden hash is recorded in models/MODEL_MANIFEST.md). These rows are disclosed, not fabricated."
     }
   },
   "summary": {
