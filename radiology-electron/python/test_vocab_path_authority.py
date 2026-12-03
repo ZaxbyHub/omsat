@@ -358,3 +358,17 @@ def test_abbreviation_collision_warns_on_load(tmp_path, monkeypatch, caplog):
         r.message for r in caplog.records if "case collision" in r.message
     ]
     assert collision_lines and "'pt'" in collision_lines[0] and "'PT'" in collision_lines[0]
+
+
+def test_no_app_data_dir_never_falls_back_to_cwd(tmp_path, monkeypatch):
+    # With no userData path the worker has no vocabulary; it must not read a
+    # userData/user_vocab.json found under the working directory.
+    cwd_vocab = tmp_path / "userData" / "user_vocab.json"
+    cwd_vocab.parent.mkdir()
+    cwd_vocab.write_text('{"corrections": {"a": "b"}}', encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(iw, "app_data_dir", None)
+    iw.invalidate_vocab_cache()
+    assert iw.get_user_vocab_path() is None
+    assert iw.load_user_vocab() == {}
+    assert iw._user_vocab_cache is None

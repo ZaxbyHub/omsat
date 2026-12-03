@@ -44,6 +44,20 @@ class TestDoubleOverlapBugFix(unittest.TestCase):
         # AST uses 1-based line numbers
         return '\n'.join(lines[node.lineno - 1:node.end_lineno])
 
+    def test_legacy_chunk_path_symbols_absent_from_module(self):
+        """The deleted chunk-era symbols appear nowhere in the worker source."""
+        for symbol in (
+            '_last_audio_tail',
+            '_last_transcript',
+            'stitch_transcripts',
+            '_is_new_transcription_session',
+            '_last_transcription_activity',
+            '_last_transcription_activity_mono',
+            '_TRANSCRIPTION_SESSION_GAP_SECONDS',
+            'strip_punct',
+        ):
+            self.assertNotIn(symbol, self.source_code, symbol)
+
     def test_run_inference_does_not_reference_last_audio_tail(self):
         """
         CRITICAL: Verify run_inference() does NOT reference _last_audio_tail.

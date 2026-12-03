@@ -35,12 +35,25 @@ function seededStore(count: number) {
 }
 
 describe('shared corrections limit (#71)', () => {
-	it('main and the worker use the same limit', () => {
-		const worker = readFileSync(join(APP_ROOT, 'python', 'inference_worker.py'), 'utf8');
-		const match = worker.match(/^MAX_CORRECTIONS = (\d+)/m);
+	it('main and the worker use the same limit', async () => {
+		const pattern = /^MAX_CORRECTIONS = (\d+)/m;
+		// verify-gates.test.js's adversarial run rewrites the real worker file in
+		// place (transiently without the constant), so retry the read until the
+		// constant is present, bounded.
+		let match: RegExpMatchArray | null = null;
+		const deadline = Date.now() + 60_000;
+		for (;;) {
+			try {
+				match = readFileSync(join(APP_ROOT, 'python', 'inference_worker.py'), 'utf8').match(pattern);
+			} catch {
+				match = null;
+			}
+			if (match || Date.now() >= deadline) break;
+			await new Promise((resolve) => setTimeout(resolve, 50));
+		}
 		expect(match, 'MAX_CORRECTIONS not found in inference_worker.py').not.toBeNull();
 		expect(Number(match?.[1])).toBe(MAX_VOCABULARY_ENTRIES);
-	});
+	}, 90_000);
 
 	it('refuses a new term past the limit and leaves the file unchanged', async () => {
 		const { vocabPath, notifyWorker, store } = seededStore(MAX_VOCABULARY_ENTRIES);
@@ -58,6 +71,34 @@ describe('shared corrections limit (#71)', () => {
 		await expect(store.addCorrection('extra', 'x')).rejects.toThrow(
 			String(MAX_VOCABULARY_ENTRIES),
 		);
+	});
+
+	it('refuses editing a key past the limit in a file from an older build', async () => {
+		// The worker applies only the first MAX entries, so an accepted edit of
+		// a later key would silently never take effect.
+		const { vocabPath, notifyWorker, store } = seededStore(MAX_VOCABULARY_ENTRIES + 3);
+		const before = readFileSync(vocabPath, 'utf8');
+		await expect(
+			store.addCorrection(`w${MAX_VOCABULARY_ENTRIES + 1}`, 'edited'),
+		).rejects.toBeInstanceOf(VocabularyLimitError);
+		expect(readFileSync(vocabPath, 'utf8')).toBe(before);
+		expect(notifyWorker).not.toHaveBeenCalled();
+		// A key inside the limit is still editable.
+		await store.addCorrection('w0', 'edited');
+		expect(JSON.parse(readFileSync(vocabPath, 'utf8')).corrections.w0).toBe('edited');
+	});
+
+	it('the boundary key of an over-limit file: last applied key editable, first ignored key refused', async () => {
+		const { vocabPath, store } = seededStore(MAX_VOCABULARY_ENTRIES + 3);
+		await store.addCorrection(`w${MAX_VOCABULARY_ENTRIES - 1}`, 'edited');
+		expect(
+			JSON.parse(readFileSync(vocabPath, 'utf8')).corrections[`w${MAX_VOCABULARY_ENTRIES - 1}`],
+		).toBe('edited');
+		const before = readFileSync(vocabPath, 'utf8');
+		await expect(
+			store.addCorrection(`w${MAX_VOCABULARY_ENTRIES}`, 'edited'),
+		).rejects.toBeInstanceOf(VocabularyLimitError);
+		expect(readFileSync(vocabPath, 'utf8')).toBe(before);
 	});
 
 	it('accepts the last slot and replacing an existing term at the limit', async () => {

@@ -11,7 +11,7 @@
  */
 
 import { describe, expect, it, vi } from "vitest";
-import { mkdirSync, writeFileSync, existsSync, rmSync } from "node:fs";
+import { mkdirSync, writeFileSync, existsSync, rmSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 
 const electronMock = vi.hoisted(() => ({
@@ -51,6 +51,10 @@ function seed(names: readonly string[]): void {
 	for (const name of names) {
 		writeFileSync(join(electronMock.userData, name), "stale debris from a killed write");
 	}
+	// Debris from a killed write is old; a fresh vocabulary tmp is a save in
+	// progress (see the dedicated test below).
+	const old = new Date(Date.now() - 10 * 60_000);
+	for (const name of names) utimesSync(join(electronMock.userData, name), old, old);
 }
 
 describe("sweepStagedTmpFiles (real index.ts export)", () => {
@@ -77,6 +81,28 @@ describe("sweepStagedTmpFiles (real index.ts export)", () => {
 			// fixed allowlist and must leave it in place.
 			expect(existsSync(join(electronMock.userData, name))).toBe(true);
 		}
+		rmSync(electronMock.userData, { recursive: true, force: true });
+	});
+
+	it("leaves a fresh user_vocab.json.tmp (save in progress) and removes an old one", async () => {
+		seed(["user_vocab.json.tmp"]);
+		const tmp = join(electronMock.userData, "user_vocab.json.tmp");
+		const now = new Date();
+		utimesSync(tmp, now, now);
+		sweepStagedTmpFiles();
+		expect(existsSync(tmp)).toBe(true);
+		// Just inside the 60 s window is still a save in progress.
+		const nearlyOld = new Date(Date.now() - 59_000);
+		utimesSync(tmp, nearlyOld, nearlyOld);
+		sweepStagedTmpFiles();
+		expect(existsSync(tmp)).toBe(true);
+		// The manual-restart path runs the same sweep.
+		await cleanupPreviousSession();
+		expect(existsSync(tmp)).toBe(true);
+		const old = new Date(Date.now() - 61_000);
+		utimesSync(tmp, old, old);
+		sweepStagedTmpFiles();
+		expect(existsSync(tmp)).toBe(false);
 		rmSync(electronMock.userData, { recursive: true, force: true });
 	});
 

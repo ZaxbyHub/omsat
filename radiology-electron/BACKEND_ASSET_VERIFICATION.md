@@ -8,7 +8,7 @@ The verification system ensures that all critical backend assets required for th
 
 ## Gate Set
 
-The script verifies the following asset categories (13 files total). Sizes below are the script's **minimum-size thresholds** (a file smaller than its threshold fails the gate as truncated/empty); the script prints the measured size of each file that passes on the build machine.
+The script verifies the following asset categories (14 files total). Sizes below are the script's **minimum-size thresholds** (a file smaller than its threshold fails the gate as truncated/empty); the script prints the measured size of each file that passes on the build machine.
 
 ### Python Worker (critical)
 - `python/inference_worker.py` — main inference worker script (type `python`)
@@ -165,8 +165,8 @@ Verifying: sherpa-onnx MedASR Model (primary backend)
 ✓ data/models/medasr-onnx/tokens.txt (<measured size>)
 
 Verification Summary
-Total files checked: 13
-✓ Files verified: 13
+Total files checked: 14
+✓ Files verified: 14
 
 VERIFICATION SUCCESSFUL
 =======================

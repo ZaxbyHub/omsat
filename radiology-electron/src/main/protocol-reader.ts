@@ -113,13 +113,18 @@ export interface PendingRequest {
 	timer: NodeJS.Timeout;
 }
 
+/** Ids main generates (see newId) and the fixed ids the worker emits itself. */
+const GENERATED_ID = /^req-[a-z0-9]{1,16}-[a-z0-9]{1,16}$/;
+const WORKER_FIXED_IDS = new Set(["worker", "unknown", "worker-crash"]);
+
 /**
- * A request id safe to log: the ids main generates (and the worker's own
- * pseudo-ids) are short tokens; anything else is reported by length only.
+ * A request id safe to log: only main's generated format and the worker's
+ * fixed pseudo-ids are verbatim; any other id (an echoed or invented string
+ * may carry content) is reported by length only.
  */
 function loggableId(id: unknown): string {
 	if (typeof id !== "string") return "none";
-	return /^[A-Za-z0-9._:-]{1,64}$/.test(id) ? id : `<${id.length}-char id>`;
+	return GENERATED_ID.test(id) || WORKER_FIXED_IDS.has(id) ? id : `<${id.length}-char id>`;
 }
 
 /** Drop-log detail (issue #73): reason-specific metadata, never content. */

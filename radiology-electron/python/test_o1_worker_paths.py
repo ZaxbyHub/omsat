@@ -104,3 +104,33 @@ def test_app_data_path_components(tmp_path):
     assert w._validate_user_data_path(str(tmp_path / "CON")) is None
     assert w._validate_user_data_path(str(tmp_path / "..")) is None
     assert w._validate_user_data_path(str(tmp_path / "a" / ".." / "b")) is None
+
+
+def test_rejected_user_data_path_is_detected(tmp_path):
+    """The module-level flag comes from this function: a path main passed that
+    the validator rejects (exact device-name component) is flagged; a valid
+    path, an unset path, and whitespace are not."""
+    assert w._user_data_path_rejected(str(tmp_path / "CON" / "omsat")) is True
+    assert w._user_data_path_rejected(str(tmp_path / "userData")) is False
+    assert w._user_data_path_rejected(None) is False
+    assert w._user_data_path_rejected("   ") is False
+
+
+def test_rejected_user_data_path_applies_no_vocabulary(tmp_path, monkeypatch):
+    """Main's path was rejected, so app_data_dir is the worker's own fallback
+    directory. A user_vocab.json there (a file main never writes) is ignored."""
+    fallback = tmp_path / "appdata" / "radiology-electron"
+    fallback.mkdir(parents=True)
+    (fallback / "user_vocab.json").write_text(
+        json.dumps({"corrections": {"stale": "applied"}}), encoding="utf-8"
+    )
+    monkeypatch.setattr(w, "app_data_dir", str(fallback))
+    monkeypatch.setattr(w, "_electron_user_data_rejected", True)
+    w.invalidate_vocab_cache()
+    assert w.get_user_vocab_path() is None
+    assert w.load_user_vocab() == {}
+    # Control: the same directory is used when main's path was accepted.
+    monkeypatch.setattr(w, "_electron_user_data_rejected", False)
+    w.invalidate_vocab_cache()
+    assert w.load_user_vocab() == {"stale": "applied"}
+    w.invalidate_vocab_cache()

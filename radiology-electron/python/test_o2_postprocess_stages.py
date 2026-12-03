@@ -80,3 +80,26 @@ def test_symspell_not_loaded_when_stage_off(monkeypatch):
     monkeypatch.setattr(w, "ENABLE_SPELL_CORRECTION", True)
     w._preinit_optional_components()
     assert loads == ["symspell"]
+
+
+def test_spelling_keeps_punctuation_around_lexicon_words(monkeypatch):
+    import symspellpy
+
+    assert hasattr(symspellpy, "SymSpell"), "symspellpy is missing or stubbed; install it"
+    monkeypatch.setattr(w, "_symspell", None)
+    assert w._get_symspell() is not None, "SymSpell failed to initialise"
+    # Leading and trailing punctuation never hides a lexicon word, and is
+    # never dropped.
+    for text in (
+        "(aorta",
+        "'pneumothorax'",
+        "(pneumothorax)",
+        "the (aorta is normal",
+        "a “pneumothorax” is seen",
+    ):
+        assert w.medical_spell_correct(text) == text, text
+    # Positive controls: a misspelling is corrected and the punctuation kept,
+    # in the per-word path (digit in phrase) and the compound path.
+    assert w.medical_spell_correct("(pnuemothorax") == "(pneumothorax"
+    assert w.medical_spell_correct("'pnuemothorax',") == "'pneumothorax',"
+    assert w.medical_spell_correct("seen (pnuemothorax) 3") == "seen (pneumothorax) 3"

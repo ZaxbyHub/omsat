@@ -632,10 +632,11 @@ def _validate_user_data_path(path: Optional[str]) -> Optional[str]:
             # Check for dangerous characters in path components
             if any(c in part_str for c in ["<", ">", "|", "*", "?"]):
                 return None
-            # Windows reserved device names matter only for names the worker
-            # itself creates (the app-data directory's own last component and
-            # the files below it); an existing profile path such as
-            # C:\Users\Con.Smith is legal and is not rejected.
+            # Windows reserved device names: a component that is EXACTLY a
+            # reserved name (case-insensitive, e.g. CON, aux) is rejected, on
+            # every component. A name that merely starts with one or carries
+            # an extension (Con.Smith, aux.team, CON.txt) is accepted, so an
+            # existing profile path such as C:\Users\Con.Smith still works.
             if part_str.upper() in _RESERVED_DEVICE_NAMES:
                 return None
         # Verify parent directory exists or is creatable
@@ -691,6 +692,18 @@ app_data_dir = _resolve_app_data_dir(
     electron_path=electron_user_data,
     appdata=os.getenv("APPDATA"),
 )
+# Main always passes its userData path. If it was passed but failed
+# validation, app_data_dir is the worker's own fallback directory, which main
+# never writes: the worker then applies no vocabulary rather than a file the
+# UI does not show (review of #77, FB-22).
+def _user_data_path_rejected(electron_path: Optional[str]) -> bool:
+    """True when main passed a userData path that failed validation."""
+    return bool(electron_path and electron_path.strip()) and (
+        _validate_user_data_path(electron_path) is None
+    )
+
+
+_electron_user_data_rejected = _user_data_path_rejected(electron_user_data)
 # Set up HF_HOME to prevent permission errors when installed in C:\Program Files
 hf_home = os.path.join(app_data_dir, "hf_cache")
 try:
@@ -1642,23 +1655,30 @@ def ctc_greedy_decode(logits: Any, tokenizer: Any) -> Tuple[str, float]:
     return text, confidence
 
 
-def get_user_vocab_path() -> Path:
+def get_user_vocab_path() -> Optional[Path]:
     """Get the path to user_vocab.json: userData/user_vocab.json only.
 
     Returns:
-        Path to user_vocab.json file
+        Path to user_vocab.json file, or None when no userData path is set
+        (the worker then has no vocabulary)
     """
     global _user_vocab_path
     if _user_vocab_path:
         return _user_vocab_path
-    # The one vocabulary file is the app-managed userData/user_vocab.json that
-    # main writes (app_data_dir is the validated ELECTRON_USER_DATA_PATH). No
-    # APPDATA / home / repository fallback: a file the UI never shows must not
-    # be applied. Older builds' file is imported by main at startup.
-    if app_data_dir:
-        _user_vocab_path = Path(app_data_dir).resolve() / "user_vocab.json"
-    else:
-        _user_vocab_path = Path.cwd() / "userData" / "user_vocab.json"
+    # The one vocabulary file is user_vocab.json in app_data_dir, which is the
+    # validated ELECTRON_USER_DATA_PATH main passes, so it is the file main
+    # writes. The legacy-chain lookup and the cwd/repository fallbacks are
+    # gone; older builds' file is imported by main at startup. If main's path
+    # failed validation, app_data_dir is the worker's own fallback directory:
+    # no vocabulary then, never a file main does not manage.
+    if _electron_user_data_rejected:
+        return None
+    if not app_data_dir:
+        # Dead in practice: _resolve_app_data_dir never returns empty. No
+        # vocabulary, never the cwd; not cached so a later app_data_dir is
+        # honoured.
+        return None
+    _user_vocab_path = Path(app_data_dir).resolve() / "user_vocab.json"
     return _user_vocab_path
 
 
@@ -2261,6 +2281,9 @@ def load_user_vocab(force_reload: bool = False) -> Dict[str, str]:
     """
     global _user_vocab_cache, _user_vocab_mtime, _user_vocab_size, _user_vocab_path
     vocab_path = get_user_vocab_path()
+    # No userData path: no vocabulary, nothing cached.
+    if vocab_path is None:
+        return {}
     # If file doesn't exist, return empty dict
     if not vocab_path.exists():
         if _user_vocab_cache is not None:
@@ -2707,6 +2730,10 @@ def _get_symspell():
     return _symspell if _symspell is not False else None
 
 
+_SPELL_LEADING_PUNCT = "(['\"\u2018\u201c"
+_SPELL_TRAILING_PUNCT = ".,;:!?)]'\"\u2019\u201d"
+
+
 def medical_spell_correct(text: str) -> str:
     """Apply clinical spell correction via SymSpell. Falls through unchanged on failure.
 
@@ -2743,10 +2770,11 @@ def medical_spell_correct(text: str) -> str:
 
         words = text.split()
         corrected = []
-        run = []  # contiguous eligible [stripped, trailing, original] triples
+        # contiguous eligible (stripped, leading, trailing, original) tuples
+        run = []
 
         def _flush_run_per_word() -> None:
-            for stripped, trailing, original in run:
+            for stripped, leading, trailing, original in run:
                 suggestions = checker.lookup(
                     stripped.lower(), Verbosity.CLOSEST, max_edit_distance=2
                 )
@@ -2757,12 +2785,12 @@ def medical_spell_correct(text: str) -> str:
                         fix = fix.capitalize()
                     elif stripped.isupper():
                         fix = fix.upper()
-                    corrected.append(fix + trailing)
+                    corrected.append(leading + fix + trailing)
                 else:
                     corrected.append(original)
 
         def _flush_run_compound() -> None:
-            phrase = " ".join(stripped for stripped, _, _ in run)
+            phrase = " ".join(item[0] for item in run)
             try:
                 compound = checker.lookup_compound(phrase, 2)
             except Exception:
@@ -2771,19 +2799,20 @@ def medical_spell_correct(text: str) -> str:
             if compound and compound[0].distance > 0:
                 fixed_tokens = compound[0].term.split()
                 if len(fixed_tokens) == len(run):
-                    for (_, trailing, original), fix in zip(run, fixed_tokens):
-                        stripped = original.rstrip(".,;:!?)")
+                    for (stripped, leading, trailing, _), fix in zip(
+                        run, fixed_tokens
+                    ):
                         # Preserve original capitalization pattern
                         if stripped[:1].isupper() and not stripped.isupper():
                             fix = fix.capitalize()
-                        corrected.append(fix + trailing)
+                        corrected.append(leading + fix + trailing)
                 else:
                     # SymSpell resegmented the run differently — fall back.
                     _flush_run_per_word()
                 return
             if compound and compound[0].distance == 0:
                 # Exact hit — SymSpell returns the phrase unchanged.
-                corrected.extend(original for _, _, original in run)
+                corrected.extend(item[3] for item in run)
                 return
             _flush_run_per_word()
 
@@ -2798,15 +2827,19 @@ def medical_spell_correct(text: str) -> str:
             run.clear()
 
         for word in words:
-            # Strip trailing punctuation for lookup, reattach after
-            stripped = word.rstrip(".,;:!?)")
-            trailing = word[len(stripped) :]
+            # Issue #72: strip leading and trailing punctuation/quotes for the
+            # lexicon and SymSpell lookup, and reattach both to whatever word is
+            # emitted so Stage 3 never drops punctuation.
+            core = word.rstrip(_SPELL_TRAILING_PUNCT)
+            trailing = word[len(core) :]
+            stripped = core.lstrip(_SPELL_LEADING_PUNCT)
+            leading = core[: len(core) - len(stripped)]
             if not _is_eligible(stripped):
                 # Issue #15: an ineligible word breaks the batch run.
                 _flush_run()
                 corrected.append(word)
                 continue
-            run.append((stripped, trailing, word))
+            run.append((stripped, leading, trailing, word))
         _flush_run()
         return " ".join(corrected)
     except Exception as e:

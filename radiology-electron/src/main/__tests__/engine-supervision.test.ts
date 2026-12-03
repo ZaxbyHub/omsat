@@ -345,6 +345,14 @@ async function boot(): Promise<void> {
 	await flush(10);
 }
 
+/** What the renderer sees through the backend-status IPC handler. */
+async function backendStatus(): Promise<{ status: string; ready: boolean; running: boolean }> {
+	const handler = h.ipcHandlers.get("omsat:getBackendStatus");
+	if (!handler) throw new Error("backend status handler not registered");
+	const event = { sender: { id: WINDOW_ID, isDestroyed: () => false } };
+	return (await handler(event)) as { status: string; ready: boolean; running: boolean };
+}
+
 function wav(bytes = 2048): Uint8Array {
 	const data = new Uint8Array(bytes);
 	data.set([0x52, 0x49, 0x46, 0x46]); // "RIFF"
@@ -437,6 +445,15 @@ describe("engine supervision (issue #73)", { timeout: 120_000 }, () => {
 		// One answered ping proves the read loop is alive.
 		await advance(HEALTH_PING_INTERVAL_MS + 1000);
 		expect(w0.signals).toEqual([]);
+		expect((await backendStatus()).ready).toBe(true);
+		// A hung worker that ignores the kill signal stays alive, so the
+		// not-ready report below comes from the hung path itself, not from
+		// the close handler.
+		const realKill = w0.kill.bind(w0);
+		w0.kill = (signal?: string | number): boolean => {
+			w0.signals.push(signal);
+			return true;
+		};
 
 		// The worker stops reading. One miss short of the threshold: no kill.
 		w0.answerPings = false;
@@ -447,9 +464,135 @@ describe("engine supervision (issue #73)", { timeout: 120_000 }, () => {
 		// The threshold miss kills the tree; the close handler restarts it.
 		await advance(HEALTH_PING_INTERVAL_MS);
 		expect(w0.signals.length).toBeGreaterThan(0);
+		// The app reports not-ready from the moment the hang is detected,
+		// before the worker has exited and before any replacement is ready.
+		expect(h.workers).toHaveLength(1);
+		expect(w0.exited).toBe(false);
+		expect((await backendStatus()).ready).toBe(false);
+		realKill("SIGTERM");
 		await advanceUntil(() => h.workers.length >= 2, RESTART_BOUND_MS);
 		expect(h.workers).toHaveLength(2);
+		// The replacement is not ready until it says so.
+		expect((await backendStatus()).ready).toBe(false);
+		worker(1).ready();
+		await flush();
+		expect((await backendStatus()).ready).toBe(true);
 		expect(h.statuses.some((s) => /stopped responding/i.test(s.message))).toBe(true);
+	});
+
+	it("a superseded worker's late close does not clear a live replacement's readiness", async () => {
+		await boot();
+		const w0 = worker(0);
+		w0.ready();
+		await flush();
+		// The old worker ignores the kill (a grandchild holding its stdio can
+		// delay its close well past the restart).
+		w0.kill = (signal?: string | number): boolean => {
+			w0.signals.push(signal);
+			return true;
+		};
+		const restart = h.ipcHandlers.get("omsat:restartBackend");
+		if (!restart) throw new Error("restart handler not registered");
+		const done = track(restart({ sender: { id: WINDOW_ID, isDestroyed: () => false } }) as Promise<unknown>);
+		await advanceUntil(() => h.workers.length >= 2, RESTART_BOUND_MS);
+		await advanceUntil(() => done.settled, RESTART_BOUND_MS);
+		worker(1).ready();
+		await flush();
+		expect((await backendStatus()).ready).toBe(true);
+
+		w0.exit(1); // the superseded worker finally closes
+		await advance(1000);
+		expect(w0.exited).toBe(true);
+		const status = await backendStatus();
+		expect(status.ready).toBe(true);
+		expect(status.running).toBe(true);
+		expect(h.workers).toHaveLength(2); // and it did not trigger another restart
+	});
+
+	describe("a superseded worker's late error or close leaves the live replacement's state", () => {
+		async function replacementLive(): Promise<FakeWorker> {
+			await boot();
+			const w0 = worker(0);
+			w0.ready();
+			await flush();
+			w0.kill = (signal?: string | number): boolean => {
+				w0.signals.push(signal);
+				return true; // the process survives the kill
+			};
+			const restart = h.ipcHandlers.get("omsat:restartBackend");
+			if (!restart) throw new Error("restart handler not registered");
+			const done = track(restart({ sender: { id: WINDOW_ID, isDestroyed: () => false } }) as Promise<unknown>);
+			await advanceUntil(() => h.workers.length >= 2, RESTART_BOUND_MS);
+			await advanceUntil(() => done.settled, RESTART_BOUND_MS);
+			worker(1).emitLine({ id: "worker-event", type: "event", payload: { kind: "ready", backend: "openvino" }, v: 1 });
+			await flush();
+			expect(await deviceText()).toContain("OpenVINO");
+			expect((await backendStatus()).ready).toBe(true);
+			return w0;
+		}
+
+		async function deviceText(): Promise<string> {
+			const info = h.ipcHandlers.get("omsat:getBackendInfo");
+			if (!info) throw new Error("backend info handler not registered");
+			const result = (await info({ sender: { id: WINDOW_ID, isDestroyed: () => false } })) as { device: string };
+			return result.device;
+		}
+
+		it("late error", async () => {
+			const w0 = await replacementLive();
+			w0.emit("error", new Error("EPERM kill failed"));
+			await advance(1000);
+			expect((await backendStatus()).ready).toBe(true);
+			expect(await deviceText()).toContain("OpenVINO");
+			expect(h.workers).toHaveLength(2);
+		});
+
+		it("late close", async () => {
+			const w0 = await replacementLive();
+			w0.exit(1);
+			await advance(1000);
+			expect((await backendStatus()).ready).toBe(true);
+			expect(await deviceText()).toContain("OpenVINO");
+			expect(h.workers).toHaveLength(2);
+		});
+
+		it("late non-retryable error event does not disable the replacement's restart", async () => {
+			const w0 = await replacementLive();
+			const statusesBefore = h.statuses.length;
+			w0.emitLine({
+				id: "worker-event",
+				type: "event",
+				payload: { kind: "backend-status", status: "error", message: "stale", error: "IMPORT_FAILED" },
+				v: 1,
+			});
+			await flush();
+			expect((await backendStatus()).ready).toBe(true);
+			expect(h.statuses.slice(statusesBefore).some((s) => s.status === "error")).toBe(false);
+			// The replacement still restarts when it crashes.
+			worker(1).exit(1);
+			await advanceUntil(() => h.workers.length >= 3, RESTART_BOUND_MS);
+			expect(h.workers).toHaveLength(3);
+		});
+
+		it("late ready event does not mark a loading replacement ready", async () => {
+			await boot();
+			const w0 = worker(0);
+			w0.ready();
+			await flush();
+			w0.kill = (signal?: string | number): boolean => {
+				w0.signals.push(signal);
+				return true;
+			};
+			const restart = h.ipcHandlers.get("omsat:restartBackend");
+			if (!restart) throw new Error("restart handler not registered");
+			track(restart({ sender: { id: WINDOW_ID, isDestroyed: () => false } }) as Promise<unknown>);
+			await advanceUntil(() => h.workers.length >= 2, RESTART_BOUND_MS);
+			await flush();
+			expect((await backendStatus()).ready).toBe(false);
+			w0.ready(); // the superseded worker flushes a stale ready
+			await flush();
+			expect((await backendStatus()).ready).toBe(false);
+		});
 	});
 
 	it("silence before the first pong is warm-up, not a hang", async () => {
@@ -643,6 +786,11 @@ describe("engine supervision (issue #73)", { timeout: 120_000 }, () => {
 		reader.feed(`${JSON.stringify({ id: "nobody", type: "result", payload: { text: SECRET }, v: 1 })}\n`);
 		reader.feed(`${JSON.stringify({ id: pending.id, type: "result", payload: { text: SECRET }, v: 1 })}\n`);
 		reader.feed(`${JSON.stringify({ id: "x", type: SECRET, v: 1 })}\n`);
+		// An id that is neither main's generated format nor a worker pseudo-id
+		// may carry content: it is reported by length only.
+		const SECRET_ID = "PATIENT-SECRET-7731";
+		reader.feed(`${JSON.stringify({ id: SECRET_ID, type: "result", payload: {}, v: 1 })}\n`);
+		reader.feed(`${JSON.stringify({ id: "worker", type: "result", payload: {}, v: 1 })}\n`);
 		clearTimeout(pending.timer);
 		expect(drops.map(([reason]) => reason)).toEqual([
 			"not-json",
@@ -650,9 +798,14 @@ describe("engine supervision (issue #73)", { timeout: 120_000 }, () => {
 			"unknown-id",
 			"schema-invalid-payload",
 			"unknown-type",
+			"unknown-id",
+			"unknown-id",
 		]);
 		for (const [, detail] of drops) expect(detail).not.toContain(SECRET);
 		expect(drops[3][1]).toContain(pending.id);
+		expect(drops[5][1]).not.toContain(SECRET_ID);
+		expect(drops[5][1]).toContain(`<${SECRET_ID.length}-char id>`);
+		expect(drops[6][1]).toContain("id=worker");
 	});
 
 	it("worker environment is an allow-list", async () => {

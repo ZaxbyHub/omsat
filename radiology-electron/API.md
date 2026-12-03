@@ -188,7 +188,7 @@ Transcribes audio data using the MedASR model.
 const wavBuffer = encodeAudioToWav(audioData); // Custom function
 
 try {
-  const result = await window.electronAPI.transcribeAudio(wavBuffer);
+  const result = await window.electronAPI.transcribeAudio(wavBuffer, { keepFromS: 0, keepToS: null });
   if (result.text) {
     console.log(`Transcribed: ${result.text}`);
     console.log(`Confidence: ${result.confidence?.toFixed(2)}`);
@@ -355,7 +355,7 @@ All API methods return Promises that can reject. Always use `try/catch` to handl
 **Example:**
 ```typescript
 const wavBuffer = encodeAudioToWav(audioData); // Custom function
-const result = await window.electronAPI.transcribeAudio(wavBuffer);
+const result = await window.electronAPI.transcribeAudio(wavBuffer, { keepFromS: 0, keepToS: null });
 if (result.code === 'INTERNAL_ERROR') {
   // Unhandled main-process exception: the invoke RESOLVED with the
   // error-boundary envelope rather than rejecting.

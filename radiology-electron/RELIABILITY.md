@@ -240,7 +240,7 @@ event can never stall startup.
 
 ### One Decode Path (no chunk stitching)
 
-The worker has one decode path: the overlapping window above. Every transcription request carries a keep range; a request without one is rejected with `INVALID_REQUEST_FORMAT` and nothing is decoded (main also refuses it before it reaches the worker). The older 8-second chunk path is gone: there is no audio tail prepended from the previous request, no text stitching or redundant-phrase strip, and no session-gap reset, so no transcript or audio state carries from one request to the next beyond the `prevTail` unit the renderer sends with each window.
+The worker has one decode path: the overlapping window above. Every transcription request carries a keep range; a request without one is rejected and nothing is decoded: main answers an IPC call without a keep range with `INVALID_AUDIO` (it never reaches the worker), and the worker answers a protocol request without one with `INVALID_REQUEST_FORMAT`. The older 8-second chunk path is gone: there is no audio tail prepended from the previous request, no text stitching or redundant-phrase strip, and no session-gap reset, so no transcript or audio state carries from one request to the next beyond the `prevTail` unit the renderer sends with each window.
 
 **Crash Boundary:** a window decodes on its own, so a crash or forced restart loses at most the window in flight; the next window starts from its own samples with no cross-restart state to rebuild.
 

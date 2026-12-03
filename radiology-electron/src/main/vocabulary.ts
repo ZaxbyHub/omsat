@@ -21,7 +21,9 @@
 import {
 	existsSync,
 	readFileSync,
+	linkSync,
 	renameSync,
+	statSync,
 	unlinkSync,
 	writeFileSync,
 } from "node:fs";
@@ -46,9 +48,17 @@ export interface VocabularySnapshot {
 /** Filesystem seam (same injected names as LifecycleDeps in worker-lifecycle.ts). */
 export interface VocabularyDeps {
 	readTextFile(path: string): string | null;
+	/** Optional: size in bytes, so an oversized file can be refused unread. */
+	fileSizeBytes?(path: string): number | null;
 	fileExists(path: string): boolean;
 	writeTextFile(path: string, data: string): void;
 	renameFile(from: string, to: string): void;
+	/**
+	 * Optional: publishes `from` at `to` WITHOUT replacing an existing `to`
+	 * (hard link; throws EEXIST when `to` exists). The legacy import uses it so
+	 * a vocabulary file created concurrently is never overwritten.
+	 */
+	linkFile?(from: string, to: string): void;
 	/** Optional: staged-tmp cleanup after a failed write/rename (best effort). */
 	unlinkFile?(path: string): void;
 }
@@ -66,6 +76,14 @@ export interface VocabularyStoreOptions {
  * an add past it is refused here, and the worker applies every entry up to it.
  */
 export const MAX_VOCABULARY_ENTRIES = 128;
+
+/**
+ * A staged user_vocab.json.tmp younger than this may belong to a save in
+ * progress (mutateVocabulary retries the rename after a delay), so the
+ * startup/restart sweep leaves it. Mirrors _STALE_TMP_MIN_AGE_SECONDS in
+ * python/inference_worker.py.
+ */
+export const STAGED_VOCAB_TMP_MIN_AGE_MS = 60_000;
 
 /** Thrown by addCorrection when a NEW term would exceed the shared limit. */
 export class VocabularyLimitError extends Error {
@@ -170,9 +188,17 @@ export function defaultVocabularyDeps(): VocabularyDeps {
 				return null;
 			}
 		},
+		fileSizeBytes(path) {
+			try {
+				return statSync(path).size;
+			} catch {
+				return null;
+			}
+		},
 		fileExists: (path) => existsSync(path),
 		writeTextFile: (path, data) => writeFileSync(path, data, "utf8"),
 		renameFile: (from, to) => renameSync(from, to),
+		linkFile: (from, to) => linkSync(from, to),
 		unlinkFile(path) {
 			try {
 				unlinkSync(path);
@@ -195,11 +221,24 @@ export type LegacyImportResult =
  * read %APPDATA%\radiology-electron\user_vocab.json when userData had none;
  * it now reads only userData/user_vocab.json, so main carries an older build's
  * corrections over: when `targetPath` is absent and `legacyPath` exists and
- * validates (strict schema, every term 1..80 chars), it is written to
- * `targetPath` (stage + rename). An existing target is NEVER overwritten.
- * A legacy file past the shared limit keeps its first MAX_VOCABULARY_ENTRIES
- * entries, exactly the ones the old worker applied.
+ * parses (strict top-level schema, at most MAX_LEGACY_VOCABULARY_BYTES), the
+ * valid entries (string terms 1..80 chars each) are written to `targetPath`
+ * (stage + rename). An invalid entry is skipped on its own, as the old worker
+ * did; it does not fail the import. An existing target is NEVER overwritten.
+ * Past the shared limit the first MAX_VOCABULARY_ENTRIES valid entries are
+ * kept. Diagnostics carry counts only, never terms.
  */
+/** A legacy vocabulary file larger than this is refused unread (real files are a few KB). */
+export const MAX_LEGACY_VOCABULARY_BYTES = 1024 * 1024;
+
+const LegacyVocabularySchema = z
+	.object({
+		version: z.string().optional(),
+		corrections: z.record(z.string(), z.unknown()).optional(),
+		error: z.string().optional(),
+	})
+	.strict();
+
 export function importLegacyVocabulary(options: {
 	legacyPath: string;
 	targetPath: string;
@@ -209,40 +248,80 @@ export function importLegacyVocabulary(options: {
 	const deps = options.deps ?? defaultVocabularyDeps();
 	if (deps.fileExists(targetPath)) return "target-exists";
 	if (!deps.fileExists(legacyPath)) return "no-legacy-file";
+	const size = deps.fileSizeBytes?.(legacyPath);
+	if (typeof size === "number" && size > MAX_LEGACY_VOCABULARY_BYTES) {
+		console.warn(`[Vocabulary] Legacy file is ${size} bytes (limit ${MAX_LEGACY_VOCABULARY_BYTES}); not imported`);
+		return "invalid-legacy-file";
+	}
 	const raw = deps.readTextFile(legacyPath);
 	if (raw === null) return "invalid-legacy-file";
+	if (raw.length > MAX_LEGACY_VOCABULARY_BYTES) {
+		console.warn(`[Vocabulary] Legacy file is ${raw.length} characters (limit ${MAX_LEGACY_VOCABULARY_BYTES}); not imported`);
+		return "invalid-legacy-file";
+	}
 	let snapshot: VocabularySnapshot;
 	try {
-		const parsed = VocabularyResponseSchema.parse(JSON.parse(raw));
+		const parsed = LegacyVocabularySchema.parse(JSON.parse(raw));
 		const termSchema = z.string().min(1).max(80);
 		const entries = Object.entries(parsed.corrections ?? {});
+		const valid: Array<[string, string]> = [];
 		for (const [spoken, correct] of entries) {
-			termSchema.parse(spoken);
-			termSchema.parse(correct);
+			if (termSchema.safeParse(spoken).success && termSchema.safeParse(correct).success) {
+				valid.push([spoken, correct as string]);
+			}
 		}
-		if (entries.length > MAX_VOCABULARY_ENTRIES) {
+		if (valid.length < entries.length) {
 			console.warn(
-				`[Vocabulary] Legacy file has ${entries.length} corrections; importing the first ${MAX_VOCABULARY_ENTRIES}`,
+				`[Vocabulary] Legacy file: skipped ${entries.length - valid.length} of ${entries.length} invalid corrections`,
+			);
+		}
+		if (entries.length > 0 && valid.length === 0) return "invalid-legacy-file";
+		if (valid.length > MAX_VOCABULARY_ENTRIES) {
+			console.warn(
+				`[Vocabulary] Legacy file has ${valid.length} valid corrections; importing the first ${MAX_VOCABULARY_ENTRIES}`,
 			);
 		}
 		snapshot = {
 			version: parsed.version ?? DEFAULT_VOCABULARY.version,
-			corrections: Object.fromEntries(entries.slice(0, MAX_VOCABULARY_ENTRIES)),
+			corrections: Object.fromEntries(valid.slice(0, MAX_VOCABULARY_ENTRIES)),
 		};
 	} catch {
+		console.warn("[Vocabulary] Legacy file is not a valid vocabulary document; not imported");
 		return "invalid-legacy-file";
 	}
 	const tmpPath = `${targetPath}.tmp`;
-	try {
-		deps.writeTextFile(tmpPath, JSON.stringify(snapshot, null, 2));
-		deps.renameFile(tmpPath, targetPath);
-	} catch (err) {
-		console.warn("[Vocabulary] Legacy vocabulary import failed:", err);
+	const cleanTmp = (): void => {
 		try {
 			deps.unlinkFile?.(tmpPath);
 		} catch {
 			/* nothing to clean */
 		}
+	};
+	try {
+		deps.writeTextFile(tmpPath, JSON.stringify(snapshot, null, 2));
+		if (deps.linkFile) {
+			try {
+				// Exclusive publish: fails with EEXIST instead of replacing a
+				// target created since the check above.
+				deps.linkFile(tmpPath, targetPath);
+			} catch (err) {
+				const code = (err as NodeJS.ErrnoException).code;
+				if (code === "EEXIST") throw err;
+				// A filesystem without hard links: re-check, then rename.
+				if (deps.fileExists(targetPath)) {
+					cleanTmp();
+					return "target-exists";
+				}
+				deps.renameFile(tmpPath, targetPath);
+			}
+			cleanTmp();
+		} else {
+			deps.renameFile(tmpPath, targetPath);
+		}
+	} catch (err) {
+		cleanTmp();
+		if ((err as NodeJS.ErrnoException).code === "EEXIST") return "target-exists";
+		console.warn("[Vocabulary] Legacy vocabulary import failed:", err);
 		return "write-failed";
 	}
 	return "imported";
@@ -359,10 +438,14 @@ export function createVocabularyStore(options: VocabularyStoreOptions) {
 	): Promise<VocabularySnapshot> {
 		return mutateVocabulary((vocab) => {
 			const corrections = vocab.corrections ?? {};
-			if (
-				!Object.hasOwn(corrections, spoken) &&
-				Object.keys(corrections).length >= MAX_VOCABULARY_ENTRIES
-			) {
+			const keys = Object.keys(corrections);
+			// A file already past the limit (older builds only) has its tail
+			// ignored by the worker, so an edit of a tail key would be accepted
+			// here and never applied: refuse it like a new term.
+			const applied = Object.hasOwn(corrections, spoken)
+				? keys.indexOf(spoken) < MAX_VOCABULARY_ENTRIES
+				: keys.length < MAX_VOCABULARY_ENTRIES;
+			if (!applied) {
 				throw new VocabularyLimitError();
 			}
 			return { ...vocab, corrections: { ...corrections, [spoken]: correct } };

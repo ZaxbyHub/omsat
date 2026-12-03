@@ -17,6 +17,7 @@ import {
 import {
 	createVocabularyStore,
 	importLegacyVocabulary,
+	STAGED_VOCAB_TMP_MIN_AGE_MS,
 	VocabularyLimitError,
 	validateVocabularyAction,
 	VocabularyActionSchema,
@@ -312,7 +313,7 @@ function withErrorBoundary<A extends unknown[], T>(
 // The stale placeholder constant that used to sit here is gone: the pin of
 // record is EXPECTED_PYTHON_WORKER_HASH below, rewritten by
 // scripts/inject-worker-hash.js (PIN_PATTERN matches this exact declaration).
-const EXPECTED_PYTHON_WORKER_HASH = "c449a58ef94158462717891eb450e18e4533058b69cd0637b3b1424ee04fb51a";
+const EXPECTED_PYTHON_WORKER_HASH = "20ee6c492c8f523f04f573255e6efd8e9100a52193c3112c7c0fd587fd3e1bee";
 
 // Helper function to verify Python worker script integrity
 async function verifyWorkerScriptIntegrity(
@@ -444,6 +445,12 @@ export function sweepStagedTmpFiles(): void {
 	const userData = app.getPath("userData");
 	for (const name of STAGED_TMP_FILES) {
 		try {
+			// A fresh vocabulary tmp may be a save in progress (a manual backend
+			// restart runs this sweep too): same 60 s rule as the worker's sweep.
+			if (name === "user_vocab.json.tmp") {
+				const ageMs = Date.now() - statSync(join(userData, name)).mtimeMs;
+				if (ageMs < STAGED_VOCAB_TMP_MIN_AGE_MS) continue;
+			}
 			unlinkSync(join(userData, name));
 		} catch (err) {
 			const code = (err as NodeJS.ErrnoException).code;
@@ -480,6 +487,10 @@ function getMainLogFile(): string {
 	});
 	if (legacyImport === "imported") {
 		console.log("[Vocabulary] Imported corrections from the legacy app-data location");
+	} else if (legacyImport === "invalid-legacy-file" || legacyImport === "write-failed") {
+		// Never silent (a user's corrections are not carried over); outcome
+		// only, the counts are logged by the import itself, never terms.
+		console.warn(`[Vocabulary] Legacy vocabulary not imported: ${legacyImport}`);
 	}
 }
 
@@ -1496,6 +1507,16 @@ async function spawnWorkerRoutine(ctx: SpawnRoutineContext): Promise<void> {
 		// touching any pending request's state. Routing is deliberately
 		// on payload.kind ONLY.)
 		onEvent: (payload) => {
+			// A superseded worker (finalized; a replacement may be live) can
+			// still flush buffered stdout. Its events must not touch shared
+			// state: a late ready would mark a loading replacement ready, and
+			// a late non-retryable error would disable automatic restart for
+			// the replacement (review of #77, FB-17).
+			if (session && workerState.active() !== session) {
+				const kindChars = typeof payload.kind === "string" ? payload.kind.length : 0;
+				console.warn(`[Main] Ignored event from a superseded worker (${kindChars}-char kind)`);
+				return;
+			}
 			if (payload.kind === "ready") {
 				console.log("[Main] Worker ready signal received on stdout (envelope)");
 				// Issue #39 (F-088): the ready event carries the worker's ACTIVE
@@ -1717,11 +1738,15 @@ async function spawnWorkerRoutine(ctx: SpawnRoutineContext): Promise<void> {
 		// first, so the close guard skipped the entire cleanup body; audit
 		// F-002). The close handler's later finalize is an idempotent no-op.
 		workerState.finalizeWorker(s, "worker error");
-		backendReady = false;
-		// PR-review PRR-003: the dead worker's last reported backend must not
-		// linger in getBackendInfo while ready:false — reseed from env until
-		// the next worker reports its own truth.
-		workerBackend = resolveBackend(process.env.INFERENCE_BACKEND);
+		// Same guard as the close handler: a live replacement's readiness and
+		// backend truth are not this dead worker's to clear.
+		if (!workerState.hasActiveSession()) {
+			backendReady = false;
+			// PR-review PRR-003: the dead worker's last reported backend must not
+			// linger in getBackendInfo while ready:false — reseed from env until
+			// the next worker reports its own truth.
+			workerBackend = resolveBackend(process.env.INFERENCE_BACKEND);
+		}
 		// No restart on error — base never restarted from the error path.
 	});
 
@@ -1735,10 +1760,15 @@ async function spawnWorkerRoutine(ctx: SpawnRoutineContext): Promise<void> {
 		// this call no-ops with firstFinalize false — exactly the base
 		// trigger set, without the skip-entirely cleanup hole (audit F-002).
 		const verdict = workerState.finalizeWorker(s, `worker exited (${code})`);
-		backendReady = false;
-		// PRR-003: same reseed as the error path — no dead worker's backend
-		// truth survives its own exit.
-		workerBackend = resolveBackend(process.env.INFERENCE_BACKEND);
+		// A superseded worker's late close (a surviving grandchild can hold its
+		// stdio open past a manual restart's replacement) must not clear the
+		// readiness or backend truth of a replacement that is already live.
+		if (!workerState.hasActiveSession()) {
+			backendReady = false;
+			// PRR-003: same reseed as the error path — no dead worker's backend
+			// truth survives its own exit.
+			workerBackend = resolveBackend(process.env.INFERENCE_BACKEND);
+		}
 		// Hung-worker recovery (issue #73): killWorkerTree already finalized
 		// this session (firstFinalize false), but its exit still takes the
 		// restart decision below — unless a replacement is already live

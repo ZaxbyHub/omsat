@@ -166,7 +166,7 @@ export interface ElectronAPI {
    *
    * @example
    * ```typescript
-   * const result = await window.electronAPI.transcribeAudio(audioBuffer);
+   * const result = await window.electronAPI.transcribeAudio(audioBuffer, { keepFromS: 0, keepToS: null });
    * if (result.text) {
    *   console.log(`Transcribed: ${result.text}`);
    * } else if (result.error) {
