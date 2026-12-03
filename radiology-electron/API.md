@@ -152,13 +152,13 @@ switch (status.status) {
 
 ## Transcription
 
-### `transcribeAudio(audioBuffer: Uint8Array, keepRange?: KeepRange): Promise<InferenceResult>`
+### `transcribeAudio(audioBuffer: Uint8Array, keepRange: KeepRange): Promise<InferenceResult>`
 
 Transcribes audio data using the MedASR model.
 
 **Parameters:**
 - `audioBuffer` - WAV-formatted audio as `Uint8Array`
-- `keepRange` (optional) - `{ keepFromS: number, keepToS: number | null, prevTail?: { text: string, startS: number } }`: for an overlapping window, the span in seconds from the window start whose words this request owns (`keepToS: null` = to the end). The worker decodes the whole window and returns only the words that start inside the span; a spoken command or bracketed header is kept or dropped as one unit. `prevTail` is the previous window's `tail` (below) with `startS = tail.start_s - 18` (its start in this window's seconds); the worker drops this window's first word when it is the same word starting within 0.12 s, so a word both windows decoded at the seam is emitted once. When `prevTail` is an ordinary word (not a spoken period, question or exclamation mark, or line break), the window continues that sentence and its first word is not capitalised. Without `keepRange` the buffer is transcribed as a single chunk, as before. Any other shape (unknown keys, non-finite numbers, `keepToS <= keepFromS`, a `prevTail.text` over 200 characters) is rejected with `INVALID_AUDIO`
+- `keepRange` (required) - `{ keepFromS: number, keepToS: number | null, prevTail?: { text: string, startS: number } }`: for an overlapping window, the span in seconds from the window start whose words this request owns (`keepToS: null` = to the end). The worker decodes the whole window and returns only the words that start inside the span; a spoken command or bracketed header is kept or dropped as one unit. `prevTail` is the previous window's `tail` (below) with `startS = tail.start_s - 18` (its start in this window's seconds); the worker drops this window's first word when it is the same word starting within 0.12 s, so a word both windows decoded at the seam is emitted once. When `prevTail` is an ordinary word (not a spoken period, question or exclamation mark, or line break), the window continues that sentence and its first word is not capitalised. There is one decode path (the overlapping window): a missing `keepRange` is rejected with `INVALID_AUDIO` by main, and a request that reaches the worker without one is rejected there as `INVALID_REQUEST_FORMAT`; nothing is decoded. Any other shape (unknown keys, non-finite numbers, `keepToS <= keepFromS`, a `prevTail.text` over 200 characters) is rejected with `INVALID_AUDIO`
 
 **Returns:**
 ```typescript
@@ -188,7 +188,7 @@ Transcribes audio data using the MedASR model.
 const wavBuffer = encodeAudioToWav(audioData); // Custom function
 
 try {
-  const result = await window.electronAPI.transcribeAudio(wavBuffer);
+  const result = await window.electronAPI.transcribeAudio(wavBuffer, { keepFromS: 0, keepToS: null });
   if (result.text) {
     console.log(`Transcribed: ${result.text}`);
     console.log(`Confidence: ${result.confidence?.toFixed(2)}`);
@@ -216,6 +216,8 @@ Adds a custom vocabulary correction.
 **Validation:**
 - Both parameters must be strings
 - Maximum 80 characters per term
+- At most 128 corrections are stored (the same limit the worker applies, so every saved correction is applied). Replacing an existing term is always allowed; adding a new one past the limit returns an IpcFailure and leaves the saved file unchanged
+- The correction is inserted exactly as typed (backslashes are not interpreted)
 - Control characters removed (0x00-0x1F, 0x7F)
 
 **Returns:**
@@ -353,7 +355,7 @@ All API methods return Promises that can reject. Always use `try/catch` to handl
 **Example:**
 ```typescript
 const wavBuffer = encodeAudioToWav(audioData); // Custom function
-const result = await window.electronAPI.transcribeAudio(wavBuffer);
+const result = await window.electronAPI.transcribeAudio(wavBuffer, { keepFromS: 0, keepToS: null });
 if (result.code === 'INTERNAL_ERROR') {
   // Unhandled main-process exception: the invoke RESOLVED with the
   // error-boundary envelope rather than rejecting.

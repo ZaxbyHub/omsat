@@ -65,12 +65,14 @@ describe("ADVERSARIAL: backend status derivation (source-anchored)", () => {
 	});
 
 	describe("Attack Vector 3: stale-ready flag scenarios (the real clearing sites)", () => {
-		it("backendReady is cleared on all four lifecycle paths: spawn start, worker error, worker close, manual restart", () => {
+		it("backendReady is cleared on all five lifecycle paths: spawn start, worker error, worker close, manual restart, hung-worker recovery", () => {
 			// The old suite documented this discipline with expect(true); this
 			// counts the real assignment sites at line start (the declaration's
 			// `let backendReady = false;` does not match this anchored pattern).
+			// Issue #73 added the fifth: hung-worker recovery clears ready
+			// before its kill escalation runs.
 			const clearingSites = [...INDEX_SOURCE.matchAll(/^[ \t]*backendReady = false;$/gm)];
-			expect(clearingSites.length, `expected 4 clearing sites, found ${clearingSites.length}`).toBe(4);
+			expect(clearingSites.length, `expected 5 clearing sites, found ${clearingSites.length}`).toBe(5);
 		});
 	});
 

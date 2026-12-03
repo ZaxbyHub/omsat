@@ -60,7 +60,8 @@ EXPECTED_MODELS = {
 EXPECTED_VOCABULARY = [
     "abbreviations.json",
     "radlex-core.json",
-    "hotwords.txt"
+    "hotwords.txt",
+    "clinical_lexicon.txt"
 ]
 
 # Zero-byte floor: an existing file of 0 bytes is invalid regardless of hash.
@@ -213,6 +214,10 @@ This document describes the model files included in RadiologyApp and provides ve
 - `hotwords.txt` - Generated single-word hotword list (SymSpell biasing; its
   only input is `radlex-core.json` — regenerate with
   `node scripts/generate-hotwords.js`, do not hand-edit)
+- `clinical_lexicon.txt` - Generated list of correctly spelled clinical words
+  that Stage 3 spell correction never changes (inputs: `radlex-core.json`,
+  `hotwords.txt` and the census terms in the generator; regenerate with
+  `node scripts/generate-clinical-lexicon.js`, do not hand-edit)
 
 ## File Verification
 

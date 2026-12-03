@@ -67,10 +67,6 @@ _INIT_CACHE_STATE = {
     "_symspell": None,
     "_vad": None,
     "_recognizer": None,
-    "_last_transcript": "",
-    "_last_audio_tail": None,
-    "_last_transcription_activity": None,
-    "_last_transcription_activity_mono": None,
     "_user_vocab_size": -1,
 }
 

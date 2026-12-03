@@ -114,7 +114,7 @@ class TestTranscribeFunction(unittest.TestCase):
 
         with patch('inference_worker.load_model') as mock_load_model:
             mock_load_model.side_effect = RuntimeError("Model loading failed")
-            result = transcribe(pcm_data=b"\x00\x00")
+            result = transcribe(pcm_data=b"\x00\x00", keep_range=(0.0, float("inf")))
 
         self.assertIn("error", result)
         self.assertEqual(result["code"], "MODEL_LOAD_FAILED")

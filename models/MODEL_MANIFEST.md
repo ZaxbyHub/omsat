@@ -31,6 +31,10 @@ This document describes the model files included in RadiologyApp and provides ve
 - `hotwords.txt` - Generated single-word hotword list (SymSpell biasing; its
   only input is `radlex-core.json` — regenerate with
   `node scripts/generate-hotwords.js`, do not hand-edit)
+- `clinical_lexicon.txt` - Generated list of correctly spelled clinical words
+  that Stage 3 spell correction never changes (inputs: `radlex-core.json`,
+  `hotwords.txt` and the census terms in the generator; regenerate with
+  `node scripts/generate-clinical-lexicon.js`, do not hand-edit)
 
 ## File Verification
 
@@ -43,9 +47,10 @@ This document describes the model files included in RadiologyApp and provides ve
 | `tokenizer.json` | 0.05 MB | 5ef9a7c9e005e94d1178d81e3b1d5e6e15bcaa7c59a8007e34944fde9422b697 |
 | `model.int8.onnx` | fetched at build | 2c20f03265ee6144c566fd18b0f7bbb4f0d005d11ce9440dd641920210f4c33a |
 | `tokens.txt` | 0.00 MB | b43987c0f8f660068a166d155f02b1e439d1f03dda36d50759b4e282e98814f2 |
-| `abbreviations.json` | 0.01 MB | 9abc1fc98cecf8a56d6c312eb925c0b68f899601295bf0b9eec827b3a8c53271 |
+| `abbreviations.json` | 0.01 MB | 6c111d914a530858ac446fd98c5f700bde17379b2ec67390cefb70a22c85edea |
 | `radlex-core.json` | 0.00 MB | abcc105c0e7995b9e4ba792488b0895198fb9e54faa05e2c787490633a7c9825 |
 | `hotwords.txt` | 0.81 KB | 23828792ae791b5e98efb793ba560ffc44bc411eb1cfebebc9af0329fc61dae8 |
+| `clinical_lexicon.txt` | 1.68 KB | f493dc756e6738a2e00839f1788412d0d0e6d4eec12714be3d64f03832721a59 |
 
 Text-asset golden rows are the sha256 of each file's canonical LF bytes —
 exactly what git stores (the committed blobs are LF-native) and what
@@ -104,7 +109,9 @@ these sources are for build machines only.
    │   │       └── tokens.txt
    │   └── vocabulary/
    │       ├── abbreviations.json
-   │       └── radlex-core.json
+   │       ├── radlex-core.json
+   │       ├── hotwords.txt
+   │       └── clinical_lexicon.txt
    ```
 
 2. **Permissions**: Ensure all files are readable by the application

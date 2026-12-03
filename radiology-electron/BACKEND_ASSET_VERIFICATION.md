@@ -8,7 +8,7 @@ The verification system ensures that all critical backend assets required for th
 
 ## Gate Set
 
-The script verifies the following asset categories (13 files total). Sizes below are the script's **minimum-size thresholds** (a file smaller than its threshold fails the gate as truncated/empty); the script prints the measured size of each file that passes on the build machine.
+The script verifies the following asset categories (14 files total). Sizes below are the script's **minimum-size thresholds** (a file smaller than its threshold fails the gate as truncated/empty); the script prints the measured size of each file that passes on the build machine.
 
 ### Python Worker (critical)
 - `python/inference_worker.py` — main inference worker script (type `python`)
@@ -35,6 +35,7 @@ The script verifies the following asset categories (13 files total). Sizes below
 - `data/vocabulary/abbreviations.json` — medical abbreviation mappings, loaded directly by the worker (type `json`)
 - `data/vocabulary/radlex-core.json` — RadLex terminology (type `json`)
 - `data/vocabulary/hotwords.txt` — generated single-word hotword list (type `text`)
+- `data/vocabulary/clinical_lexicon.txt` — generated clinical word list Stage 3 never changes (type `text`)
 
 ### Optional Vocabulary Files (optional)
 - `data/vocabulary/medical_dictionary.txt` (type `text`)
@@ -70,6 +71,7 @@ Model/vocabulary assets whose golden SHA-256 is recorded in `models/MODEL_MANIFE
 - `data/vocabulary/abbreviations.json`
 - `data/vocabulary/radlex-core.json`
 - `data/vocabulary/hotwords.txt`
+- `data/vocabulary/clinical_lexicon.txt`
 
 Declared artifacts without a recorded hash (`data/models/silero-vad/silero_vad.onnx`, `data/vocabulary/medical_dictionary.txt`) keep presence + size checks only; they are provisioned manually until their hashes are recorded in the golden manifest (`npm run fetch-assets` refuses unrecorded assets). Text-asset golden values are the sha256 of each file's canonical LF bytes; `.gitattributes` pins every golden-hashed text asset to `text eol=lf` so the rows verify on every platform. The recorded provisioning source of `model.int8.onnx` (and the no-known-public-mirror status of `openvino_model.bin`) is documented in the `models/MODEL_MANIFEST.md` "Provisioning Sources" section.
 
@@ -163,8 +165,8 @@ Verifying: sherpa-onnx MedASR Model (primary backend)
 ✓ data/models/medasr-onnx/tokens.txt (<measured size>)
 
 Verification Summary
-Total files checked: 13
-✓ Files verified: 13
+Total files checked: 14
+✓ Files verified: 14
 
 VERIFICATION SUCCESSFUL
 =======================

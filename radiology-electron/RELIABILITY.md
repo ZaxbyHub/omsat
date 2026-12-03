@@ -238,29 +238,11 @@ event can never stall startup.
 - **Accuracy:** on the Corti medical-dictation set (sherpa backend, through the app worker), 8.0% word error rate and 90.2% medical-term recall, against 12.9% and 83.5% for the raw model on 8-second chunks (18.5% and 72.2% for the app as previously shipped, whose post-processing added errors)
 - **Headroom:** one 20 s window decodes in about 1.1 s on one thread of the development machine, far inside the 18 s stride
 
-### Audio Overlap Handling (single-chunk requests)
+### One Decode Path (no chunk stitching)
 
-The live recorder uses overlapping windows (above), which skip this path: a windowed request carries its own context, so the worker neither prepends the previous tail nor stitches. The tail and stitching below still apply to a request sent without a keep range.
+The worker has one decode path: the overlapping window above. Every transcription request carries a keep range; a request without one is rejected and nothing is decoded: main answers an IPC call without a keep range with `INVALID_AUDIO` (it never reaches the worker), and the worker answers a protocol request without one with `INVALID_REQUEST_FORMAT`. The older 8-second chunk path is gone: there is no audio tail prepended from the previous request, no text stitching or redundant-phrase strip, and no session-gap reset, so no transcript or audio state carries from one request to the next beyond the `prevTail` unit the renderer sends with each window.
 
-**Configuration:**
-```typescript
-OVERLAP_SAMPLES = 8000  // 0.5 seconds at 16kHz
-```
-
-**Mechanism:**
-1. Prepend previous audio tail (0.5s) to current chunk
-2. This ensures no speech is missed between chunks
-3. Stitching algorithm removes overlaps during post-processing
-
-**Stitching Algorithm:**
-- Compares last 8 words of previous transcript
-- Compares first 8 words of current transcript
-- Finds longest matching overlap sequence
-- Removes overlapping words (case-insensitive)
-- Handles redundant phrases (e.g., "mass was identified as a")
-
-**Crash Boundary (issue #38, audit F-074):** continuity is in-process only — a crash or forced restart mid-session loses the leading-audio overlap because the audio tail (0.5s on the OpenVINO path, 0.1s on sherpa) lives in worker memory and is never persisted.
-The first chunk after a restart is transcribed without a prepend (speech that started during the final pre-crash window, up to the tail length, may be missing); no cross-restart continuity is claimed.
+**Crash Boundary:** a window decodes on its own, so a crash or forced restart loses at most the window in flight; the next window starts from its own samples with no cross-restart state to rebuild.
 
 ---
 

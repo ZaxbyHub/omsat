@@ -95,7 +95,7 @@ jobs:
       # The suite's import census is exactly this light set (issue #21 proved
       # green without the heavy runtime deps; they are mocked at their seams).
       - name: Install suite dependencies
-        run: pip install numpy scipy psutil pytest
+        run: pip install numpy scipy psutil pytest "symspellpy>=6.7.7"
       - name: Test (pytest)
         run: python -m pytest --junitxml=test-results/pytest-junit.xml --basetemp=.pytest-tmp-ci
       - name: Upload test results
@@ -145,7 +145,7 @@ jobs:
           cache: pip
           cache-dependency-path: radiology-electron/python/requirements.txt
       - name: Install suite dependencies
-        run: pip install numpy scipy psutil pytest
+        run: pip install numpy scipy psutil pytest "symspellpy>=6.7.7"
       - name: Worker-protocol wire e2e
         run: >-
           python -m pytest python/test_protocol_v2.py python/test_dispatch_stdin.py

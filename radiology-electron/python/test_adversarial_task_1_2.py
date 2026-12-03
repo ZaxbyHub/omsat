@@ -5,9 +5,9 @@ These tests import the REAL production validator
 production contract (inference_worker.py:641-713):
 
 - Returns None for falsy/non-str input, empty-after-strip, length > 4096,
-  '..' anywhere, more than 100 slashes/backslashes, NUL bytes, non-absolute
+  a '..' path component, more than 100 slashes/backslashes, NUL bytes, non-absolute
   paths, dangerous characters (< > | * ?) in components, Windows reserved
-  device names (CON/PRN/AUX/NUL/COM1-9/LPT1-9, including with extensions,
+  device names (CON/PRN/AUX/NUL/COM1-9/LPT1-9 as an exact whole component,
   case-insensitive), and paths whose parent directory does not exist.
 - Returns str(p.resolve()) for accepted paths.
 
@@ -86,18 +86,16 @@ class TestPathTraversalInputs:
         assert _validate_user_data_path("C:/valid/../traversal") is None
         assert _validate_user_data_path("C:\\valid/../traversal") is None
 
-    def test_consecutive_dots_in_filename(self):
-        """Multiple dots in filename is REJECTED.
+    def test_consecutive_dots_in_filename(self, tmp_path):
+        """'..' is rejected only as a WHOLE path component (#71): a component
+        that merely contains two dots, like 'file..name', is a legal name."""
+        assert _validate_user_data_path(str(tmp_path / "file..name")) is not None
+        assert _validate_user_data_path(str(tmp_path / "x..y")) is not None
+        assert _validate_user_data_path(str(tmp_path / "a" / ".." / "b")) is None
 
-        The validator rejects any path containing '..' to prevent traversal
-        attacks. This causes false positives for legitimate filenames like
-        'file..name', a documented security trade-off.
-        """
-        assert _validate_user_data_path("C:\\valid\\file..name") is None
-
-    def test_triple_dot(self):
-        """Triple dot should be rejected (contains ..)."""
-        assert _validate_user_data_path("C:\\valid\\...\\path") is None
+    def test_triple_dot(self, tmp_path):
+        """'...' is an ordinary component name, not a traversal."""
+        assert _validate_user_data_path(str(tmp_path / "...")) is not None
 
 
 class TestNullByteInjection:
@@ -145,9 +143,10 @@ class TestDangerousCharacters:
 class TestWindowsReservedNames:
     """Attack vector: Windows reserved device names (:678-706 in production).
 
-    The production validator rejects CON/PRN/AUX/NUL/COM1-9/LPT1-9 as path
-    components, including names with extensions ("CON.txt"), case-
-    insensitively, and on every platform.
+    The production validator rejects CON/PRN/AUX/NUL/COM1-9/LPT1-9 as whole
+    path components, case-insensitively, and on every platform. A component
+    that only starts with such a name before a dot ("Con.Smith") is a legal
+    profile/directory name and is accepted (#71).
     """
 
     @pytest.mark.parametrize(
@@ -163,9 +162,10 @@ class TestWindowsReservedNames:
         "reserved_with_ext",
         ["CON.txt", "con.json", "PRN.dat", "AUX.log", "NUL.bin", "com3.doc"],
     )
-    def test_reserved_name_with_extension_rejected(self, tmp_path, reserved_with_ext):
-        """Reserved names with extensions are rejected (base name checked)."""
-        assert _validate_user_data_path(str(tmp_path / reserved_with_ext)) is None
+    def test_reserved_name_with_extension_accepted(self, tmp_path, reserved_with_ext):
+        """Only the exact reserved name is refused; a dotted component whose
+        stem happens to match (a profile like Con.Smith) is accepted (#71)."""
+        assert _validate_user_data_path(str(tmp_path / reserved_with_ext)) is not None
 
     def test_reserved_name_in_middle_component_rejected(self, tmp_path):
         """A reserved name in ANY component is rejected (per-component check)."""

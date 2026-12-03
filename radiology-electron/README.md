@@ -56,7 +56,7 @@ An offline-capable, secure medical transcription application built with Electron
 - **Secure contextBridge**: Namespaced channel isolation (`omsat:` prefix)
 - **Type-Safe Handlers**: Runtime validation on all IPC messages
 - **Error Propagation**: Structured error responses with codes
-- **Worker Health Monitoring**: Automatic restart with exponential backoff
+- **Worker Health Monitoring**: A worker that has answered a health ping and then misses 3 in a row (one every 30 s, 15 s to answer), or that leaves a stdin write undrained for 30 s, is treated as hung: the app kills its process tree, and the restart follows the worker's exit (if a process survives the kill, the worker has not exited and no restart happens), with jittered exponential backoff (1 s doubling to 16 s, at most 5 attempts). The attempt counter resets only after the worker completes a transcription or stays up 5 minutes after ready. A deterministic startup failure (`IMPORT_FAILED`, or any error the worker marks non-retryable) is not retried, and the status message names the cause, for example the missing packages.
 - **restartBackend API**: Manual worker recovery via IPC
 
 ### Startup State Management
@@ -588,12 +588,12 @@ All Electron APIs are exposed via `window.electronAPI` with namespaced `omsat:` 
 
 #### Transcription
 
-**`transcribeAudio(audioBuffer: Uint8Array): Promise<InferenceResult>`**
-- **Parameters:** `audioBuffer` as WAV-encoded Uint8Array
+**`transcribeAudio(audioBuffer: Uint8Array, keepRange: KeepRange): Promise<InferenceResult>`**
+- **Parameters:** `audioBuffer` as WAV-encoded Uint8Array; `keepRange` (`{ keepFromS, keepToS }`, required) is the part of the window to keep, `keepToS: null` meaning the end
 - **Returns:** `Promise<InferenceResult>` with optional `text`, `confidence`, `latency_ms`, or `error`
 - **Example:**
   ```typescript
-  const result = await window.electronAPI.transcribeAudio(audioBuffer);
+  const result = await window.electronAPI.transcribeAudio(audioBuffer, { keepFromS: 0, keepToS: null });
   if (result.text) {
     console.log(`Transcribed: ${result.text} (confidence: ${result.confidence})`);
   }
@@ -722,7 +722,6 @@ python test_inference.py
 ```
 
 Tests cover:
-- Transcript overlap stitching logic
 - User vocabulary application
 - Abbreviation expansion
 - Error handling

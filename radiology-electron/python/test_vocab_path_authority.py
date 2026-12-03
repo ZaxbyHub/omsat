@@ -25,10 +25,6 @@ def _vocab_env(tmp_path, monkeypatch):
     yield
     iw.invalidate_vocab_cache()
     iw._user_vocab_path = None
-    iw._last_transcription_activity = None
-    iw._last_transcription_activity_mono = None
-    iw._last_transcript = ""
-    iw._last_audio_tail = None
 
 
 # ── F-084: ELECTRON_USER_DATA_PATH is the vocabulary authority ────────────────
@@ -67,34 +63,21 @@ def test_invalidate_vocab_cache_clears_sticky_resolved_path(tmp_path, monkeypatc
     assert iw.get_user_vocab_path().parent.resolve() == new_dir.resolve()
 
 
-def test_electron_user_data_path_missing_falls_back_to_legacy_chain(
-    tmp_path, monkeypatch
-):
-    # When the authority file is MISSING, resolution falls through to the
-    # legacy chain. Production reads the import-resolved app_data_dir global,
-    # so patch it to an empty dir; APPDATA is patched too so the legacy
-    # chain's first candidate is deterministic inside tmp_path.
+def test_electron_user_data_path_missing_ignores_legacy_chain(tmp_path, monkeypatch):
+    # userData/user_vocab.json is the only vocabulary location (#71): when it
+    # is MISSING the resolved path is still the authority dir, exactly where
+    # main will write the file, and a legacy APPDATA file is never read.
     empty_dir = tmp_path / "empty-userdata"
     empty_dir.mkdir()
     fake_appdata = tmp_path / "appdata"
-    fake_appdata.mkdir()
     legacy_file = fake_appdata / "radiology-electron" / "user_vocab.json"
-    monkeypatch.setattr(iw, "app_data_dir", str(empty_dir))
-    # APPDATA is honored by the legacy chain on BOTH platforms (the code reads
-    # the env var directly), so the expectation below is platform-neutral.
-    # NOTE: never monkeypatch os.name here — pathlib.Path dispatches on it at
-    # instantiation, and WindowsPath on the ubuntu CI leg raises
-    # NotImplementedError (pytest INTERNALERROR, PR #56 CI round 2).
-    monkeypatch.setenv("APPDATA", str(fake_appdata))
-    # (a) No file anywhere: the default resolution is the AUTHORITY dir —
-    # exactly where main will write the file.
-    assert iw.get_user_vocab_path() == empty_dir / "user_vocab.json"
-    # (b) Only the legacy candidate exists: it is read (back-compat).
     legacy_file.parent.mkdir(parents=True)
     legacy_file.write_text('{"corrections": {"a": "b"}}', encoding="utf-8")
+    monkeypatch.setattr(iw, "app_data_dir", str(empty_dir))
+    monkeypatch.setenv("APPDATA", str(fake_appdata))
     iw.invalidate_vocab_cache()
-    assert iw.get_user_vocab_path() == legacy_file.resolve()
-    # (c) Both exist: the authority candidate wins (F-084 precedence).
+    assert iw.get_user_vocab_path() == empty_dir / "user_vocab.json"
+    # Once the authority file exists it is the one used.
     authority_file = empty_dir / "user_vocab.json"
     authority_file.write_text('{"corrections": {"c": "d"}}', encoding="utf-8")
     iw.invalidate_vocab_cache()
@@ -111,93 +94,17 @@ def test_pt_expands_to_patient_lowercase_and_PT_to_prothrombin():
     )
 
 
-def test_mixed_case_uses_longer_expansion_fallback():
-    # Check-mandated policy (trace C2d): a case variant with no exact key
-    # falls back to the upper map, which keeps the LONGER expansion on
-    # collisions ("prothrombin time" beats "patient").
+def test_mixed_case_variant_is_not_expanded():
+    # Issue #72 (D-12): exact keys only. The old case-insensitive fallback
+    # mapped any case variant onto the uppercase key ("Pt" -> "prothrombin
+    # time"), which rewrote ordinary words ("or" -> "operating room").
     abbrevs = {"pt": "patient", "PT": "prothrombin time"}
-    assert iw.expand_abbreviations("Pt noted", abbrevs) == "prothrombin time noted"
-
-
-# ── F-035 / F-039: session gate ───────────────────────────────────────────────
-
-def _drive_gate_once(iw, tmp_path, monkeypatch):
-    missing = str(tmp_path / "missing-audio.wav")
-    monkeypatch.setattr(iw, "SHERPA_MODEL_DIR", tmp_path / "no-sherpa")
-    monkeypatch.setattr(iw, "MODEL_DIR", tmp_path / "no-ov")
-    return iw.transcribe(audio_path=missing)
-
-
-def test_session_boundary_resets_transcript_state(tmp_path, monkeypatch):
-    monkeypatch.setattr(iw, "_last_transcript", "PRIOR SESSION TAIL WORDS")
-    monkeypatch.setattr(iw, "_last_audio_tail", iw.np.zeros(8, dtype="float32"))
-    monkeypatch.setattr(iw, "_last_transcription_activity", time.time() - 3600.0)
-    resp = _drive_gate_once(iw, tmp_path, monkeypatch)
-    assert resp.get("code") == "MODEL_LOAD_FAILED"
-    assert iw._last_audio_tail is None
-    assert iw._last_transcript == ""
-
-
-def test_same_session_preserves_state(tmp_path, monkeypatch):
-    monkeypatch.setattr(iw, "_last_audio_tail", iw.np.zeros(4, dtype="float32"))
-    monkeypatch.setattr(iw, "_last_transcription_activity", time.time())
-    monkeypatch.setattr(iw, "_last_transcription_activity_mono", time.monotonic())
-    _drive_gate_once(iw, tmp_path, monkeypatch)
-    assert iw._last_audio_tail is not None
-
-
-def test_backward_clock_still_resets_session(monkeypatch):
-    clock = {"wall": 5010.0, "mono": 5010.0}
-    monkeypatch.setattr(time, "time", lambda: clock["wall"])
-    monkeypatch.setattr(time, "monotonic", lambda: clock["mono"])
-    monkeypatch.setattr(time, "perf_counter", lambda: clock["mono"])
-    iw._last_transcription_activity = 5000.0
-    iw._last_transcription_activity_mono = None
-    clock["wall"] = 5010.0
-    clock["mono"] = 5010.0
-    assert iw._is_new_transcription_session() is True
-    iw._last_transcription_activity = 5000.0
-    clock["wall"] = 4990.0
-    clock["mono"] = 5010.0
-    assert iw._is_new_transcription_session() is True
-    iw._last_transcription_activity = None
-    iw._last_transcription_activity_mono = None
-
-
-def test_session_continuity_without_reseeding(monkeypatch):
-    # Plan-critic blocker 1 pin: two consecutive unseeded calls — the first
-    # starts a session, the second is the SAME session. Guards against
-    # call-site clock gaming that would reset state on every request. The
-    # monotonic clock is FIXED (not reseeded between calls) so the same-session
-    # property is what makes the second call False; a real-clock version of
-    # this test would flake on a >2s stall between the two statements.
-    real_mono = time.monotonic
-    monkeypatch.setattr(time, "monotonic", lambda: 7000.0)
-    monkeypatch.setattr(time, "perf_counter", lambda: 7000.0)
-    iw._last_transcription_activity = None
-    iw._last_transcription_activity_mono = None
-    try:
-        assert iw._is_new_transcription_session() is True
-        assert iw._is_new_transcription_session() is False
-    finally:
-        monkeypatch.setattr(time, "monotonic", real_mono)
-        iw._last_transcription_activity = None
-        iw._last_transcription_activity_mono = None
-
-
-def test_monotonic_gap_opens_new_session(monkeypatch):
-    clock = {"wall": 9000.0, "mono": 9000.0}
-    monkeypatch.setattr(time, "time", lambda: clock["wall"])
-    monkeypatch.setattr(time, "monotonic", lambda: clock["mono"])
-    iw._is_new_transcription_session()
-    clock["wall"] = 9001.0
-    clock["mono"] = 9003.5  # > gap on the monotonic clock alone
-    assert iw._is_new_transcription_session() is True
-    iw._last_transcription_activity = None
-    iw._last_transcription_activity_mono = None
+    assert iw.expand_abbreviations("Pt noted", abbrevs) == "Pt noted"
+    assert iw.expand_abbreviations("pt PT", abbrevs) == "patient prothrombin time"
 
 
 # ── F-039: throttle and latency clocks ────────────────────────────────────────
+
 
 def test_throttle_survives_backward_wall(monkeypatch):
     clock = {"wall": 1000.0, "mono": 1000.0}
@@ -235,7 +142,9 @@ def test_request_latency_survives_backward_wall(tmp_path, monkeypatch):
     monkeypatch.setattr(iw, "_recognizer", object())
     monkeypatch.setattr(iw.RequestTracer, "_last_requests", [])
     try:
-        resp = iw.transcribe(audio_path=str(tmp_path / "missing.wav"))
+        resp = iw.transcribe(
+            audio_path=str(tmp_path / "missing.wav"), keep_range=(0.0, float("inf"))
+        )
         rec = iw.RequestTracer._last_requests[-1]
         assert resp.get("code") == "AUDIO_LOAD_FAILED"
         assert rec.get("success") is False
@@ -449,3 +358,17 @@ def test_abbreviation_collision_warns_on_load(tmp_path, monkeypatch, caplog):
         r.message for r in caplog.records if "case collision" in r.message
     ]
     assert collision_lines and "'pt'" in collision_lines[0] and "'PT'" in collision_lines[0]
+
+
+def test_no_app_data_dir_never_falls_back_to_cwd(tmp_path, monkeypatch):
+    # With no userData path the worker has no vocabulary; it must not read a
+    # userData/user_vocab.json found under the working directory.
+    cwd_vocab = tmp_path / "userData" / "user_vocab.json"
+    cwd_vocab.parent.mkdir()
+    cwd_vocab.write_text('{"corrections": {"a": "b"}}', encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(iw, "app_data_dir", None)
+    iw.invalidate_vocab_cache()
+    assert iw.get_user_vocab_path() is None
+    assert iw.load_user_vocab() == {}
+    assert iw._user_vocab_cache is None

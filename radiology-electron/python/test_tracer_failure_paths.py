@@ -25,6 +25,10 @@ import numpy as np  # noqa: E402
 import inference_worker as iw  # noqa: E402
 
 
+# Every transcription is a window now: a keep range is required.
+_KEEP = (0.0, float("inf"))
+
+
 class _FakeMonotonic:
     """Each monotonic() read advances the clock by 50ms (deterministic)."""
 
@@ -44,7 +48,7 @@ def _reset_tracer():
 
 
 def _seed_transcribe_env():
-    """Model-ready, VAD pass-through: only run_inference/vad_filter vary.
+    """Model-ready, VAD pass-through: only _run_window_inference/vad_filter vary.
 
     Every replaced attribute is registered for restoration by the caller —
     direct module-attribute assignment here previously LEAKED into later
@@ -58,10 +62,6 @@ def _seed_transcribe_env():
     _replace(iw, "_tokenizer", None)
     _replace(iw, "_model", None)
     _replace(iw, "vad_filter", lambda audio: audio)
-    _replace(iw, "_last_transcription_activity", None)
-    _replace(iw, "_last_transcription_activity_mono", None)
-    _replace(iw, "_last_audio_tail", None)
-    _replace(iw, "_last_transcript", "")
 
 
 _REPLACED = []
@@ -95,11 +95,11 @@ class TracerFailurePathTests(unittest.TestCase):
         return iw.RequestTracer._last_requests[0]
 
     def test_failed_inference_error_dict_records_success_false_and_latency(self):
-        _replace(iw, "run_inference", lambda audio: {
+        _replace(iw, "_run_window_inference", lambda *a, **k: {
             "error": "decoder exploded",
             "code": "UNIT_FAILED",
         })
-        result = iw.transcribe(audio_data=self.audio)
+        result = iw.transcribe(audio_data=self.audio, keep_range=_KEEP)
 
         # The response contract is unchanged: the raw error dict surfaces.
         self.assertEqual(result.get("error"), "decoder exploded")
@@ -114,11 +114,11 @@ class TracerFailurePathTests(unittest.TestCase):
         )
 
     def test_failed_inference_exception_records_success_false_and_latency(self):
-        def _boom(audio):
+        def _boom(*a, **k):
             raise RuntimeError("session died")
 
-        _replace(iw, "run_inference", _boom)
-        result = iw.transcribe(audio_data=self.audio)
+        _replace(iw, "_run_window_inference", _boom)
+        result = iw.transcribe(audio_data=self.audio, keep_range=_KEEP)
 
         self.assertEqual(result.get("code"), "INFERENCE_FAILED")
         self.assertIn("Inference failed", result.get("error", ""))
@@ -134,7 +134,7 @@ class TracerFailurePathTests(unittest.TestCase):
 
         _replace(iw, "vad_filter", _vad_boom)
         with self.assertRaises(RuntimeError):
-            iw.transcribe(audio_data=self.audio)
+            iw.transcribe(audio_data=self.audio, keep_range=_KEEP)
 
         # The wrap closes the tracer BEFORE the exception escapes.
         record = self._record()
@@ -165,15 +165,15 @@ class TracerFailurePathTests(unittest.TestCase):
             def debug(self, *args, **kwargs):
                 pass
 
-        def _boom(audio):
+        def _boom(*a, **k):
             raise RuntimeError("session died")
 
-        _replace(iw, "run_inference", _boom)
+        _replace(iw, "_run_window_inference", _boom)
         _replace(iw, "logger", _RaisingLogger())
         # The inner arm closes, then its logger.error raises; the escape is
         # caught by the FATAL wrap whose close must no-op.
         with self.assertRaises(RuntimeError):
-            iw.transcribe(audio_data=self.audio)
+            iw.transcribe(audio_data=self.audio, keep_range=_KEEP)
 
         record = self._record()
         self.assertFalse(record["success"])
@@ -181,8 +181,8 @@ class TracerFailurePathTests(unittest.TestCase):
         self.assertEqual(iw.RequestTracer._total_latency_ms, record["latency_ms"])
 
     def test_success_path_still_closes_exactly_once(self):
-        _replace(iw, "run_inference", lambda audio: {"text": "hello", "confidence": 0.9})
-        result = iw.transcribe(audio_data=self.audio)
+        _replace(iw, "_run_window_inference", lambda *a, **k: {"text": "hello", "confidence": 0.9})
+        result = iw.transcribe(audio_data=self.audio, keep_range=_KEEP)
 
         # postprocess_results capitalizes the first letter — the transcript
         # contract is unchanged; the pin here is the tracer close.

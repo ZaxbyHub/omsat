@@ -3,8 +3,8 @@
 The renderer sends 20 s windows every 18 s with the span of the window whose
 words the request owns (overlap midpoint to overlap midpoint). These tests pin
 the word selection, the treatment of multi-word spoken commands at a cut, the
-header parsing, and that a windowed request bypasses the chunk-era audio tail
-and text stitching.
+header parsing, and that a request without a keep range is rejected (the
+chunk-era audio tail and text stitching no longer exist).
 """
 
 import sys
@@ -224,18 +224,6 @@ def test_windowed_transcribe_applies_the_previous_tail(fake_sherpa, monkeypatch)
     assert out["text"].startswith("acute fracture")
 
 
-def test_windowed_transcribe_skips_tail_and_stitching(fake_sherpa, monkeypatch):
-    monkeypatch.setattr(w, "vad_filter", lambda a: a)
-    monkeypatch.setattr(w, "_last_audio_tail", np.ones(1600, dtype=np.float32))
-    monkeypatch.setattr(w, "_last_transcript", "pain")
-    monkeypatch.setattr(w, "_is_new_transcription_session", lambda: False)
-    monkeypatch.setattr(w, "stitch_transcripts", lambda *a: pytest.fail("windows must not stitch"))
-    audio = np.full(16000 * 4, 0.1, dtype=np.float32)
-    out = w.transcribe(audio_data=audio, keep_range=(3.0, INF))
-    assert out["text"] == "Pain"
-    assert fake_sherpa.decoded_lengths == [len(audio)]  # no 100 ms tail prepended
-
-
 def test_windowed_transcribe_silent_window_is_empty(fake_sherpa, monkeypatch):
     monkeypatch.setattr(w, "vad_filter", lambda a: None)
     out = w.transcribe(audio_data=np.zeros(16000, dtype=np.float32), keep_range=(0.0, INF))
@@ -263,13 +251,14 @@ def test_audio_frame_header_carries_the_keep_range(monkeypatch):
     monkeypatch.setattr(w, "preprocess_audio", lambda wav_bytes: np.zeros(10, dtype=np.float32))
     monkeypatch.setattr(w, "transcribe", lambda **kw: calls.append(kw) or {"text": ""})
     w._handle_audio_frame_request({"bytes": 4, "payload": {"keep_from_s": 1, "keep_to_s": 19}})
-    w._handle_audio_frame_request({"bytes": 4})
+    missing = w._handle_audio_frame_request({"bytes": 4})
     w._handle_audio_frame_request({"bytes": 4, "payload": {
         "keep_from_s": 1, "keep_to_s": 19, "prev_tail_text": "head", "prev_tail_start_s": 0.96}})
     assert calls[0]["keep_range"] == (1.0, 19.0)
     assert calls[0]["prev_tail"] is None
-    assert calls[1]["keep_range"] is None
-    assert calls[2]["prev_tail"] == ("head", 0.96)
+    assert missing["code"] == "INVALID_REQUEST_FORMAT"  # keep range is required
+    assert len(calls) == 2
+    assert calls[1]["prev_tail"] == ("head", 0.96)
 
 
 def test_bad_keep_range_is_rejected_after_the_frame_is_consumed(monkeypatch):

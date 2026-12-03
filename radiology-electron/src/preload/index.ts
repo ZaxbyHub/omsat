@@ -17,10 +17,8 @@ const api = {
 
   getBackendStatus: (): Promise<BackendStatus> => ipcRenderer.invoke('omsat:getBackendStatus'),
 
-  transcribeAudio: (audioBuffer: Uint8Array, keepRange?: KeepRange): Promise<InferenceResult> =>
-    keepRange === undefined
-      ? ipcRenderer.invoke('omsat:transcribeAudio', audioBuffer)
-      : ipcRenderer.invoke('omsat:transcribeAudio', audioBuffer, keepRange),
+  transcribeAudio: (audioBuffer: Uint8Array, keepRange: KeepRange): Promise<InferenceResult> =>
+    ipcRenderer.invoke('omsat:transcribeAudio', audioBuffer, keepRange),
 
   addVocabularyTerm: (spoken: string, correct: string): Promise<void> =>
     ipcRenderer.invoke('omsat:addVocabularyTerm', spoken, correct),

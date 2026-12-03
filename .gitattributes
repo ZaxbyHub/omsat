@@ -10,3 +10,4 @@ radiology-electron/data/models/medasr-onnx/tokens.txt text eol=lf
 radiology-electron/data/vocabulary/abbreviations.json text eol=lf
 radiology-electron/data/vocabulary/radlex-core.json text eol=lf
 radiology-electron/data/vocabulary/hotwords.txt text eol=lf
+radiology-electron/data/vocabulary/clinical_lexicon.txt text eol=lf

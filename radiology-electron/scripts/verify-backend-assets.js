@@ -86,11 +86,13 @@ const KNOWN_MODEL_HASHES = {
   'data/models/medasr-onnx/tokens.txt':
     'b43987c0f8f660068a166d155f02b1e439d1f03dda36d50759b4e282e98814f2',
   'data/vocabulary/abbreviations.json':
-    '9abc1fc98cecf8a56d6c312eb925c0b68f899601295bf0b9eec827b3a8c53271',
+    '6c111d914a530858ac446fd98c5f700bde17379b2ec67390cefb70a22c85edea',
   'data/vocabulary/radlex-core.json':
     'abcc105c0e7995b9e4ba792488b0895198fb9e54faa05e2c787490633a7c9825',
   'data/vocabulary/hotwords.txt':
-    '23828792ae791b5e98efb793ba560ffc44bc411eb1cfebebc9af0329fc61dae8'
+    '23828792ae791b5e98efb793ba560ffc44bc411eb1cfebebc9af0329fc61dae8',
+  'data/vocabulary/clinical_lexicon.txt':
+    'f493dc756e6738a2e00839f1788412d0d0e6d4eec12714be3d64f03832721a59'
 };
 
 /**
@@ -162,7 +164,8 @@ const ASSET_CATEGORIES = {
     files: [
       { path: 'data/vocabulary/abbreviations.json', type: 'json' },
       { path: 'data/vocabulary/radlex-core.json', type: 'json' },
-      { path: 'data/vocabulary/hotwords.txt', type: 'text' }
+      { path: 'data/vocabulary/hotwords.txt', type: 'text' },
+      { path: 'data/vocabulary/clinical_lexicon.txt', type: 'text' }
     ],
     critical: true
   },

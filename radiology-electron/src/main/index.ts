@@ -16,6 +16,9 @@ import {
 } from "./worker-lifecycle";
 import {
 	createVocabularyStore,
+	importLegacyVocabulary,
+	STAGED_VOCAB_TMP_MIN_AGE_MS,
+	VocabularyLimitError,
 	validateVocabularyAction,
 	VocabularyActionSchema,
 	type VocabularyData,
@@ -51,6 +54,17 @@ import {
 	type SpawnRoutineContext,
 	type WorkerSession,
 } from "./worker-state";
+import {
+	HEALTH_PING_INTERVAL_MS,
+	HEALTH_PING_TIMEOUT_MS,
+	STDIN_DRAIN_TIMEOUT_MS,
+	StdinDrainTimeoutError,
+	WORKER_STABLE_UPTIME_MS,
+	buildWorkerEnv,
+	createPongTracker,
+	describeWorkerStartupError,
+	isNonRetryableWorkerError,
+} from "./worker-supervision";
 
 // CRITICAL: Ensure audio input is enabled in Chromium
 // These flags override any defaults that might disable audio
@@ -299,7 +313,7 @@ function withErrorBoundary<A extends unknown[], T>(
 // The stale placeholder constant that used to sit here is gone: the pin of
 // record is EXPECTED_PYTHON_WORKER_HASH below, rewritten by
 // scripts/inject-worker-hash.js (PIN_PATTERN matches this exact declaration).
-const EXPECTED_PYTHON_WORKER_HASH = "4a88645f4322bb3bb607589d5acadbdc06f42291e80095f6aded64f76e9eb2ee";
+const EXPECTED_PYTHON_WORKER_HASH = "20ee6c492c8f523f04f573255e6efd8e9100a52193c3112c7c0fd587fd3e1bee";
 
 // Helper function to verify Python worker script integrity
 async function verifyWorkerScriptIntegrity(
@@ -431,6 +445,12 @@ export function sweepStagedTmpFiles(): void {
 	const userData = app.getPath("userData");
 	for (const name of STAGED_TMP_FILES) {
 		try {
+			// A fresh vocabulary tmp may be a save in progress (a manual backend
+			// restart runs this sweep too): same 60 s rule as the worker's sweep.
+			if (name === "user_vocab.json.tmp") {
+				const ageMs = Date.now() - statSync(join(userData, name)).mtimeMs;
+				if (ageMs < STAGED_VOCAB_TMP_MIN_AGE_MS) continue;
+			}
 			unlinkSync(join(userData, name));
 		} catch (err) {
 			const code = (err as NodeJS.ErrnoException).code;
@@ -455,6 +475,23 @@ function getMainLogFile(): string {
 		console.log(`[Main] Logging to ${mainLogFilePath}`);
 	}
 	return mainLogFilePath;
+}
+
+// One-time import (#71): the worker now reads only userData/user_vocab.json, so
+// an older build's %APPDATA%\radiology-electron\user_vocab.json is carried
+// over when userData has none (never overwriting an existing file).
+{
+	const legacyImport = importLegacyVocabulary({
+		legacyPath: join(app.getPath("appData"), "radiology-electron", "user_vocab.json"),
+		targetPath: join(app.getPath("userData"), "user_vocab.json"),
+	});
+	if (legacyImport === "imported") {
+		console.log("[Vocabulary] Imported corrections from the legacy app-data location");
+	} else if (legacyImport === "invalid-legacy-file" || legacyImport === "write-failed") {
+		// Never silent (a user's corrections are not carried over); outcome
+		// only, the counts are logged by the import itself, never terms.
+		console.warn(`[Vocabulary] Legacy vocabulary not imported: ${legacyImport}`);
+	}
 }
 
 // Initialize vocabulary (eager startup load; mutations keep the same cache live)
@@ -497,8 +534,10 @@ export const logEngine = createLogEngine({
 				renameSync(logPath, join(dirname(logPath), MAIN_LOG_ROTATED_NAME));
 			}
 		} catch (err) {
+			// ENOENT (first launch: no main.log yet) is not a failure (#73).
+			const absent = (err as NodeJS.ErrnoException)?.code === "ENOENT";
 			const now = Date.now();
-			if (now - lastRotationFailureReportedAt >= ROTATION_FAILURE_REPORT_INTERVAL_MS) {
+			if (!absent && now - lastRotationFailureReportedAt >= ROTATION_FAILURE_REPORT_INTERVAL_MS) {
 				lastRotationFailureReportedAt = now;
 				originalConsoleError(
 					`[Main] main.log rotation failed (retries next batch; 10 MB bound not enforced while failing): ${err}`,
@@ -607,11 +646,21 @@ let lastWorkerGroupKillAllowed = false;
 let shouldRestartWorker = true;
 let restartAttempts = 0;
 const MAX_RESTART_ATTEMPTS = 5;
+// Hung-worker recovery (issue #73): the session whose tree was killed because
+// it stopped answering. killWorkerTree finalizes before it kills, so that
+// session's close would otherwise skip the restart decision; the close
+// handler consults this id to run its existing backoff path for it.
+let hungRecoverySessionId: number | null = null;
+// Restart-ladder proof (issue #73): armed on ready, resets restartAttempts
+// once the worker has stayed up WORKER_STABLE_UPTIME_MS.
+let workerStableTimer: NodeJS.Timeout | null = null;
+// Consecutive missed health pongs per worker session (issue #73).
+const pongTracker = createPongTracker();
 
 // Per-request timeout for worker requests (issue #10 E-IPC-003: stored and
 // cleared on settle by the protocol reader; see protocol-reader.ts).
 const TRANSCRIBE_TIMEOUT_MS = 10000;
-const PING_TIMEOUT_MS = 15000;
+const PING_TIMEOUT_MS = HEALTH_PING_TIMEOUT_MS;
 const GENERIC_REQUEST_TIMEOUT_MS = 10000;
 const GRACEFUL_SHUTDOWN_TIMEOUT_MS = 2000;
 
@@ -1242,7 +1291,12 @@ async function findSystemPython(isWindows: boolean): Promise<string | null> {
  * - Logs script not found errors immediately
  * - Implements jittered exponential backoff restart on process exit (1s base, 2x per attempt, capped 16s)
  * - Max restart attempts: 5, after which worker will not auto-restart
- * - Resets restartAttempts counter on successful "Worker ready" message
+ * - Resets restartAttempts only once the worker proves itself — a completed
+ *   transcription or WORKER_STABLE_UPTIME_MS after ready — never on the
+ *   ready message itself, which precedes warm-up (issue #73)
+ * - Does not restart after a non-retryable worker error (IMPORT_FAILED)
+ * - A hung worker (missed pongs / undrained stdin) is killed and restarted
+ *   through this same backoff path (issue #73)
  * - Closes stderr stream and unregisters handlers on errors
  * - Notifies UI via 'backend-status' events for loading/error states
  * - Handles StartupError from deterministic Python resolution
@@ -1373,8 +1427,16 @@ async function spawnWorkerRoutine(ctx: SpawnRoutineContext): Promise<void> {
 		// Hide window on Windows
 		windowsHide: true,
 		detached: posixDetached,
-		env: {
-			...process.env,
+		// Allow-listed parent environment (issue #73): the worker no longer
+		// inherits the whole parent env — PYTHONPATH, PYTHONHOME,
+		// PYTHONSTARTUP, proxy and loader variables are dropped
+		// (worker-supervision.ts WORKER_ENV_PASSTHROUGH lists what is kept).
+		// Everything below is set explicitly and wins over the parent.
+		env: buildWorkerEnv(process.env, {
+			// Offline invariant: forced on, never inherited (a parent
+			// HF_HUB_OFFLINE=0 used to win through the worker's setdefault).
+			HF_HUB_OFFLINE: "1",
+			TRANSFORMERS_OFFLINE: "1",
 			PYTHONUNBUFFERED: "1", // belt-and-suspenders with -u flag
 			PYTHONUTF8: "1", // Force UTF-8 file I/O on Windows (fixes charmap error reading tokenizer.json)
 			// Issue #25 (F-090): CPU-derived pool budget (was frozen at 2/2/2/2/2/1).
@@ -1398,7 +1460,7 @@ async function spawnWorkerRoutine(ctx: SpawnRoutineContext): Promise<void> {
 			// sherpa-onnx thread count (default: the CPU-derived budget; an
 			// explicit SHERPA_NUM_THREADS still wins, per F-087)
 			SHERPA_NUM_THREADS: process.env.SHERPA_NUM_THREADS ?? String(DERIVED_THREADS),
-		},
+		}),
 	});
 	lastWorkerGroupKillAllowed = posixDetached;
 
@@ -1445,6 +1507,16 @@ async function spawnWorkerRoutine(ctx: SpawnRoutineContext): Promise<void> {
 		// touching any pending request's state. Routing is deliberately
 		// on payload.kind ONLY.)
 		onEvent: (payload) => {
+			// A superseded worker (finalized; a replacement may be live) can
+			// still flush buffered stdout. Its events must not touch shared
+			// state: a late ready would mark a loading replacement ready, and
+			// a late non-retryable error would disable automatic restart for
+			// the replacement (review of #77, FB-17).
+			if (session && workerState.active() !== session) {
+				const kindChars = typeof payload.kind === "string" ? payload.kind.length : 0;
+				console.warn(`[Main] Ignored event from a superseded worker (${kindChars}-char kind)`);
+				return;
+			}
 			if (payload.kind === "ready") {
 				console.log("[Main] Worker ready signal received on stdout (envelope)");
 				// Issue #39 (F-088): the ready event carries the worker's ACTIVE
@@ -1460,7 +1532,12 @@ async function spawnWorkerRoutine(ctx: SpawnRoutineContext): Promise<void> {
 					workerBackend = resolved;
 				}
 				backendReady = true;
-				restartAttempts = 0;
+				// No restart-ladder reset here (issue #73): the worker reports
+				// ready BEFORE its warm-up inference, so a worker that crashes
+				// in warm-up would otherwise restart forever. The ladder resets
+				// on proof instead — a completed transcription (onResult below)
+				// or WORKER_STABLE_UPTIME_MS of uptime (armed here).
+				if (session) armWorkerStableTimer(session);
 				// Clear the startup timeout on its owning session
 				session?.clearStartupTimer();
 				session?.settleReady();
@@ -1480,9 +1557,22 @@ async function spawnWorkerRoutine(ctx: SpawnRoutineContext): Promise<void> {
 					// Model failed to load — surface the error immediately instead of
 					// waiting up to 35 minutes for the first-run startup timeout.
 					console.error("[Main] Worker startup error:", payload.error ?? message);
+					// A deterministic failure (issue #73: IMPORT_FAILED, or any
+					// error the worker marks retryable:false) is not retried —
+					// the same install fails the same way. The close handler
+					// then leaves this message as the final status.
+					if (isNonRetryableWorkerError(payload)) {
+						shouldRestartWorker = false;
+						console.error("[Main] Worker startup error is not retryable; automatic restart disabled");
+					}
 					session?.clearStartupTimer();
 					session?.settleReady(new Error(message));
-					sendBackendStatus({ status: "error", message: `AI engine failed to start: ${payload.error ?? message}` });
+					// The worker's own message (it names e.g. the missing
+					// packages), not just its code.
+					sendBackendStatus({
+						status: "error",
+						message: `AI engine failed to start: ${describeWorkerStartupError(payload)}`,
+					});
 				} else {
 					sendBackendStatus({ status, message });
 				}
@@ -1513,9 +1603,24 @@ async function spawnWorkerRoutine(ctx: SpawnRoutineContext): Promise<void> {
 				// observability is tracked separately (omsat#17).
 				console.log("[Main] Worker metrics event:", JSON.stringify(payload));
 			} else {
-				console.warn(`[Main] Dropped worker event with unknown kind:`, payload);
+				// Sizes only (issue #73): an unrecognized event payload may
+				// carry transcript text, which never reaches main.log.
+				const kindChars = typeof payload.kind === "string" ? payload.kind.length : 0;
+				console.warn(
+					`[Main] Dropped worker event with unknown kind (${kindChars}-char kind, ${JSON.stringify(payload).length}-char payload)`,
+				);
 			}
 		},
+		// Restart-ladder proof (issue #73): a completed transcription from
+		// THIS worker resets the ladder. Pongs and control-plane results do
+		// not parse as a transcription and never count.
+		onResult: (_id, payload) => {
+			if (session && typeof payload.text === "string" && isValidTranscriptionResponse(payload)) {
+				markWorkerProven(session, "completed a transcription");
+			}
+		},
+		// `detail` is metadata only — reason, request id, sizes (issue #73;
+		// built in protocol-reader.ts) — never line or payload text.
 		onDropped: (reason, detail) => {
 			console.warn(`[Main] Dropped worker envelope (${reason}): ${detail}`);
 		},
@@ -1633,11 +1738,15 @@ async function spawnWorkerRoutine(ctx: SpawnRoutineContext): Promise<void> {
 		// first, so the close guard skipped the entire cleanup body; audit
 		// F-002). The close handler's later finalize is an idempotent no-op.
 		workerState.finalizeWorker(s, "worker error");
-		backendReady = false;
-		// PR-review PRR-003: the dead worker's last reported backend must not
-		// linger in getBackendInfo while ready:false — reseed from env until
-		// the next worker reports its own truth.
-		workerBackend = resolveBackend(process.env.INFERENCE_BACKEND);
+		// Same guard as the close handler: a live replacement's readiness and
+		// backend truth are not this dead worker's to clear.
+		if (!workerState.hasActiveSession()) {
+			backendReady = false;
+			// PR-review PRR-003: the dead worker's last reported backend must not
+			// linger in getBackendInfo while ready:false — reseed from env until
+			// the next worker reports its own truth.
+			workerBackend = resolveBackend(process.env.INFERENCE_BACKEND);
+		}
 		// No restart on error — base never restarted from the error path.
 	});
 
@@ -1651,16 +1760,30 @@ async function spawnWorkerRoutine(ctx: SpawnRoutineContext): Promise<void> {
 		// this call no-ops with firstFinalize false — exactly the base
 		// trigger set, without the skip-entirely cleanup hole (audit F-002).
 		const verdict = workerState.finalizeWorker(s, `worker exited (${code})`);
-		backendReady = false;
-		// PRR-003: same reseed as the error path — no dead worker's backend
-		// truth survives its own exit.
-		workerBackend = resolveBackend(process.env.INFERENCE_BACKEND);
-		if (!(verdict.firstFinalize && verdict.wasActive)) return;
+		// A superseded worker's late close (a surviving grandchild can hold its
+		// stdio open past a manual restart's replacement) must not clear the
+		// readiness or backend truth of a replacement that is already live.
+		if (!workerState.hasActiveSession()) {
+			backendReady = false;
+			// PRR-003: same reseed as the error path — no dead worker's backend
+			// truth survives its own exit.
+			workerBackend = resolveBackend(process.env.INFERENCE_BACKEND);
+		}
+		// Hung-worker recovery (issue #73): killWorkerTree already finalized
+		// this session (firstFinalize false), but its exit still takes the
+		// restart decision below — unless a replacement is already live
+		// (an on-demand spawn won the race), which needs no second worker.
+		const recoveringHung = hungRecoverySessionId === s.id;
+		if (recoveringHung) hungRecoverySessionId = null;
+		const restartAfterHang = recoveringHung && !workerState.hasActiveSession();
+		if (!(verdict.firstFinalize && verdict.wasActive) && !restartAfterHang) return;
 
 		if (shouldRestartWorker && restartAttempts < MAX_RESTART_ATTEMPTS) {
 			// Jittered exponential backoff (issue #10 E-RETRY-001): ±25% around
 			// min(1s * 2^attempt, 16s) so repeated crashes do not
-			// phase-lock; reset happens on the ready envelope.
+			// phase-lock; the ladder resets only on proof of a working worker
+			// (markWorkerProven: a completed transcription or the stable
+			// period), never on the ready envelope (issue #73).
 			const delay = computeRestartDelayMs(restartAttempts);
 			restartAttempts++;
 			console.log(
@@ -1668,7 +1791,9 @@ async function spawnWorkerRoutine(ctx: SpawnRoutineContext): Promise<void> {
 			);
 			sendBackendStatus( {
 				status: "loading",
-				message: `Recovering from startup issue (${restartAttempts}/${MAX_RESTART_ATTEMPTS})...`,
+				message: restartAfterHang
+					? `AI engine stopped responding; restarting (${restartAttempts}/${MAX_RESTART_ATTEMPTS})...`
+					: `Recovering from startup issue (${restartAttempts}/${MAX_RESTART_ATTEMPTS})...`,
 			});
 			// Cancel any pending respawn before arming a new one (no
 			// double-arm), and store the handle for before-quit cancellation
@@ -1685,6 +1810,61 @@ async function spawnWorkerRoutine(ctx: SpawnRoutineContext): Promise<void> {
 			});
 		}
 	});
+}
+
+/**
+ * Resets the restart ladder once the given worker has proven itself (issue
+ * #73): it completed a transcription, or it stayed up for the stable period
+ * after ready. Identity-guarded — proof from a dead or replaced worker never
+ * resets the ladder of the next one.
+ */
+function markWorkerProven(session: WorkerSession, how: string): void {
+	if (workerState.active()?.id !== session.id) return;
+	if (workerStableTimer) {
+		clearTimeout(workerStableTimer);
+		workerStableTimer = null;
+	}
+	if (restartAttempts !== 0) {
+		console.log(`[Main] Worker ${how}; restart attempt counter reset`);
+	}
+	restartAttempts = 0;
+}
+
+/** Arms the stable-period proof for a worker that just reported ready. */
+function armWorkerStableTimer(session: WorkerSession): void {
+	if (workerStableTimer) clearTimeout(workerStableTimer);
+	workerStableTimer = setTimeout(() => {
+		workerStableTimer = null;
+		markWorkerProven(session, `stayed up ${WORKER_STABLE_UPTIME_MS / 1000}s after ready`);
+	}, WORKER_STABLE_UPTIME_MS);
+	// Never holds the process open at quit.
+	workerStableTimer.unref?.();
+}
+
+/**
+ * Hung-worker recovery (issue #73): kills the tree of a worker that is alive
+ * but not answering (missed pongs, or a stdin write that never drained). The
+ * restart itself is the close handler's existing backoff path — this only
+ * marks the session so that path runs after killWorkerTree's own finalize.
+ * One recovery per session.
+ */
+async function recoverHungWorker(expected: WorkerSession, reason: string): Promise<void> {
+	const session = workerState.active();
+	if (!session || session.id !== expected.id || hungRecoverySessionId === session.id) return;
+	hungRecoverySessionId = session.id;
+	console.error(`[Main] Worker is not responding (${reason}); killing the worker tree to restart it`);
+	backendReady = false;
+	sendBackendStatus({
+		status: "loading",
+		message: "AI engine stopped responding; restarting...",
+	});
+	// Callers fire and forget: a kill failure is logged, never an unhandled
+	// rejection.
+	try {
+		await killWorkerTree();
+	} catch (err) {
+		console.error("[Main] Failed to kill the unresponsive worker:", err);
+	}
 }
 
 function stopWorkerHealthCheck(): void {
@@ -1706,12 +1886,15 @@ function startWorkerHealthCheck(): void {
 	if (workerHealthCheckInterval) return;
 
 	workerHealthCheckInterval = setInterval(() => {
+		const session = workerState.active();
 		const worker = workerState.activeWorker();
 		const reader = workerState.activeReader();
-		if (worker?.stdin && reader) {
+		if (session && worker?.stdin && reader) {
 			try {
-				// Correlated ping (issue #12): the pong resolves its own request;
-				// a dropped/timed-out ping only logs, it never affects transcribes.
+				// Correlated ping (issue #12): the pong resolves its own request.
+				// Issue #73: MISSED_PONGS_BEFORE_HUNG consecutive timeouts (after
+				// this worker's first pong) mean it is hung — its tree is
+				// killed and the close handler restarts it with backoff.
 				const ping = reader.createRequest({
 					timeoutMs: PING_TIMEOUT_MS,
 					// Permissive shape guard (issue #37 F-022): the pong is an
@@ -1720,7 +1903,13 @@ function startWorkerHealthCheck(): void {
 					validate: (p) => typeof p === "object" && p !== null,
 					onTimeout: () => {
 						console.warn("[Main] Worker health check timed out (no pong)");
+						if (pongTracker.miss(session.id)) {
+							void recoverHungWorker(session, "missed health pings");
+						}
 					},
+				});
+				void ping.promise.then((payload) => {
+					if (payload.status === "pong") pongTracker.pong(session.id);
 				});
 				// Tiny control-plane frame (one small line, inside this
 				// try/catch): the synchronous write is deliberate — the
@@ -1731,7 +1920,7 @@ function startWorkerHealthCheck(): void {
 					console.error("[Main] Failed to ping worker:", e);
 				}
 		}
-	}, 30000); // Check every 30s
+	}, HEALTH_PING_INTERVAL_MS); // Check every 30s
 }
 
 
@@ -1840,12 +2029,20 @@ async function killWorkerTree(): Promise<void> {
  * events at all, so that state is rejected up front (PRR-003 review finding:
  * neither 'drain' nor 'close' re-fires post-destroy).
  *
+ * Time limit (issue #73): a worker that is alive but not reading its stdin
+ * emits neither 'drain' nor 'close', so the wait is also bounded by
+ * drainTimeoutMs. The request's own reader timeout cannot release the slot —
+ * the caller is parked here, not awaiting the response. A write to the LIVE
+ * worker that hits the bound means that worker is hung: it is recovered
+ * (tree killed; the close handler restarts it with backoff).
+ *
  * Exported for the stdin-backpressure suite, which drives THIS function —
  * not a logic mirror — under a mocked electron module.
  */
 export async function writeToWorkerStdin(
 	stream: NodeJS.WritableStream & { destroyed?: boolean },
 	chunk: Buffer | string,
+	drainTimeoutMs: number = STDIN_DRAIN_TIMEOUT_MS,
 ): Promise<void> {
 	if (stream.write(chunk)) return;
 	// Destroyed-before-park (PRR-003): a stream destroyed (and closed) before
@@ -1862,14 +2059,30 @@ export async function writeToWorkerStdin(
 	// race settles; Promise.race has already attached handlers to the losing
 	// leg, so its post-abort AbortError rejection is swallowed.
 	const ac = new AbortController();
+	// Third leg: the drain bound. Its timer is cleared on every settle, so it
+	// rejects only when it actually wins the race.
+	let drainTimer: NodeJS.Timeout | undefined;
+	const drainDeadline = new Promise<never>((_resolve, reject) => {
+		drainTimer = setTimeout(() => reject(new StdinDrainTimeoutError(drainTimeoutMs)), drainTimeoutMs);
+	});
 	try {
 		await Promise.race([
 			once(stream, "drain", { signal: ac.signal }),
 			once(stream, "close", { signal: ac.signal }).then(() => {
 				throw new Error("worker stdin closed before drain");
 			}),
+			drainDeadline,
 		]);
+	} catch (err) {
+		// Identity-checked: only a stall on the live worker's own stdin
+		// recovers it; a stale or foreign stream never touches the live worker.
+		const session = workerState.active();
+		if (err instanceof StdinDrainTimeoutError && session && session.worker?.stdin === stream) {
+			void recoverHungWorker(session, "stdin write did not drain");
+		}
+		throw err;
 	} finally {
+		clearTimeout(drainTimer);
 		ac.abort();
 	}
 }
@@ -1962,15 +2175,15 @@ const handleStartRecordingWithErrorBoundary = withErrorBoundary(async () => {
  *
  * @param {IpcMainInvokeEvent} event - IPC invoke event (not directly used)
  * @param {Uint8Array} audioBuffer - Audio data as Uint8Array (WAV format)
- * @param {KeepRange} [keepRange] - For an overlapping window: the span whose
- *   words this request owns (validated by the IPC handler; forwarded to the
- *   worker in the audio header payload)
+ * @param {KeepRange} keepRange - The span of the overlapping window whose
+ *   words this request owns (required; validated by the IPC handler and
+ *   forwarded to the worker in the audio header payload)
  * @returns {Promise<TranscribeResponse>} Transcription result with text, confidence, or error
  */
 async function handleTranscribe(
 	_event: IpcMainInvokeEvent,
 	audioBuffer: Uint8Array,
-	keepRange?: KeepRange,
+	keepRange: KeepRange,
 ): Promise<TranscriptionResponse> {
 	const result = await workerState.withInFlightSlot(async () => {
 		// SECURITY: Validate audio buffer size (max 100MB) — BEFORE any spawn
@@ -2061,7 +2274,7 @@ async function handleTranscribe(
 			// ChildProcess's Writable stdin.)
 			await writeToWorkerStdin(
 				worker.stdin as NodeJS.WritableStream,
-				encodeAudioHeader(pending.id, buffer.length, keepRange ? keepRangePayload(keepRange) : undefined),
+				encodeAudioHeader(pending.id, buffer.length, keepRangePayload(keepRange)),
 			);
 			await writeToWorkerStdin(worker.stdin as NodeJS.WritableStream, buffer);
 		} catch (writeErr) {
@@ -2274,11 +2487,12 @@ async function handleVocabulary(
 
 		// Atomic write + live cache + worker notification (issue #14)
 		try {
-			await vocabularyStore.mutateVocabulary((vocab) => ({
-				...vocab,
-				corrections: { ...vocab.corrections, [sanitizedSpoken]: sanitizedCorrect },
-			}));
+			await vocabularyStore.addCorrection(sanitizedSpoken, sanitizedCorrect);
 		} catch (err) {
+			if (err instanceof VocabularyLimitError) {
+				// Shared limit reached: the file is unchanged and the UI shows this.
+				return { error: err.message };
+			}
 			console.error("[Vocabulary] Failed to write vocabulary:", err);
 			return { error: "Failed to save vocabulary" };
 		}
@@ -2493,15 +2707,14 @@ app.whenReady().then(async () => {
 			console.warn("[Security] Invalid transcribeAudio input");
 			return { error: "INVALID_AUDIO" };
 		}
-		// Optional keep range for an overlapping window: exact shape only, so
-		// nothing but two numbers reaches the worker header.
-		if (keepRange !== undefined && !isKeepRange(keepRange)) {
+		// The keep range of the overlapping window is required (#71: the worker
+		// has no other decode path): exact shape only, so nothing but the
+		// range reaches the worker header.
+		if (!isKeepRange(keepRange)) {
 			console.warn("[Security] Invalid transcribeAudio keep range");
 			return { error: "INVALID_AUDIO" };
 		}
-		return keepRange === undefined
-			? await handleTranscribeWithErrorBoundary(event, audioBuffer)
-			: await handleTranscribeWithErrorBoundary(event, audioBuffer, keepRange);
+		return await handleTranscribeWithErrorBoundary(event, audioBuffer, keepRange);
 	});
 
 	// Get backend info
