@@ -88,7 +88,12 @@ export interface ReaderHandlers {
 	onError?: (id: string, payload: Record<string, unknown>) => void;
 	/** An `event` envelope (ready / progress / backend-status / backend-changed / metrics). Never settles requests. */
 	onEvent?: (payload: Record<string, unknown>) => void;
-	/** Any line that could not be routed. Never touches pending requests. */
+	/**
+	 * Any line that could not be routed. Never touches pending requests.
+	 * `detail` is metadata only — request id and sizes (issue #73) — never
+	 * line or payload text: payloads carry transcription text, and the
+	 * handler writes `detail` to main.log.
+	 */
 	onDropped?: (reason: string, detail: string) => void;
 	/** Every complete stdout line, for diagnostics (startup banner logging). */
 	onRawLine?: (line: string) => void;
@@ -106,6 +111,25 @@ export interface PendingRequest {
 	promise: Promise<Record<string, unknown>>;
 	/** The per-request timeout id; the reader clears it on every settle path. */
 	timer: NodeJS.Timeout;
+}
+
+/**
+ * A request id safe to log: the ids main generates (and the worker's own
+ * pseudo-ids) are short tokens; anything else is reported by length only.
+ */
+function loggableId(id: unknown): string {
+	if (typeof id !== "string") return "none";
+	return /^[A-Za-z0-9._:-]{1,64}$/.test(id) ? id : `<${id.length}-char id>`;
+}
+
+/** Drop-log detail (issue #73): reason-specific metadata, never content. */
+function dropDetail(fields: { id?: unknown; lineChars?: number; payloadChars?: number; typeChars?: number }): string {
+	const parts: string[] = [];
+	if ("id" in fields) parts.push(`id=${loggableId(fields.id)}`);
+	if (fields.typeChars !== undefined) parts.push(`type=${fields.typeChars} chars`);
+	if (fields.payloadChars !== undefined) parts.push(`payload=${fields.payloadChars} chars`);
+	if (fields.lineChars !== undefined) parts.push(`line=${fields.lineChars} chars`);
+	return parts.join(", ");
 }
 
 function isEnvelope(value: unknown): value is ProtocolEnvelope {
@@ -235,7 +259,7 @@ export class ProtocolReader {
 				// Settle-once guard: only fire if the request is still pending.
 				if (this.pending.get(id) !== entry) return;
 				this.pending.delete(id);
-				this.handlers.onDropped?.("request-timeout", id);
+				this.handlers.onDropped?.("request-timeout", dropDetail({ id }));
 				options.onTimeout?.();
 				resolvePending({ error: "Timeout waiting for transcription" });
 			}, options.timeoutMs),
@@ -271,11 +295,12 @@ export class ProtocolReader {
 		try {
 			parsed = JSON.parse(line);
 		} catch {
-			this.handlers.onDropped?.("not-json", line.slice(0, 200));
+			this.handlers.onDropped?.("not-json", dropDetail({ lineChars: line.length }));
 			return;
 		}
 		if (!isEnvelope(parsed)) {
-			this.handlers.onDropped?.("malformed-envelope", line.slice(0, 200));
+			const id = typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>).id : undefined;
+			this.handlers.onDropped?.("malformed-envelope", dropDetail({ id, lineChars: line.length }));
 			return;
 		}
 		const env = parsed;
@@ -284,16 +309,18 @@ export class ProtocolReader {
 			case "error": {
 				const entry = this.pending.get(env.id);
 				if (!entry) {
-					this.handlers.onDropped?.("unknown-id", `${env.type} for ${env.id}`);
+					// env.type is "result" or "error" in this branch (a fixed token).
+					this.handlers.onDropped?.("unknown-id", `${env.type} ${dropDetail({ id: env.id })}`);
 					return;
 				}
 				const payload = env.payload ?? {};
 				if (env.type === "result" && entry.validate && !entry.validate(payload)) {
 					// Invalid payload: log and DROP — never resolve a pending
-					// request with a foreign/invalid envelope.
+					// request with a foreign/invalid envelope. The payload may
+					// carry transcription text: its size is logged, never it.
 					this.handlers.onDropped?.(
 						"schema-invalid-payload",
-						JSON.stringify(payload).slice(0, 200),
+						dropDetail({ id: env.id, payloadChars: JSON.stringify(payload).length }),
 					);
 					return;
 				}
@@ -308,7 +335,7 @@ export class ProtocolReader {
 				this.handlers.onEvent?.(env.payload ?? {});
 				return;
 			default:
-				this.handlers.onDropped?.("unknown-type", env.type);
+				this.handlers.onDropped?.("unknown-type", dropDetail({ id: env.id, typeChars: env.type.length }));
 				return;
 		}
 	}

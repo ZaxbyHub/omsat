@@ -135,9 +135,12 @@ describe("Task 3.2: Startup Timeout and Failure Transition Refinement", () => {
 			expect(INDEX_SOURCE).toContain("Initialization failed: ${error.code}");
 		});
 
-		it("persistent startup errors disable auto-restart (integrity, resolution, timeout)", () => {
+		it("persistent startup errors disable auto-restart (integrity, resolution, timeout, non-retryable worker error)", () => {
+			// Issue #73 added the fourth site: a worker backend-status error
+			// marked non-retryable (IMPORT_FAILED) stops restarts; its
+			// behaviour is pinned in engine-supervision.test.ts.
 			const noRetrySites = [...INDEX_SOURCE.matchAll(/^[ \t]*shouldRestartWorker = false;$/gm)];
-			expect(noRetrySites.length, `expected 3 no-retry sites, found ${noRetrySites.length}`).toBe(3);
+			expect(noRetrySites.length, `expected 4 no-retry sites, found ${noRetrySites.length}`).toBe(4);
 		});
 	});
 

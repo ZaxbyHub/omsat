@@ -69,8 +69,8 @@ os.environ.setdefault("OPENBLAS_NUM_THREADS", str(DERIVED_THREADS))
 os.environ.setdefault("INTRA_OP_NUM_THREADS", str(DERIVED_THREADS))
 os.environ.setdefault("INTER_OP_NUM_THREADS", "1")
 os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
-os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
-os.environ.setdefault("HF_HUB_OFFLINE", "1")
+os.environ["TRANSFORMERS_OFFLINE"] = "1"
+os.environ["HF_HUB_OFFLINE"] = "1"
 # ── Backend selection ─────────────────────────────────────────────────────────
 # "sherpa"   (default) uses the sherpa-onnx MedASR INT8 CTC path (backend B).
 # "openvino"            uses the OpenVINO LASR-CTC path (backend A).

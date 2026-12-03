@@ -115,18 +115,20 @@ describe("Worker Startup Readiness - Adversarial Tests", () => {
 			expect(INDEX_SOURCE).toContain('payload.kind === "ready"');
 		});
 
-		it("ready marks the backend ready and resets the restart ladder", () => {
+		it("ready marks the backend ready; the restart ladder resets only on proof", () => {
 			// Count census, not bare containment (PR-59 review PRR-020): a
 			// bare toContain("restartAttempts = 0;") is satisfied by the
-			// module-level declaration alone, so deleting the ready-block
-			// reset went undetected. The exact site set is the declaration
-			// (`let restartAttempts = 0;`) + the ready-envelope reset + the
-			// manual-restart reset — deleting any ONE of the three drops
-			// the count and fails here.
+			// module-level declaration alone. The exact site set is the
+			// declaration (`let restartAttempts = 0;`) + the proof reset in
+			// markWorkerProven (issue #73: a completed transcription or the
+			// stable period; the ready envelope no longer resets, because
+			// ready precedes warm-up — pinned behaviourally in
+			// engine-supervision.test.ts) + the manual-restart reset —
+			// deleting any ONE of the three drops the count and fails here.
 			const resets = INDEX_SOURCE.match(/^[ \t]*(?:let[ \t]+)?restartAttempts[ ]?=[ ]?0;$/gm) ?? [];
 			expect(
 				resets.length,
-				`expected exactly 3 restartAttempts=0 sites (declaration, ready-block reset, ` +
+				`expected exactly 3 restartAttempts=0 sites (declaration, proof reset, ` +
 					`manual-restart reset); found ${resets.length}`,
 			).toBe(3);
 			// The ready envelope's own ready-mark stays unique to the ready
