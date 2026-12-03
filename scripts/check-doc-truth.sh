@@ -13,12 +13,15 @@ v() { printf 'DOCS-TRUTH-VIOLATION: %s\n' "$1" | tr -d '\\'; fail=1; }
 # guides once told users to open "Settings -> Vocabulary" and click "Test
 # Microphone" - neither exists. A doc that names an app `Settings -> <section>`
 # must name an <h3> heading of SettingsPanel.tsx (extracted here at check
-# time, not hard-coded), and a quoted control label in an instruction
-# (Click/Press/Select/Choose/Tap/Toggle/Open "X", or "X" button/toggle/tab/...)
-# must appear as literal text in non-test renderer source.
+# time, not hard-coded) - the section is the first path segment (up to the next
+# arrow or delimiter) and must EQUAL a heading exactly, so trailing prose or
+# extra words ("Settings -> Engine Status") do not pass - and a quoted control
+# label in an instruction (Click/Press/Select/Choose/Tap/Toggle/Open "X", or
+# "X" button/toggle/tab/...) must be the WHOLE text of something in non-test
+# renderer source that a user can activate or select (see p19_labels).
 #
-# Scanned set: docs/*.md, radiology-electron/*.md and the root README.md and
-# RELEASE_NOTES.md - the user/admin/upgrade guides and app READMEs, i.e. every
+# Scanned set: docs/*.md, radiology-electron/*.md and the root README.md (if
+# present) and RELEASE_NOTES.md - the user/admin/upgrade guides and app READMEs, i.e. every
 # place an end user or admin is told what to click in the app. Developer-process
 # docs (CONTRIBUTING.md, PROJECT_RETROSPECTIVE.md, ...) quote GitHub or
 # tracker UI, not the app, and are out of scope. CHANGELOG.md (history, and it
@@ -28,7 +31,8 @@ v() { printf 'DOCS-TRUTH-VIOLATION: %s\n' "$1" | tr -d '\\'; fail=1; }
 # runs ONLY P19 - used by scripts/test-doc-truth-ui.sh; unset for normal runs.
 #
 # Windows (not app) references are exempt by an explicit discriminator:
-#   1. a line containing "Windows Settings" is skipped entirely;
+#   1. Settings arrows on a line containing "Windows Settings" are not
+#      checked (quoted labels on that line still are);
 #   2. a Settings arrow whose first section is a Windows Settings page
 #      (P19_WINDOWS_PAGES below) is an OS reference, not an app section;
 #   3. a quoted label that is an installer / SmartScreen / Windows dialog
@@ -36,17 +40,98 @@ v() { printf 'DOCS-TRUTH-VIOLATION: %s\n' "$1" | tr -d '\\'; fail=1; }
 # Limits: both lists are allowlists, so an app section or control that reuses
 # one of those names (e.g. an app section called "System") is not checked;
 # only the quoted-instruction and `Settings -> X` shapes are recognised -
-# bold/backtick control names and prose ("the Vocabulary tab") are not.
+# bold/backtick control names and prose ("the Vocabulary tab") are not. Only
+# the FIRST quoted label right after a listed verb (optionally followed by
+# "on"/"the") or right before a listed noun is checked: a second label joined by
+# or/and (Click "A" or "B"), curly or single quotes, other verbs (Hit, Use,
+# Clicking) and a quoted section straight after the arrow (Settings ->"X") are
+# not checked. Only the section (the first segment after Settings) is
+# checked; later segments (Settings -> Engine -> X) are not.
+#
+# Label rule (p19_labels): a quoted label passes only if it EQUALS (case
+# sensitive, &amp; decoded) one of: a JSX text node `>LABEL<`; a bare JSX text
+# line (only the label on the line); an exact aria-label="LABEL" / '...'; or a
+# string literal right after ? : ( , | & or return (ternary / call / return
+# value, e.g. {busy ? 'Wait' : 'Retry'}). Everything inside a heading
+# (<h1>-<h6>, single or multi-line) is ignored, so static heading text and
+# fragments ("Vocab") fail. On a line that starts a comment (//, /*, *, or a
+# JSX {/* comment) only the code after the comment closes is read, before the
+# heading tracking; import/export lines never count as bare text. Text after code on the same
+# line (`foo(); // 'x'`) and the continuation lines of a multi-line comment
+# that do not start with * (common in multi-line JSX {/* */} comments) are
+# still read. Residual limits: line-based, not a JSX parser - a
+# non-clickable <span>/<p>/<label> text or a string literal that is not a label
+# (object value, title text) still counts as a control; text split across lines
+# or mixed with {expressions} is not matched; the check proves the text exists
+# as a standalone label, not that it is clickable.
 P19_WINDOWS_PAGES='apps|system|privacy|privacy & security|windows update|update & security|accounts|network & internet|time & language|personalization|devices|bluetooth & devices|ease of access|accessibility|gaming'
-P19_OS_LABELS='next|back|install|finish|uninstall|yes|no|ok|cancel|close|run|more info|run anyway|...'
+# Pipe-separated, compared literally (case statement), never as a regex. "..." is
+# the Windows Apps-list overflow menu and "omsat-c" the Windows installed-app
+# entry named in the uninstall steps.
+P19_OS_LABELS='next|back|install|finish|uninstall|yes|no|ok|cancel|close|run|more info|run anyway|...|omsat-c'
+
+# p19_labels <renderer-dir>: prints one candidate control label per line (see
+# the label rule above). Heading lines are skipped, including multi-line ones.
+p19_labels() {
+  find "$1" \( -name '*.ts' -o -name '*.tsx' \) -not -path '*/__tests__/*' -not -name '*.test.*' -print0 2>/dev/null \
+    | xargs -0 awk -v sq="'" -v dq='"' '
+      function emit(t,   i) {
+        while ((i = index(t, "&amp;")) > 0) t = substr(t, 1, i) substr(t, i + 5); gsub(/^[[:space:]]+|[[:space:]]+$/, "", t)
+        if (t != "") print t
+      }
+      function lits(s, q,   re, m) {
+        re = "(return|[?:(,|&])[[:space:]]*" q "[^" q "]+" q
+        while (match(s, re)) {
+          m = substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH)
+          m = substr(m, index(m, q) + 1); emit(substr(m, 1, length(m) - 1))
+        }
+      }
+      BEGIN { bare = "^[[:space:]]*[^<>{}=;()`$" sq dq "]+[[:space:]]*$"
+              arial = "aria-label=(" dq "[^" dq "]*" dq "|" sq "[^" sq "]*" sq ")" }
+      FNR == 1 { inh = 0 }
+      {
+        line = $0; gsub(/\r/, "", line)
+        # A line that starts a comment is read only from the code after the
+        # comment closes (`{/* x */}<h3>` still opens a heading).
+        while (line ~ /^[[:space:]]*(\/\/|\/?\*|\{\/\*)/) {
+          if (line ~ /^[[:space:]]*\/\//) { line = ""; break }
+          op = (match(line, /^[[:space:]]*\{?\/\*/) ? RLENGTH : 0)
+          if ((ci = index(substr(line, op + 1), "*/")) == 0) { line = ""; break }
+          line = substr(line, op + ci + 2); sub(/^[[:space:]]*\}/, "", line)
+        }
+        if (line ~ /^[[:space:]]*$/) next
+        hs = (line ~ /<h[1-6]([[:space:]>]|$)/); he = (line ~ /<\/h[1-6][[:space:]]*>/)
+        if (hs) { inh = !he; next }
+        if (inh) { if (he) inh = 0; next }
+        s = line
+        while (match(s, />[^<>{}]+</)) { emit(substr(s, RSTART + 1, RLENGTH - 2)); s = substr(s, RSTART + RLENGTH - 1) }
+        if (line ~ bare && line !~ /^[[:space:]]*(import|export)[[:space:]]/) emit(line)
+        s = line
+        while (match(s, arial)) {
+          m = substr(s, RSTART + 11, RLENGTH - 11); s = substr(s, RSTART + RLENGTH)
+          emit(substr(m, 2, length(m) - 2))
+        }
+        lits(line, sq); lits(line, dq)
+      }'
+}
 
 p19() {
-  local panel=radiology-electron/src/renderer/src/components/SettingsPanel.tsx
-  local rdir=radiology-electron/src/renderer/src
-  local headings f ln ref rest sec lbl d l lc
+  local panel=${DOC_TRUTH_SETTINGS_PANEL:-radiology-electron/src/renderer/src/components/SettingsPanel.tsx}
+  local rdir=${DOC_TRUTH_RENDERER_DIR:-radiology-electron/src/renderer/src}
+  local headings f ln ref rest sec lbl d l lc labels nl
+  nl=$'\n'
   [ -f "$panel" ] && [ -d "$rdir" ] || { v "P19: $panel or $rdir missing"; return; }
-  headings=$(tr -d '\r' < "$panel" | grep -oE '<h3[^>]*>[^<{]+</h3>' | sed -E 's/<[^>]*>//g; s/&amp;/\&/g; s/^[[:space:]]+//; s/[[:space:]]+$//')
+  # A line that starts a comment is dropped whole here (stricter than p19_labels,
+  # which reads code after the close). Headings in a trailing comment or on the
+  # continuation line of a multi-line comment, or inside a string literal, still
+  # count as sections. Only a capitalised, unformatted `Settings` followed by an
+  # arrow is recognised (`**Settings** ->` and lowercase `settings ->` are not).
+  headings=$(tr -d '\r' < "$panel" | grep -vE '^[[:space:]]*(//|/?\*|\{/\*)' | grep -oE '<h3[^>]*>[^<{]+</h3>' | sed -E 's/<[^>]*>//g; s/&amp;/\&/g; s/^[[:space:]]+//; s/[[:space:]]+$//')
   [ -n "$headings" ] || { v "P19: no <h3> headings found in $panel"; return; }
+  labels=$(p19_labels "$rdir")
+  # Fail closed: an empty or implausibly small label list means the extractor
+  # broke, and every app-control check below would be meaningless.
+  [ "$(printf '%s\n' "$labels" | grep -c .)" -ge 20 ] || { v "P19: fewer than 20 control labels extracted from $rdir (extractor broken?)"; return; }
   local files
   if [ -n "${DOC_TRUTH_UI_FILES-}" ]; then
     files=$DOC_TRUTH_UI_FILES
@@ -61,11 +146,11 @@ p19() {
       [ -n "$ln" ] || continue
       ref=$(printf '%s' "$rest" | sed -E 's/^Settings[[:space:]]*>[[:space:]]*//; s/[[:space:].]+$//')
       lc=$(printf '%s' "$ref" | tr 'A-Z' 'a-z')
-      printf '%s\n' "$lc" | grep -E "^($P19_WINDOWS_PAGES)([^a-z0-9]|\$)" >/dev/null 2>&1 && continue
+      printf '%s\n' "$lc" | grep -E "^($P19_WINDOWS_PAGES)\$" >/dev/null 2>&1 && continue
       sec=0
       while IFS= read -r h; do
         [ -n "$h" ] || continue
-        case "$ref" in "$h"|"$h "*) sec=1; break ;; esac
+        [ "$ref" = "$h" ] && { sec=1; break; }
       done <<< "$headings"
       [ "$sec" -eq 1 ] || v "P19: $f:$ln: 'Settings -> $ref' is not a section of the Settings panel (valid: $(printf '%s' "$headings" | tr '\n' ';' | sed 's/;$//'))"
     done < <(tr -d '\r' < "$f" | sed 's/→/>/g; s/->/>/g' | grep -nE 'Settings[[:space:]]*>' | grep -v 'Windows Settings' \
@@ -75,11 +160,16 @@ p19() {
       [ -n "$ln" ] || continue
       lbl=$(printf '%s' "$rest" | sed -E 's/^[^"]*"//; s/"[^"]*$//')
       l=$(printf '%s' "$lbl" | tr 'A-Z' 'a-z')
-      printf '%s\n' "$l" | grep -E "^($P19_OS_LABELS)\$" >/dev/null 2>&1 && continue
-      # shellcheck disable=SC2086
-      grep -rqF --include='*.ts' --include='*.tsx' --exclude-dir=__tests__ --exclude='*.test.*' -- "$lbl" "$rdir" 2>/dev/null \
-        || v "P19: $f:$ln: control label \"$lbl\" does not appear in the renderer source ($rdir)"
-    done < <(tr -d '\r' < "$f" | grep -noiE '((click|press|select|choose|tap|toggle|open)[[:space:]]+((on|the)[[:space:]]+)?"[^"]+"|"[^"]+"[[:space:]]+(button|toggle|checkbox|tab|menu|dropdown|link))' )
+      # A label containing the separator could span two entries ("Next|Back").
+      case "$l" in
+        *'|'*) ;;
+        *) case "|$P19_OS_LABELS|" in *"|$l|"*) continue ;; esac ;;
+      esac
+      case "$nl$labels$nl" in
+        *"$nl$lbl$nl"*) ;;
+        *) v "P19: $f:$ln: control label \"$lbl\" is not the whole text of a control in the renderer source ($rdir)" ;;
+      esac
+    done < <(tr -d '\r' < "$f" | grep -noiE '((click|press|select|choose|tap|toggle|open)[[:space:]]+(on[[:space:]]+)?(the[[:space:]]+)?"[^"]+"|"[^"]+"[[:space:]]+(button|toggle|checkbox|tab|menu|dropdown|link))' )
   done
 }
 

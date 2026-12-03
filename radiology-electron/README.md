@@ -514,7 +514,7 @@ These optimizations and reliability features work together to provide a stable, 
 
 ### Vocabulary Management
 
-Open Settings (gear button, or `Ctrl+,`) and go to Settings → Training & Vocabulary to turn on Training Mode (or press `F2`). With Training Mode on, correct words in the transcript; corrections are saved to `user_vocab.json` and applied to later transcriptions.
+Open Settings (gear button, or `Ctrl+,`) and go to Settings → Training & Vocabulary (turn on Training Mode there, or press `F2`). With Training Mode on, correct words in the transcript; corrections are saved to `user_vocab.json` and applied to later transcriptions.
 
 ### Keyboard Shortcuts
 
@@ -667,7 +667,8 @@ cat userData/worker.log
 Verify microphone permissions in your OS settings. The app requires microphone access for audio capture. Windows is the supported platform.
 
 **Windows:**
-- Windows Settings → Privacy & security → Microphone
+- Windows 11: Windows Settings → Privacy & security → Microphone
+- Windows 10: Windows Settings → Privacy → Microphone
 - Ensure the microphone access setting for apps is ON
 
 ### Model Loading Errors

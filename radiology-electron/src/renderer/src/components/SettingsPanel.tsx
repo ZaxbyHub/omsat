@@ -6,7 +6,14 @@ import { Button } from './common/Button';
 import { isIpcFailure } from '../lib/ipcResult';
 
 export function SettingsPanel() {
-  const { settingsOpen, setSettingsOpen, trainingModeEnabled, setTrainingModeEnabled, highpassHz, setHighpassHz } = useAppStore();
+  const {
+    settingsOpen, setSettingsOpen, trainingModeEnabled, setTrainingModeEnabled, highpassHz, setHighpassHz,
+    isRecording, recordingStatus, setBackendReady, setBackendStatus,
+  } = useAppStore();
+  // A restart kills the worker and loses any recording in progress (or one
+  // that is starting/stopping). It stays enabled while the engine is loading
+  // or failed: that is the recovery control.
+  const recordingActive = isRecording || recordingStatus === 'starting' || recordingStatus === 'stopping';
   const { devices, selectedDevice, handleDeviceChange, error: deviceError, deviceNotice } = useAudioDevices();
   const [backendInfo, setBackendInfo] = useState<any>(null);
   const [loading, setLoading] = useState(false);
@@ -34,20 +41,46 @@ export function SettingsPanel() {
 
   // Success means the main process killed the old worker and spawned a new
   // one; the engine may still be loading, so the text says "started".
+  // Main only emits 'loading' after it has killed the old worker (a ~2 s
+  // grace), so close the start gate immediately; otherwise the record button
+  // or Space could start a recording during the kill window.
+  const restoreBackendState = async () => {
+    try {
+      const info = await window.electronAPI.getBackendInfo();
+      if (!isIpcFailure(info) && info.ready) {
+        setBackendReady(true);
+        setBackendStatus({ state: 'ready', message: 'Ready' });
+      } else {
+        // The restart failed and the engine is not ready: show the error
+        // state so the loading screen offers Retry instead of a spinner.
+        const detail = !isIpcFailure(info) && info.message ? `: ${info.message}` : '';
+        setBackendReady(false);
+        setBackendStatus({ state: 'error', message: `Engine restart failed${detail}` });
+      }
+    } catch {
+      setBackendReady(false);
+      setBackendStatus({ state: 'error', message: 'Engine restart failed; engine status is unknown' });
+    }
+  };
+
   const handleRestartEngine = async () => {
     if (restartingRef.current) return;
     restartingRef.current = true;
     setRestarting(true);
     setRestartOutcome(null);
+    setBackendReady(false);
+    setBackendStatus({ state: 'loading', message: 'Restarting engine...' });
     try {
       const result = await window.electronAPI.restartBackend();
       if (isIpcFailure(result)) {
         setRestartOutcome({ ok: false, text: `Engine restart failed: ${result.message || result.error}` });
+        await restoreBackendState();
       } else {
         setRestartOutcome({ ok: true, text: 'Engine restart started. It reports Ready again when loading finishes.' });
       }
     } catch (err) {
       setRestartOutcome({ ok: false, text: `Engine restart failed: ${err instanceof Error ? err.message : 'Unknown error'}` });
+      await restoreBackendState();
     } finally {
       restartingRef.current = false;
       setRestarting(false);
@@ -185,13 +218,16 @@ export function SettingsPanel() {
             </div>
           </section>
 
-          {/* Engine Section — restart is available at any time (issue #74) */}
+          {/* Engine Section — restart is available unless a recording is active (issue #74) */}
           <section>
             <h3 className="text-sm font-semibold text-text-primary mb-3">Engine</h3>
             <div className="space-y-2">
-              <Button variant="secondary" onClick={handleRestartEngine} disabled={restarting} className="w-full">
+              <Button variant="secondary" onClick={handleRestartEngine} disabled={restarting || recordingActive} className="w-full">
                 Restart engine
               </Button>
+              {recordingActive && (
+                <p className="text-xs text-text-secondary">Stop the recording to restart the engine.</p>
+              )}
               <p className="text-xs text-text-secondary">
                 Stops and relaunches the transcription engine. Use this if transcription stops responding.
               </p>

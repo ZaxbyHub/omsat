@@ -399,9 +399,9 @@ logger.info('Vocabulary cache and regex cache invalidated')
 
 **Location:** Settings panel, Engine section
 
-**Trigger:** Available at any time, including while the app shows Ready (the Retry button above exists only on the loading screen)
+**Trigger:** Available whenever no recording is in progress: while the app shows Ready, while the engine is loading, and after it failed (the Retry button above exists only on the loading screen's error state)
 
-**Function:** Calls the same `window.electronAPI.restartBackend()`; the button is disabled while a restart is running and the outcome is shown beneath it
+**Function:** Calls the same `window.electronAPI.restartBackend()`. The button is disabled while a recording is active, starting or stopping, and while the restart request is being sent; it becomes available again when main has relaunched the engine, which can be before loading finishes. The click marks the engine not ready at once, so recording cannot start until the engine reports Ready again. The outcome is shown beneath the button; a failed restart leaves the loading screen in its error state with Retry, unless the engine still reports ready
 
 ### Manual Restart API
 
@@ -526,21 +526,35 @@ Worker logs detailed system info at startup. Illustrative example (Python/OpenVI
 
 ```typescript
 // Test worker restart API
-async function testRestartBackend() {
-  const info1 = await window.electronAPI.getBackendInfo();
-  console.log('Initial status:', info1.status);
-
-  await window.electronAPI.restartBackend();
-  await new Promise(resolve => setTimeout(resolve, 2000));
-
-  const info2 = await window.electronAPI.getBackendInfo();
-  console.log('After restart:', info2.status);
-
-  // The restarted worker may still be loading; "ready" arrives later.
-  // Listen for it instead of polling (on() returns the unsubscribe function):
-  const unsubscribe = window.electronAPI.on('backend-status', (_event, status) => {
-    if (status.status === 'ready') unsubscribe();
+async function testRestartBackend(timeoutMs = 120_000) {
+  // Subscribe BEFORE restarting so an early "ready" cannot be missed
+  // (on() returns the unsubscribe function).
+  let unsubscribe = () => {};
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const ready = new Promise<void>((resolve, reject) => {
+    timer = setTimeout(() => {
+      unsubscribe();
+      reject(new Error('engine did not report ready after restart'));
+    }, timeoutMs);
+    unsubscribe = window.electronAPI.on('backend-status', (_event, status) => {
+      if (status.status === 'ready') {
+        clearTimeout(timer);
+        unsubscribe();
+        resolve();
+      }
+    });
   });
+
+  const result = await window.electronAPI.restartBackend();
+  if (!result || !('success' in result) || !result.success) {
+    clearTimeout(timer);
+    unsubscribe();
+    throw new Error(`restart failed: ${JSON.stringify(result)}`);
+  }
+  await ready;
+
+  const info = await window.electronAPI.getBackendInfo();
+  if (!info.ready) throw new Error('getBackendInfo does not report ready');
 }
 ```
 

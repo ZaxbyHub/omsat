@@ -2115,20 +2115,41 @@ const handleVocabularyWithErrorBoundary = withErrorBoundary(
 /**
  * CRITICAL: Error boundary wrapper for restart handler (S2-08)
  */
-const handleRestartBackendWithErrorBoundary = withErrorBoundary(async () => {
-	console.log("[Main] Manual backend restart requested via IPC");
-	stopWorkerHealthCheck();
-	await killWorkerTree();
-	restartAttempts = 0;
-	shouldRestartWorker = true;
-	backendReady = false;
-	// PRR-003: reseed before respawn so the pre-ready window reports the env
-	// request, not the previous worker's last state.
-	workerBackend = resolveBackend(process.env.INFERENCE_BACKEND);
-	await cleanupPreviousSession();
-	await spawnPythonWorker();
-	startWorkerHealthCheck();
-	return { success: true };
+// In-flight latch: overlapping invocations (LoadingScreen Retry + Settings, or
+// a double invoke) share one restart instead of interleaving killWorkerTree
+// and spawnPythonWorker.
+let restartBackendInFlight: Promise<{ success: true }> | null = null;
+
+const handleRestartBackendWithErrorBoundary = withErrorBoundary(() => {
+	if (restartBackendInFlight) return restartBackendInFlight;
+	const run = (async () => {
+		console.log("[Main] Manual backend restart requested via IPC");
+		stopWorkerHealthCheck();
+		await killWorkerTree();
+		restartAttempts = 0;
+		shouldRestartWorker = true;
+		backendReady = false;
+		// PRR-003: reseed before respawn so the pre-ready window reports the env
+		// request, not the previous worker's last state.
+		workerBackend = resolveBackend(process.env.INFERENCE_BACKEND);
+		await cleanupPreviousSession();
+		await spawnPythonWorker();
+		// Supervise whatever runs next, as boot does: a worker started later
+		// by a recording or a transcription must still have hang detection.
+		// With no session the health check does nothing.
+		startWorkerHealthCheck();
+		// The spawn routine can stop before launching (integrity failure, no
+		// Python, missing script). Report that as a failed restart so the
+		// renderer does not say the restart started.
+		if (!workerState.hasActiveSession()) {
+			throw new Error("The engine was stopped but a new one did not start");
+		}
+		return { success: true as const };
+	})().finally(() => {
+		restartBackendInFlight = null;
+	});
+	restartBackendInFlight = run;
+	return run;
 }, "restartBackend");
 
 /**

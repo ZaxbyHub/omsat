@@ -186,8 +186,9 @@ Capture always runs at a fixed 16 kHz; there is no sample-rate setting.
 
 - **Restart engine** button — stops and relaunches the transcription engine, then reports the outcome beneath the button
 - Use it when transcription misbehaves (stops responding, or keeps failing) while the status bar still shows Ready; you do not need to quit and reopen the app
-- The button is disabled while a restart is running. The status bar returns to Initializing... until the engine finishes loading, and the record button and `Space` cannot start a recording until it shows Ready again
-- Stop any recording before restarting: audio being transcribed at the moment the engine is stopped is lost
+- The button is disabled while a recording is in progress (stop the recording first) and while the restart request is being sent. It becomes available again as soon as the engine has been relaunched, which can be before the engine has finished loading
+- From the moment you click it, the status bar shows Initializing... and the record button and `Space` cannot start a recording until the status bar shows Ready again
+- Audio still being transcribed when the engine is stopped is lost
 - Restarting does not change your settings or your saved vocabulary corrections
 
 ### Backend Information (read-only)

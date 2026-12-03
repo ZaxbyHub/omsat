@@ -312,7 +312,7 @@ describe('IPC registry static contract (issue #14)', () => {
 			if (preloadKeys.has(removed)) {
 				failures.push(`'${removed}' is still exposed in the preload api object (removed in issue #74)`);
 			}
-			if (new RegExp(`\b${removed}\b`).test(dts)) {
+			if (new RegExp(String.raw`\b${removed}\b`).test(dts)) {
 				failures.push(`'${removed}' is still declared in src/preload/electronAPI.d.ts (removed in issue #74)`);
 			}
 			if (namespaces.includes(`omsat:${removed}`)) {

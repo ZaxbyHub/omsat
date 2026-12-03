@@ -66,6 +66,7 @@ Manually restarts the Python worker process.
 
 **Returns:**
 - Resolves `{ success: boolean }` on acceptance, or an IpcFailure envelope (`{ error, code?, message? }`) — check with `isIpcFailure` before treating the restart as accepted (issue #18)
+- If the old worker is stopped but a new one is not launched (worker integrity check failed, Python not found, worker script missing), it returns an IpcFailure envelope. A missing script is normally caught by the integrity check; the integrity and Python failures also send an error engine status naming the cause
 
 **Behavior:**
 1. Stops worker health check
@@ -282,7 +283,8 @@ unsubscribeProgress();
 
 **Removing a listener:** the returned unsubscribe function is the only way to
 stop listening; there is no `off()` method. A callback passed through
-`contextBridge` reaches the main-world preload as a fresh proxy on every call,
+`contextBridge` reaches the preload script (which runs in Electron's isolated
+world) as a fresh proxy on every call,
 so a later `removeListener(channel, callback)` could never match the one
 that was registered. The unsubscribe closure holds the exact wrapper that was
 registered. In React, return it from the effect:

@@ -205,4 +205,138 @@ describe('Issue #74: shell correctness', () => {
     const outcome = screen.getAllByRole('status').find((el) => /Engine restart/.test(el.textContent ?? ''));
     expect(outcome?.textContent).toMatch(/Engine restart started/);
   });
+
+  it('restart engine is disabled while recording', async () => {
+    installElectronAPI({ getBackendInfo: vi.fn(async () => READY_INFO) });
+    resetStore({ backendReady: true, settingsOpen: true });
+    render(<App />);
+    const button = screen.getByRole('button', { name: 'Restart engine' });
+    expect(button).not.toBeDisabled();
+    expect(screen.queryByText(/Stop the recording to restart the engine/)).not.toBeInTheDocument();
+
+    for (const state of [
+      { isRecording: true, recordingStatus: 'recording' },
+      { isRecording: false, recordingStatus: 'starting' },
+      { isRecording: true, recordingStatus: 'stopping' },
+    ]) {
+      act(() => useAppStore.setState(state as Record<string, unknown>));
+      expect(button).toBeDisabled();
+      expect(screen.getByText(/Stop the recording to restart the engine/)).toBeInTheDocument();
+    }
+
+    act(() => useAppStore.setState({ isRecording: false, recordingStatus: 'idle' }));
+    expect(button).not.toBeDisabled();
+
+    // The recovery control stays available while the engine is loading or failed.
+    act(() => useAppStore.setState({ backendReady: false, backendStatus: { state: 'error', message: 'boom' } }));
+    expect(button).not.toBeDisabled();
+  });
+
+  it('restart engine closes the start gate until the engine is ready again', async () => {
+    let finish: (value: unknown) => void = () => undefined;
+    const restartBackend = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const { emit } = installElectronAPI({ restartBackend, getBackendInfo: vi.fn(async () => READY_INFO) });
+    resetStore({ backendReady: true, settingsOpen: true });
+    render(<App />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(useAppStore.getState().backendReady).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Restart engine' }));
+    // Closed immediately, before main emits 'loading'.
+    expect(useAppStore.getState().backendReady).toBe(false);
+    expect(useAppStore.getState().backendStatus).toEqual({ state: 'loading', message: 'Restarting engine...' });
+
+    await pressSpace();
+    expect(mockRecorder.startRecording).not.toHaveBeenCalled();
+    expect(useAppStore.getState().isRecording).toBe(false);
+
+    await act(async () => {
+      finish({ success: true });
+    });
+    // Resolving the invoke does not reopen the gate; only a ready event does.
+    expect(useAppStore.getState().backendReady).toBe(false);
+    await pressSpace();
+    expect(mockRecorder.startRecording).not.toHaveBeenCalled();
+
+    act(() => emit('backend-status', { status: 'ready', message: 'Ready' }));
+    expect(useAppStore.getState().backendReady).toBe(true);
+  });
+
+  it('a failed restart restores the engine state from getBackendInfo', async () => {
+    const restartBackend = vi.fn(async () => ({ success: false, error: 'RESTART_FAILED', message: 'nope' }));
+    installElectronAPI({ restartBackend, getBackendInfo: vi.fn(async () => READY_INFO) });
+    resetStore({ backendReady: true, settingsOpen: true });
+    render(<App />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Restart engine' }));
+    await waitFor(() => expect(screen.getByText(/Engine restart failed: nope/)).toBeInTheDocument());
+    await waitFor(() => expect(useAppStore.getState().backendReady).toBe(true));
+    expect(useAppStore.getState().backendStatus).toEqual({ state: 'ready', message: 'Ready' });
+  });
+
+  it('a failed restart with the engine not ready shows the error state, not a spinner', async () => {
+    const getBackendInfo = vi
+      .fn()
+      .mockResolvedValueOnce(READY_INFO)
+      .mockResolvedValue(LOADING_INFO);
+    const restartBackend = vi.fn(async () => ({ success: false, error: 'RESTART_FAILED', message: 'spawn failed' }));
+    installElectronAPI({ restartBackend, getBackendInfo });
+    resetStore({ backendReady: true, settingsOpen: true });
+    render(<App />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Restart engine' }));
+    await waitFor(() => expect(useAppStore.getState().backendStatus.state).toBe('error'));
+    expect(useAppStore.getState().backendReady).toBe(false);
+    expect(useAppStore.getState().backendStatus.message).toBe('Engine restart failed: Loading');
+    // The loading screen's error state offers Retry.
+    expect(screen.getByRole('button', { name: 'Retry starting backend service' })).toBeInTheDocument();
+  });
+
+  it('a failed restart whose engine-info reply is itself an IPC failure shows the error state', async () => {
+    const getBackendInfo = vi
+      .fn()
+      .mockResolvedValueOnce(READY_INFO)
+      // A failure envelope never counts as ready, even if it carried the flag,
+      // and its message is not presented as engine detail.
+      .mockResolvedValue({ error: 'IPC_X', code: 'IPC_X', message: 'envelope detail', ready: true });
+    const restartBackend = vi.fn(async () => ({ success: false, error: 'RESTART_FAILED', message: 'spawn failed' }));
+    installElectronAPI({ restartBackend, getBackendInfo });
+    resetStore({ backendReady: true, settingsOpen: true });
+    render(<App />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Restart engine' }));
+    await waitFor(() => expect(useAppStore.getState().backendStatus.state).toBe('error'));
+    expect(useAppStore.getState().backendReady).toBe(false);
+    expect(useAppStore.getState().backendStatus.message).toBe('Engine restart failed');
+  });
+
+  it('a restart that fails with unreadable engine info leaves the engine not ready', async () => {
+    const getBackendInfo = vi
+      .fn()
+      .mockResolvedValueOnce(READY_INFO)
+      .mockRejectedValue(new Error('ipc down'));
+    installElectronAPI({ restartBackend: vi.fn(async () => { throw new Error('boom'); }), getBackendInfo });
+    resetStore({ backendReady: true, settingsOpen: true });
+    render(<App />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Restart engine' }));
+    await waitFor(() => expect(screen.getByText(/Engine restart failed: boom/)).toBeInTheDocument());
+    await waitFor(() => expect(useAppStore.getState().backendStatus.state).toBe('error'));
+    expect(useAppStore.getState().backendReady).toBe(false);
+  });
 });
