@@ -94,12 +94,13 @@ def test_pt_expands_to_patient_lowercase_and_PT_to_prothrombin():
     )
 
 
-def test_mixed_case_uses_longer_expansion_fallback():
-    # Check-mandated policy (trace C2d): a case variant with no exact key
-    # falls back to the upper map, which keeps the LONGER expansion on
-    # collisions ("prothrombin time" beats "patient").
+def test_mixed_case_variant_is_not_expanded():
+    # Issue #72 (D-12): exact keys only. The old case-insensitive fallback
+    # mapped any case variant onto the uppercase key ("Pt" -> "prothrombin
+    # time"), which rewrote ordinary words ("or" -> "operating room").
     abbrevs = {"pt": "patient", "PT": "prothrombin time"}
-    assert iw.expand_abbreviations("Pt noted", abbrevs) == "prothrombin time noted"
+    assert iw.expand_abbreviations("Pt noted", abbrevs) == "Pt noted"
+    assert iw.expand_abbreviations("pt PT", abbrevs) == "patient prothrombin time"
 
 
 # ── F-039: throttle and latency clocks ────────────────────────────────────────

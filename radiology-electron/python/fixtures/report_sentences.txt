@@ -1,0 +1,45 @@
+# Report sentences written for the post-processing census (issue #72). No
+# third-party dataset. One sentence per line; blank lines and "#" lines are
+# ignored. A "[control:abbrev]" or "[control:spell]" prefix marks the positive
+# control for that stage: the stage must change that sentence.
+[control:abbrev] Pt with CT of the chest and MRI of the abdomen.
+[control:spell] The liver is unremarkable and there is no pnuemothorax.
+No pneumothorax or effusion.
+Status post cholecystectomy with no complication.
+Grade IV hemorrhage is not seen.
+Follow up in March for the nodule.
+Cat scan of the head shows no acute abnormality.
+There is a fast growing mass in the left lobe.
+Order a stat portable film.
+US of the right upper quadrant is limited by bowel gas.
+Post operative changes are present in the right hip.
+The OR was notified of the incidental finding.
+Mild spondylosis of the lumbar spine without canal stenosis.
+Nonocclusive thrombus in the right femoral vein.
+A loculated pleural effusion is present on the left.
+Hypodense lesion in the right hepatic lobe measuring 8 mm.
+Sonography confirms a simple cyst in the left kidney.
+The patient is atraumatic with no acute fracture.
+Mild hydronephrosis with a tortuous ureteral course.
+Hematoma in the subcapsular space of the spleen.
+No hemorrhage or infarct on non contrast imaging.
+Degenerative changes with osteophyte formation at L4 and L5.
+Isodense extra axial collection along the right convexity.
+Reniform structure with septation seen on the prior study.
+Cirrhosis with hepatomegaly and varices.
+Echogenic focus in the gallbladder consistent with cholelithiasis.
+Subdural collection is hyperdense and measures 4 mm.
+Fusiform aneurysm of the infrarenal aorta.
+Hyperintense signal in the subcortical white matter.
+Consolidation in the right lower lobe with atelectasis.
+Retroperitoneal lymphadenopathy without hydronephrosis.
+Calcification of the pericardium and mild cardiomegaly.
+The pancreas is normal and there is no pancreatitis.
+Stenosis of the left subclavian artery is unchanged.
+Subpleural nodular opacities are stable.
+Diverticulosis of the sigmoid colon without diverticulitis.
+Please call if the findings change.
+The comparison study was performed last week.
+No acute intracranial process.
+The heart size is within normal limits.
+Impression: stable examination.
