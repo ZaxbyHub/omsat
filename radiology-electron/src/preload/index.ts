@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { BackendInfo, BackendStatus, InferenceResult, KeepRange, VocabularyData } from './electronAPI'
+import type { BackendInfo, InferenceResult, KeepRange, VocabularyData } from './electronAPI'
 
 // Channels the main process actually emits via webContents.send (issue #14:
 // the three never-emitted entries — audio-level, transcription-chunk,
@@ -15,8 +15,6 @@ const api = {
 
   getBackendInfo: (): Promise<BackendInfo> => ipcRenderer.invoke('omsat:getBackendInfo'),
 
-  getBackendStatus: (): Promise<BackendStatus> => ipcRenderer.invoke('omsat:getBackendStatus'),
-
   transcribeAudio: (audioBuffer: Uint8Array, keepRange: KeepRange): Promise<InferenceResult> =>
     ipcRenderer.invoke('omsat:transcribeAudio', audioBuffer, keepRange),
 
@@ -28,15 +26,16 @@ const api = {
 
   getVocabularyTerms: (): Promise<VocabularyData> => ipcRenderer.invoke('omsat:getVocabularyTerms'),
 
-  clearTranscript: (): Promise<void> => ipcRenderer.invoke('omsat:clearTranscript'),
-
   restartBackend: (): Promise<{ success: boolean }> => ipcRenderer.invoke('omsat:restartBackend'),
 
   setAlwaysOnTop: (enabled: boolean): Promise<{ success: boolean }> =>
     ipcRenderer.invoke('omsat:setAlwaysOnTop', enabled),
 
-  // Event listeners — `on` returns a working unsubscribe closure (issue #14);
-  // `off` is retained for back-compat with existing renderer call sites.
+  // Event listeners — `on` returns a working unsubscribe closure (issue #14).
+  // There is deliberately no `off`: a renderer callback crosses contextBridge
+  // as a fresh proxy on every call, so removeListener(channel, callback) in a
+  // separate call never matches the registered one (issue #74). Callers must
+  // keep and invoke the unsubscribe that `on` returns.
   on: (...args: unknown[]) => {
     const [channel, callback] = args as [string, (event: unknown, ...rest: unknown[]) => void]
     if (validChannels.includes(channel)) {
@@ -46,13 +45,6 @@ const api = {
       }
     }
     return () => {}
-  },
-
-  off: (...args: unknown[]) => {
-    const [channel, callback] = args as [string, (event: unknown, ...rest: unknown[]) => void]
-    if (validChannels.includes(channel)) {
-      ipcRenderer.removeListener(channel, callback)
-    }
   }
 }
 

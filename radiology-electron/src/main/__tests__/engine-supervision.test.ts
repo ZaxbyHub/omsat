@@ -345,12 +345,12 @@ async function boot(): Promise<void> {
 	await flush(10);
 }
 
-/** What the renderer sees through the backend-status IPC handler. */
-async function backendStatus(): Promise<{ status: string; ready: boolean; running: boolean }> {
-	const handler = h.ipcHandlers.get("omsat:getBackendStatus");
-	if (!handler) throw new Error("backend status handler not registered");
+/** What the renderer sees through the getBackendInfo IPC handler. */
+async function backendStatus(): Promise<{ status: string; ready: boolean }> {
+	const handler = h.ipcHandlers.get("omsat:getBackendInfo");
+	if (!handler) throw new Error("backend info handler not registered");
 	const event = { sender: { id: WINDOW_ID, isDestroyed: () => false } };
-	return (await handler(event)) as { status: string; ready: boolean; running: boolean };
+	return (await handler(event)) as { status: string; ready: boolean };
 }
 
 function wav(bytes = 2048): Uint8Array {
@@ -505,7 +505,7 @@ describe("engine supervision (issue #73)", { timeout: 120_000 }, () => {
 		expect(w0.exited).toBe(true);
 		const status = await backendStatus();
 		expect(status.ready).toBe(true);
-		expect(status.running).toBe(true);
+		expect(worker(1).exited).toBe(false); // the live replacement is still the running worker
 		expect(h.workers).toHaveLength(2); // and it did not trigger another restart
 	});
 

@@ -20,8 +20,8 @@
 
 **First Launch:**
 - Initial startup takes 5-10 minutes (model compilation)
-- Status indicator shows "LOADING" then "COMPILING"
-- Wait for "READY" status before using
+- The status bar shows Initializing... while the engine loads
+- Wait for the status bar to show Ready before recording
 
 **Subsequent Launches:**
 - Startup time: <60 seconds
@@ -66,14 +66,13 @@
 
 ### Status Indicators
 
-| Status | Color | Meaning | Action |
-|--------|-------|---------|--------|
-| LOADING | Yellow | Application starting | Wait |
-| COMPILING | Orange | Model compiling (first run) | Wait 5-10 min |
-| READY | Green | Ready to transcribe | Start recording |
-| RECORDING | Red | Recording audio | Speak clearly |
-| PROCESSING | Blue | Transcribing | Wait |
-| ERROR | Red | Problem occurred | Check message |
+| What you see | Meaning | Action |
+|--------------|---------|--------|
+| "Starting OMSAT-C" screen with a spinner (and a percentage while the model loads) | The AI engine is loading; recording is not available yet | Wait |
+| "Failed to start" screen with a **Retry** button | The engine could not start | Read the message, then click **Retry** |
+| Status bar **Initializing...** (red, pulsing) | The engine is not ready | Wait for **Ready** |
+| Status bar **Ready** (green) | Ready to transcribe | Start recording |
+| Record button shows a stop icon and an elapsed timer | Recording audio | Speak clearly; click it or press `Space` to stop |
 
 ## Recording Audio
 
@@ -158,7 +157,7 @@ Corrections are listed in the **Vocabulary Corrections** panel on the right, whe
 
 ## Settings
 
-Open Settings with the gear button in the header or press `Ctrl + ,`. The panel has five sections.
+Open Settings with the gear button in the header or press `Ctrl + ,`. The panel has six sections.
 
 ### Audio Device
 
@@ -183,6 +182,14 @@ Capture always runs at a fixed 16 kHz; there is no sample-rate setting.
 - **Enable Training Mode** toggle — equivalent to pressing `F2`
 - See [Medical Vocabulary](#medical-vocabulary) for how corrections work
 
+### Engine
+
+- **Restart engine** button — stops and relaunches the transcription engine, then reports the outcome beneath the button
+- Use it when transcription misbehaves (stops responding, or keeps failing) while the status bar still shows Ready; you do not need to quit and reopen the app
+- The button is disabled while a restart is running. The status bar returns to Initializing... until the engine finishes loading, and the record button and `Space` cannot start a recording until it shows Ready again
+- Stop any recording before restarting: audio being transcribed at the moment the engine is stopped is lost
+- Restarting does not change your settings or your saved vocabulary corrections
+
 ### Backend Information (read-only)
 
 - Shows the runtime, device, and model in use (for example onnxruntime, CPU, MedASR)
@@ -200,7 +207,7 @@ Capture always runs at a fixed 16 kHz; there is no sample-rate setting.
 
 ### "Model Loading" Takes Too Long
 
-**Symptom:** Stuck on LOADING/COMPILING for >15 minutes  
+**Symptom:** Stuck on the "Starting OMSAT-C" screen for >15 minutes  
 **Solutions:**
 1. First launch requires 5-10 minutes - be patient
 2. Check Task Manager - python.exe should be using CPU
@@ -239,7 +246,7 @@ Capture always runs at a fixed 16 kHz; there is no sample-rate setting.
 
 **Symptom:** Error about Python process  
 **Solutions:**
-1. Restart OMSAT-C
+1. Choose Settings → Engine → Restart engine, or restart OMSAT-C
 2. Check antivirus isn't blocking python.exe
 3. Check `%APPDATA%\OMSAT-C\worker.log` for details
 4. Reinstall if problem persists
@@ -307,7 +314,7 @@ The following standard Chromium text-editing keys work inside text fields such a
 2. ✅ Minimize background noise
 3. ✅ Correct specialty terms in Training Mode
 4. ✅ Close unnecessary applications
-5. ✅ Verify "READY" status
+5. ✅ Verify the status bar shows **Ready**
 
 ### During Your Session
 

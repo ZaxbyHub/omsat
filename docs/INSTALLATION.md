@@ -173,18 +173,17 @@ OMSAT-C-1.0.23-setup.exe /S
    - Application initializes Python runtime
    - The default sherpa-onnx MedASR backend loads (with `INFERENCE_BACKEND=openvino`, the OpenVINO fallback model compiles instead)
    - Progress shown in status bar
-   - Wait for "READY" status
+   - Wait for the status bar to show Ready
 
 2. **Audio Setup**
-   - Settings → Audio → Input Device
-   - Select your microphone
-   - Click "Test Microphone"
-   - Adjust input levels if needed
+   - Open Settings (gear button in the header, or `Ctrl + ,`)
+   - Settings → Audio Device
+   - Pick your microphone from the dropdown, or leave Default Device
+   - Record a short test; if the result is poor, adjust the high-pass filter in Settings → Audio Input Processing
 
 3. **Vocabulary Setup** (Optional)
-   - Settings → Vocabulary
-   - Add specialty-specific terms
-   - Import custom vocabularies
+   - Settings → Training & Vocabulary
+   - Turn on Training Mode (or press `F2`) and correct words in the transcript; the corrections are saved for next time
 
 ### Verifying Installation
 

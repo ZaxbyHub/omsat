@@ -63,7 +63,6 @@ Get-Process OMSAT-C -ErrorAction SilentlyContinue
 2. **Test transcription:**
    - Record a short test clip
    - Verify transcription quality
-   - Check confidence scores
 
 3. **Monitor first launch:**
    - First launch after upgrade may recompile the model (5-10 min)

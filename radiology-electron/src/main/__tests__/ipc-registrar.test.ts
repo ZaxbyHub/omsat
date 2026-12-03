@@ -93,7 +93,6 @@ describe('createIpcHandlerRegistrar rejection contract (issue #14 F2)', () => {
 
 type PreloadApi = {
 	on: (channel: string, callback: (event: unknown, ...args: unknown[]) => void) => () => void;
-	off: (channel: string, callback: (event: unknown, ...args: unknown[]) => void) => void;
 };
 
 const listeners = new Map<string, Set<(event: unknown, ...args: unknown[]) => void>>();
@@ -159,12 +158,19 @@ describe('preload on() unsubscribe round trip (issue #14 F3)', () => {
 		expect(callback).not.toHaveBeenCalled();
 	});
 
-	it('off() still removes a registered listener (back-compat path)', () => {
+	it("the preload api exposes no off() (a contextBridge callback never matches in removeListener; issue #74)", () => {
+		expect(capturedApi).not.toBeNull();
+		expect('off' in (capturedApi as object)).toBe(false);
+	});
+
+	it("on()'s unsubscribe removes the registered listener", () => {
 		const api = capturedApi as unknown as PreloadApi;
 		const callback = vi.fn();
-		api.on('backend-progress', callback);
-		api.off('backend-progress', callback);
-		deliver('backend-progress', { percent: 1, message: 'x' });
-		expect(callback).not.toHaveBeenCalled();
+		const unsubscribe = api.on('backend-progress', callback);
+		deliver('backend-progress', { percent: 1, message: 'a' });
+		expect(callback).toHaveBeenCalledTimes(1);
+		unsubscribe();
+		deliver('backend-progress', { percent: 2, message: 'b' });
+		expect(callback).toHaveBeenCalledTimes(1);
 	});
 });

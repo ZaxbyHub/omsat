@@ -42,7 +42,6 @@ import { isTranscriptionErrorCode } from "../shared/error-codes";
 import { isValidTranscriptionResponse, type TranscriptionResponse } from "../shared/types";
 import {
 	BackendInfoResponseSchema,
-	BackendStatusResponseSchema,
 	ProtocolReader,
 	encodeAudioHeader,
 	encodeRequest,
@@ -631,12 +630,6 @@ interface BackendInfoResponse {
 	ready: boolean;
 	status: string;
 	message: string;
-}
-
-interface BackendStatusResponse {
-	status: "ready" | "loading" | "stopped";
-	ready: boolean;
-	running: boolean;
 }
 
 let mainWindow: BrowserWindow | null = null;
@@ -2112,14 +2105,6 @@ const handleGetBackendInfoWithErrorBoundary = withErrorBoundary(
 );
 
 /**
- * CRITICAL: Error boundary wrapper for backend status handler (S2-08)
- */
-const handleGetBackendStatusWithErrorBoundary = withErrorBoundary(
-	handleGetBackendStatus,
-	"getBackendStatus",
-);
-
-/**
  * CRITICAL: Error boundary wrapper for vocabulary handlers (S2-08)
  */
 const handleVocabularyWithErrorBoundary = withErrorBoundary(
@@ -2369,22 +2354,6 @@ async function handleGetBackendInfo(): Promise<BackendInfoResponse> {
 	const parsed = BackendInfoResponseSchema.safeParse(response);
 	if (!parsed.success) {
 		console.warn("[Main] Backend info response drifted from its schema:", parsed.error.message);
-	}
-	return response;
-}
-
-async function handleGetBackendStatus(): Promise<BackendStatusResponse> {
-	// Return current backend state for UI
-	const isRunning = workerState.hasActiveSession();
-	const isReady = backendReady; // Use true startup readiness signal
-	const response: BackendStatusResponse = {
-		status: isReady ? "ready" : isRunning ? "loading" : "stopped",
-		ready: isReady,
-		running: isRunning,
-	};
-	const parsed = BackendStatusResponseSchema.safeParse(response);
-	if (!parsed.success) {
-		console.warn("[Main] Backend status response drifted from its schema:", parsed.error.message);
 	}
 	return response;
 }
@@ -2722,11 +2691,6 @@ app.whenReady().then(async () => {
 		handleGetBackendInfoWithErrorBoundary(event),
 	);
 
-	// Get backend status
-	registerIpcHandler("omsat:getBackendStatus", async (event) =>
-		handleGetBackendStatusWithErrorBoundary(event),
-	);
-
 	// Add vocabulary term - with input validation
 	registerIpcHandler("omsat:addVocabularyTerm", (event, spoken, correct) => {
 		// Input validation middleware
@@ -2755,9 +2719,6 @@ app.whenReady().then(async () => {
 	registerIpcHandler("omsat:getVocabularyTerms", (event) =>
 		handleVocabularyWithErrorBoundary(event, "get"),
 	);
-
-	// Clear transcript - no-op (frontend handles state)
-	registerIpcHandler("omsat:clearTranscript", () => ({ success: true }));
 
 	// Restart backend - with error boundary
 	registerIpcHandler("omsat:restartBackend", async (event) =>

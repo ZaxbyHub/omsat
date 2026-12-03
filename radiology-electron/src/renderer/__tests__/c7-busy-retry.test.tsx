@@ -117,7 +117,6 @@ beforeEach(() => {
     stopRecording: vi.fn(async () => undefined),
     getBackendInfo: vi.fn(async () => ({ ready: true })),
     on: vi.fn(() => () => undefined),
-    off: vi.fn(),
   };
 });
 

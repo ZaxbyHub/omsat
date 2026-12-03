@@ -119,37 +119,6 @@ if (info.ready) {
 
 ---
 
-### `getBackendStatus(): Promise<BackendStatus>`
-
-Returns the current backend status.
-
-**Returns:**
-```typescript
-{
-  status: 'ready' | 'loading' | 'stopped'
-  ready: boolean
-  running: boolean
-}
-```
-
-**Example:**
-```typescript
-const status = await window.electronAPI.getBackendStatus();
-switch (status.status) {
-  case 'ready':
-    console.log('Backend is ready');
-    break;
-  case 'loading':
-    console.log('Backend is loading models...');
-    break;
-  case 'stopped':
-    console.log('Backend is stopped');
-    break;
-}
-```
-
----
-
 ## Transcription
 
 ### `transcribeAudio(audioBuffer: Uint8Array, keepRange: KeepRange): Promise<InferenceResult>`
@@ -191,7 +160,6 @@ try {
   const result = await window.electronAPI.transcribeAudio(wavBuffer, { keepFromS: 0, keepToS: null });
   if (result.text) {
     console.log(`Transcribed: ${result.text}`);
-    console.log(`Confidence: ${result.confidence?.toFixed(2)}`);
     console.log(`Latency: ${result.latency_ms}ms`);
   } else if (result.error) {
     console.error(`Error: ${result.error}`);
@@ -280,15 +248,6 @@ if (isIpcFailure(vocab) || vocab.error) {
 
 ---
 
-### `clearTranscript(): Promise<void>` — DEPRECATED (dead surface)
-
-**Do not call.** The main-side handler is a no-op and no renderer code invokes
-this (issue #18, F-076): the renderer clears the transcript locally via the
-store's `clearSession` action. Removal from the preload bridge and the main
-handler registry is owned by the J workstream (tracker #26).
-
----
-
 ## Event Listeners
 
 ### `on(channel: string, callback: (event, ...args) => void): () => void`
@@ -306,36 +265,33 @@ are computed renderer-side from WebAudio — there is no `audio-level` event):
 **Example:**
 ```typescript
 // Progress monitoring
-window.electronAPI.on('backend-progress', (event, data) => {
+const unsubscribeProgress = window.electronAPI.on('backend-progress', (event, data) => {
   console.log(`Progress: ${data.percent}% - ${data.message}`);
   updateProgressBar(data.percent);
 });
 
 // Backend status
-window.electronAPI.on('backend-status', (event, status) => {
+const unsubscribe = window.electronAPI.on('backend-status', (event, status) => {
   setBackendStatus(status);
 });
+
+// Stop listening: call the function `on` returned
+unsubscribe();
+unsubscribeProgress();
 ```
 
----
+**Removing a listener:** the returned unsubscribe function is the only way to
+stop listening; there is no `off()` method. A callback passed through
+`contextBridge` reaches the main-world preload as a fresh proxy on every call,
+so a later `removeListener(channel, callback)` could never match the one
+that was registered. The unsubscribe closure holds the exact wrapper that was
+registered. In React, return it from the effect:
 
-### `off(channel: string, callback: (event, ...args) => void): void`
-
-Removes an event listener.
-
-**Example:**
 ```typescript
-const callback = (event, data) => {
-  console.log(data);
-};
-
-// `on` returns a unsubscribe closure...
-const unsubscribe = window.electronAPI.on('backend-status', callback);
-unsubscribe();
-
-// ...or remove a listener with `off` (retained for back-compat)
-window.electronAPI.on('backend-status', callback);
-window.electronAPI.off('backend-status', callback);
+useEffect(() => {
+  const unsubscribe = window.electronAPI.on('backend-status', handleStatus);
+  return unsubscribe;
+}, []);
 ```
 
 ---

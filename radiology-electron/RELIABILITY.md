@@ -41,7 +41,7 @@ The reliability features ensure stable operation in clinical environments by:
    - **POSIX:** SIGKILL to the process group (`-pid`) — valid because the worker is spawned `detached` on POSIX, so it leads its own group; the group signal is guarded by that spawn mode and can never fire for a non-detached child
 
 **When it's called:**
-- Manual restart via UI Retry button (awaited before respawn)
+- Manual restart via the UI Retry button or Settings → Engine → Restart engine (awaited before respawn)
 - Worker startup timeout exceeded (fire-and-forget)
 - Application quit (quit is held until the bounded escalation completes)
 
@@ -395,6 +395,14 @@ logger.info('Vocabulary cache and regex cache invalidated')
 )}
 ```
 
+### Restart engine (Settings)
+
+**Location:** Settings panel, Engine section
+
+**Trigger:** Available at any time, including while the app shows Ready (the Retry button above exists only on the loading screen)
+
+**Function:** Calls the same `window.electronAPI.restartBackend()`; the button is disabled while a restart is running and the outcome is shown beneath it
+
 ### Manual Restart API
 
 **Function:** `restartBackend(): Promise<{ success: boolean }>`
@@ -510,7 +518,7 @@ Worker logs detailed system info at startup. Illustrative example (Python/OpenVI
 
 4. **Worker Restart:**
    - Trigger an error (e.g., invalid audio input)
-   - Click Retry button
+   - Click Retry (loading screen) or Restart engine (Settings → Engine)
    - Monitor process tree cleanup
    - Verify backend restarts
 
@@ -519,16 +527,20 @@ Worker logs detailed system info at startup. Illustrative example (Python/OpenVI
 ```typescript
 // Test worker restart API
 async function testRestartBackend() {
-  const status1 = await window.electronAPI.getBackendStatus();
-  console.log('Initial status:', status1);
+  const info1 = await window.electronAPI.getBackendInfo();
+  console.log('Initial status:', info1.status);
 
   await window.electronAPI.restartBackend();
   await new Promise(resolve => setTimeout(resolve, 2000));
 
-  const status2 = await window.electronAPI.getBackendStatus();
-  console.log('After restart:', status2);
+  const info2 = await window.electronAPI.getBackendInfo();
+  console.log('After restart:', info2.status);
 
-  expect(status2.running).toBe(true);
+  // The restarted worker may still be loading; "ready" arrives later.
+  // Listen for it instead of polling (on() returns the unsubscribe function):
+  const unsubscribe = window.electronAPI.on('backend-status', (_event, status) => {
+    if (status.status === 'ready') unsubscribe();
+  });
 }
 ```
 

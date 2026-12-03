@@ -20,11 +20,9 @@ export const ValidIpcNamespaces = new Set([
 	"omsat:stopRecording",
 	"omsat:transcribeAudio",
 	"omsat:getBackendInfo",
-	"omsat:getBackendStatus",
 	"omsat:addVocabularyTerm",
 	"omsat:deleteVocabularyTerm",
 	"omsat:getVocabularyTerms",
-	"omsat:clearTranscript",
 	"omsat:restartBackend",
 	"omsat:setAlwaysOnTop",
 ]);

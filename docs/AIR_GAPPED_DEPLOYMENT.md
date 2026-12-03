@@ -137,7 +137,7 @@ The first launch will:
 2. Compile the OpenVINO model (5-10 minutes on first run)
 3. Cache the compiled model for future runs
 
-**Subsequent launches:** <60 seconds to READY
+**Subsequent launches:** <60 seconds until the status bar shows **Ready**
 
 ### User Data Location
 
@@ -153,7 +153,7 @@ To confirm the application works without internet:
 
 1. Disconnect network cable / disable Wi-Fi
 2. Launch OMSAT-C
-3. Wait for "READY" status
+3. Wait for the status bar to show **Ready**
 4. Test transcription with a short audio file
 
 The application should function normally with no network requests.

@@ -172,3 +172,5 @@ jobs:
           node-version: 20
       - name: Docs-truth gates
         run: bash scripts/check-doc-truth.sh
+      - name: Docs-truth UI predicate self-test (P19)
+        run: bash scripts/test-doc-truth-ui.sh

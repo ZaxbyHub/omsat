@@ -1,14 +1,18 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useAppStore } from '../stores/appStore';
 import { useAudioDevices } from '../hooks/useAudioDevices';
 import { useModalA11y } from '../hooks/useModalA11y';
 import { Button } from './common/Button';
+import { isIpcFailure } from '../lib/ipcResult';
 
 export function SettingsPanel() {
   const { settingsOpen, setSettingsOpen, trainingModeEnabled, setTrainingModeEnabled, highpassHz, setHighpassHz } = useAppStore();
   const { devices, selectedDevice, handleDeviceChange, error: deviceError, deviceNotice } = useAudioDevices();
   const [backendInfo, setBackendInfo] = useState<any>(null);
   const [loading, setLoading] = useState(false);
+  const [restarting, setRestarting] = useState(false);
+  const [restartOutcome, setRestartOutcome] = useState<{ ok: boolean; text: string } | null>(null);
+  const restartingRef = useRef(false);
   const dialogRef = useModalA11y(settingsOpen, () => setSettingsOpen(false));
 
   useEffect(() => {
@@ -27,6 +31,28 @@ export function SettingsPanel() {
       fetchBackendInfo();
     }
   }, [settingsOpen]);
+
+  // Success means the main process killed the old worker and spawned a new
+  // one; the engine may still be loading, so the text says "started".
+  const handleRestartEngine = async () => {
+    if (restartingRef.current) return;
+    restartingRef.current = true;
+    setRestarting(true);
+    setRestartOutcome(null);
+    try {
+      const result = await window.electronAPI.restartBackend();
+      if (isIpcFailure(result)) {
+        setRestartOutcome({ ok: false, text: `Engine restart failed: ${result.message || result.error}` });
+      } else {
+        setRestartOutcome({ ok: true, text: 'Engine restart started. It reports Ready again when loading finishes.' });
+      }
+    } catch (err) {
+      setRestartOutcome({ ok: false, text: `Engine restart failed: ${err instanceof Error ? err.message : 'Unknown error'}` });
+    } finally {
+      restartingRef.current = false;
+      setRestarting(false);
+    }
+  };
 
   const handleClose = () => {
     setSettingsOpen(false);
@@ -156,6 +182,28 @@ export function SettingsPanel() {
                   </span>
                 </div>
               </label>
+            </div>
+          </section>
+
+          {/* Engine Section — restart is available at any time (issue #74) */}
+          <section>
+            <h3 className="text-sm font-semibold text-text-primary mb-3">Engine</h3>
+            <div className="space-y-2">
+              <Button variant="secondary" onClick={handleRestartEngine} disabled={restarting} className="w-full">
+                Restart engine
+              </Button>
+              <p className="text-xs text-text-secondary">
+                Stops and relaunches the transcription engine. Use this if transcription stops responding.
+              </p>
+              {restartOutcome && (
+                <p
+                  role="status"
+                  aria-live="polite"
+                  className={`text-xs ${restartOutcome.ok ? 'text-text-secondary' : 'text-error'}`}
+                >
+                  {restartOutcome.text}
+                </p>
+              )}
             </div>
           </section>
 

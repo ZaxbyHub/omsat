@@ -36,7 +36,6 @@ function installElectronAPI(): void {
       message: 'Ready',
     })),
     on: vi.fn((_channel: string, _cb: unknown) => () => undefined),
-    off: vi.fn(),
     setAlwaysOnTop: vi.fn(async () => undefined),
     restartBackend: vi.fn(async () => undefined),
   };

@@ -9,6 +9,86 @@ cd "$(dirname "$0")/.." || exit 1
 fail=0
 v() { printf 'DOCS-TRUTH-VIOLATION: %s\n' "$1" | tr -d '\\'; fail=1; }
 
+# P19: docs name only UI that exists (issue #74; audit D-09, D-11). The
+# guides once told users to open "Settings -> Vocabulary" and click "Test
+# Microphone" - neither exists. A doc that names an app `Settings -> <section>`
+# must name an <h3> heading of SettingsPanel.tsx (extracted here at check
+# time, not hard-coded), and a quoted control label in an instruction
+# (Click/Press/Select/Choose/Tap/Toggle/Open "X", or "X" button/toggle/tab/...)
+# must appear as literal text in non-test renderer source.
+#
+# Scanned set: docs/*.md, radiology-electron/*.md and the root README.md and
+# RELEASE_NOTES.md - the user/admin/upgrade guides and app READMEs, i.e. every
+# place an end user or admin is told what to click in the app. Developer-process
+# docs (CONTRIBUTING.md, PROJECT_RETROSPECTIVE.md, ...) quote GitHub or
+# tracker UI, not the app, and are out of scope. CHANGELOG.md (history, and it
+# quotes the predicate itself) and any file with a SUPERSEDED banner in its
+# first 10 lines (historical records, same rule as P4/P8/P11) are skipped.
+# DOC_TRUTH_UI_FILES (whitespace-separated paths) replaces the scanned set and
+# runs ONLY P19 - used by scripts/test-doc-truth-ui.sh; unset for normal runs.
+#
+# Windows (not app) references are exempt by an explicit discriminator:
+#   1. a line containing "Windows Settings" is skipped entirely;
+#   2. a Settings arrow whose first section is a Windows Settings page
+#      (P19_WINDOWS_PAGES below) is an OS reference, not an app section;
+#   3. a quoted label that is an installer / SmartScreen / Windows dialog
+#      button (P19_OS_LABELS below) is not looked up in the renderer.
+# Limits: both lists are allowlists, so an app section or control that reuses
+# one of those names (e.g. an app section called "System") is not checked;
+# only the quoted-instruction and `Settings -> X` shapes are recognised -
+# bold/backtick control names and prose ("the Vocabulary tab") are not.
+P19_WINDOWS_PAGES='apps|system|privacy|privacy & security|windows update|update & security|accounts|network & internet|time & language|personalization|devices|bluetooth & devices|ease of access|accessibility|gaming'
+P19_OS_LABELS='next|back|install|finish|uninstall|yes|no|ok|cancel|close|run|more info|run anyway|...'
+
+p19() {
+  local panel=radiology-electron/src/renderer/src/components/SettingsPanel.tsx
+  local rdir=radiology-electron/src/renderer/src
+  local headings f ln ref rest sec lbl d l lc
+  [ -f "$panel" ] && [ -d "$rdir" ] || { v "P19: $panel or $rdir missing"; return; }
+  headings=$(tr -d '\r' < "$panel" | grep -oE '<h3[^>]*>[^<{]+</h3>' | sed -E 's/<[^>]*>//g; s/&amp;/\&/g; s/^[[:space:]]+//; s/[[:space:]]+$//')
+  [ -n "$headings" ] || { v "P19: no <h3> headings found in $panel"; return; }
+  local files
+  if [ -n "${DOC_TRUTH_UI_FILES-}" ]; then
+    files=$DOC_TRUTH_UI_FILES
+  else
+    files=$(ls docs/*.md radiology-electron/*.md README.md RELEASE_NOTES.md 2>/dev/null)
+  fi
+  for f in $files; do
+    [ -f "$f" ] || { v "P19: file not found: $f"; continue; }
+    head -10 "$f" | grep -E 'SUPERSEDED' >/dev/null 2>&1 && [ -z "${DOC_TRUTH_UI_FILES-}" ] && continue
+    # (1) Settings -> <section>
+    while IFS=: read -r ln rest; do
+      [ -n "$ln" ] || continue
+      ref=$(printf '%s' "$rest" | sed -E 's/^Settings[[:space:]]*>[[:space:]]*//; s/[[:space:].]+$//')
+      lc=$(printf '%s' "$ref" | tr 'A-Z' 'a-z')
+      printf '%s\n' "$lc" | grep -E "^($P19_WINDOWS_PAGES)([^a-z0-9]|\$)" >/dev/null 2>&1 && continue
+      sec=0
+      while IFS= read -r h; do
+        [ -n "$h" ] || continue
+        case "$ref" in "$h"|"$h "*) sec=1; break ;; esac
+      done <<< "$headings"
+      [ "$sec" -eq 1 ] || v "P19: $f:$ln: 'Settings -> $ref' is not a section of the Settings panel (valid: $(printf '%s' "$headings" | tr '\n' ';' | sed 's/;$//'))"
+    done < <(tr -d '\r' < "$f" | sed 's/→/>/g; s/->/>/g' | grep -nE 'Settings[[:space:]]*>' | grep -v 'Windows Settings' \
+              | awk -F: '{ ln=$1; line=substr($0, length($1)+2); while (match(line, /Settings[[:space:]]*>[[:space:]]*[^>(),;:*`|"<]+/)) { print ln ":" substr(line, RSTART, RLENGTH); line=substr(line, RSTART+RLENGTH) } }')
+    # (2) quoted control labels in instructions
+    while IFS=: read -r ln rest; do
+      [ -n "$ln" ] || continue
+      lbl=$(printf '%s' "$rest" | sed -E 's/^[^"]*"//; s/"[^"]*$//')
+      l=$(printf '%s' "$lbl" | tr 'A-Z' 'a-z')
+      printf '%s\n' "$l" | grep -E "^($P19_OS_LABELS)\$" >/dev/null 2>&1 && continue
+      # shellcheck disable=SC2086
+      grep -rqF --include='*.ts' --include='*.tsx' --exclude-dir=__tests__ --exclude='*.test.*' -- "$lbl" "$rdir" 2>/dev/null \
+        || v "P19: $f:$ln: control label \"$lbl\" does not appear in the renderer source ($rdir)"
+    done < <(tr -d '\r' < "$f" | grep -noiE '((click|press|select|choose|tap|toggle|open)[[:space:]]+((on|the)[[:space:]]+)?"[^"]+"|"[^"]+"[[:space:]]+(button|toggle|checkbox|tab|menu|dropdown|link))' )
+  done
+}
+
+if [ -n "${DOC_TRUTH_UI_FILES-}" ]; then
+  p19
+  [ "$fail" -eq 0 ] && echo "docs-truth P19: OK"
+  exit "$fail"
+fi
+
 V=$(node -p "require('./radiology-electron/package.json').version" 2>/dev/null)
 [ -n "$V" ] || { v "cannot read radiology-electron/package.json version"; exit 1; }
 
@@ -179,6 +259,9 @@ LC_ALL=C grep -rnP '[\x00-\x08\x0b\x0c\x0d\x0e-\x1f\x7f]' docs --include='*.md' 
 hits=$(wc -l < "$scan")
 [ "$hits" -eq 0 ] || v "control bytes in the doc surface ($hits lines): $(head -1 "$scan")"
 rm -f "$scan"
+
+# P19: docs name only UI that exists (definition and rationale near the top of the file)
+p19
 
 if [ "$fail" -eq 0 ]; then
   echo "docs-truth: OK (version $V)"
