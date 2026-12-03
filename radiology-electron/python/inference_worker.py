@@ -585,6 +585,13 @@ class LogRotator:
 # Memory logging will happen after logger is initialized (see load_model function)
 # Determine user-writable application data directory
 # Prefer Electron-provided userData path when available (Phase 1)
+_RESERVED_DEVICE_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"COM{i}" for i in range(1, 10)}
+    | {f"LPT{i}" for i in range(1, 10)}
+)
+
+
 def _validate_user_data_path(path: Optional[str]) -> Optional[str]:
     """Validate ELECTRON_USER_DATA_PATH for safety.
     Args:
@@ -602,7 +609,8 @@ def _validate_user_data_path(path: Optional[str]) -> Optional[str]:
     if len(path) > 4096:
         return None
     # Check for path traversal attempts
-    if ".." in path or path.count("\\") > 100 or path.count("/") > 100:
+    # (only a whole ".." component is traversal; "x..y" is a legal name)
+    if path.count("\\") > 100 or path.count("/") > 100:
         return None
     # Check for null bytes (injection attack)
     if "\x00" in path:
@@ -616,40 +624,19 @@ def _validate_user_data_path(path: Optional[str]) -> Optional[str]:
         # Check if path components look reasonable
         for part in p.parts:
             part_str = str(part)
+            if part_str == "..":
+                return None
             # Skip drive letter on Windows (e.g., 'C:\\')
             if len(part_str) == 2 and part_str[1] == ":":
                 continue
             # Check for dangerous characters in path components
             if any(c in part_str for c in ["<", ">", "|", "*", "?"]):
                 return None
-            # Check for Windows reserved names (CON, PRN, AUX, NUL, COM1-9, LPT1-9)
-            reserved_names = {
-                "CON",
-                "PRN",
-                "AUX",
-                "NUL",
-                "COM1",
-                "COM2",
-                "COM3",
-                "COM4",
-                "COM5",
-                "COM6",
-                "COM7",
-                "COM8",
-                "COM9",
-                "LPT1",
-                "LPT2",
-                "LPT3",
-                "LPT4",
-                "LPT5",
-                "LPT6",
-                "LPT7",
-                "LPT8",
-                "LPT9",
-            }
-            # Check base name without extension (e.g., "CON.txt" is also reserved)
-            base_name = part_str.split(".")[0].upper()
-            if base_name in reserved_names:
+            # Windows reserved device names matter only for names the worker
+            # itself creates (the app-data directory's own last component and
+            # the files below it); an existing profile path such as
+            # C:\Users\Con.Smith is legal and is not rejected.
+            if part_str.upper() in _RESERVED_DEVICE_NAMES:
                 return None
         # Verify parent directory exists or is creatable
         parent = p.parent
@@ -855,13 +842,8 @@ def _migrate_legacy_startup_state() -> None:
 # Run migration after logger is initialized
 _migrate_legacy_startup_state()
 
-# Issue #15: gap (seconds) after which a transcription starts a new session
-_TRANSCRIPTION_SESSION_GAP_SECONDS = 2.0
-
 # Global variables for model/processor
 _model = None  # type: Optional[Any]  # Will be openvino.CompiledModel or Any
-_last_transcript = ""
-_last_audio_tail = None
 # Vocabulary cache
 _user_vocab_cache = None
 _user_vocab_mtime = 0
@@ -872,43 +854,9 @@ _vocab_regex_cache: dict = {}  # Pre-compiled patterns keyed by lowercased wrong
 _abbreviations_cache = None  # type: Optional[Dict[str, str]]
 _abbreviations_mtime = 0.0
 _abbreviations_size = -1
-# Transcription session tracking (issue #15: audio-tail session boundary;
-# issue #40 F-039: the gap decision reads a monotonic companion clock and a
-# backward wall step acts as a boundary guard)
-_last_transcription_activity = None  # type: Optional[float]
-_last_transcription_activity_mono = None  # type: Optional[float]
 # Operator-facing metrics emission throttle (issue #15)
 _last_metrics_emit = None  # type: Optional[float]
 
-
-def _is_new_transcription_session(
-    now: Optional[float] = None, mono_now: Optional[float] = None
-) -> bool:
-    """Return True when this transcription starts a new session (issue #15).
-
-    A session boundary is the first transcription ever (e.g. the first request
-    after ready), a gap of more than _TRANSCRIPTION_SESSION_GAP_SECONDS on the
-    monotonic companion clock, or a backward wall-clock step (NTP correction).
-    Records the arrival time (both clocks) either way; on a True return
-    transcribe() resets _last_audio_tail AND _last_transcript so neither audio
-    nor text state from a previous dictation session bleeds into the next.
-    """
-    global _last_transcription_activity, _last_transcription_activity_mono
-    if mono_now is None:
-        mono_now = time.monotonic()
-    if now is None:
-        now = time.time()
-    prev_wall = _last_transcription_activity
-    last_mono = _last_transcription_activity_mono
-    _last_transcription_activity = now
-    _last_transcription_activity_mono = mono_now
-    if last_mono is None:
-        return True
-    if (mono_now - last_mono) > _TRANSCRIPTION_SESSION_GAP_SECONDS:
-        return True
-    # Issue #40 (F-039): a backward wall step (NTP correction) is itself a
-    # session boundary — the wall pair cannot be trusted for elapsed time.
-    return prev_wall is not None and (now - prev_wall) < 0
 
 # ── Phase 1: Medical spell checker ────────────────────────────────────────────
 _symspell = None  # SymSpell instance, or False (load failed/unavailable)
@@ -1100,6 +1048,9 @@ _recognizer = None
 _model_needs_attention_mask = False
 # Security limits for user vocabulary
 MAX_TERM_LENGTH = 80
+# Shared with src/main/vocabulary.ts (MAX_VOCABULARY_ENTRIES): main refuses an
+# add past this count and this worker applies every entry up to it. The two
+# values are pinned equal by src/main/__tests__/vocabulary-limit.test.ts.
 MAX_CORRECTIONS = 128
 
 
@@ -1411,6 +1362,9 @@ def _get_temp_audio_base() -> Path:
 # F-045): the known sibling names the worker-side and main-side atomic writes
 # stage next to their final files in the shared app-data directory. Swept at
 # startup so debris never outlives the boot that finds it.
+# A staged file younger than this may belong to a save in progress in the main
+# process (user_vocab.json.tmp is renamed within milliseconds), so it is left.
+_STALE_TMP_MIN_AGE_SECONDS = 60.0
 _STALE_TMP_FILE_NAMES = (
     "warmup-complete.tmp",
     "user_vocab.json.tmp",
@@ -1434,6 +1388,8 @@ def _ensure_temp_audio_base() -> Path:
             # swept. A directory (or junction) planted at a staged name is
             # skipped deliberately, not discovered as an unlink OSError.
             if staged_path.is_symlink() or not staged_path.is_file():
+                continue
+            if time.time() - staged_path.stat().st_mtime < _STALE_TMP_MIN_AGE_SECONDS:
                 continue
             staged_path.unlink()
         except OSError as e:
@@ -1682,77 +1638,22 @@ def ctc_greedy_decode(logits: Any, tokenizer: Any) -> Tuple[str, float]:
 
 
 def get_user_vocab_path() -> Path:
-    """Get the path to user_vocab.json, checking multiple first-party locations.
-    Uses path resolution and prefix validation to prevent directory traversal attacks.
-    Only considers paths within known safe base directories.
+    """Get the path to user_vocab.json: userData/user_vocab.json only.
 
     Returns:
         Path to user_vocab.json file
     """
     global _user_vocab_path
-    if _user_vocab_path and _user_vocab_path.exists():
+    if _user_vocab_path:
         return _user_vocab_path
-    # Define safe base directories (prefixes) and their corresponding candidate paths
-    # Each tuple: (base_prefix, candidate_path_relative_to_prefix)
-    candidate_configs = []
-    # Issue #40 (F-084): main writes userData/user_vocab.json and exports its
-    # location via ELECTRON_USER_DATA_PATH (resolved+validated into the module
-    # global app_data_dir at import). That file is the authority — try it
-    # FIRST, before the legacy chain below.
+    # The one vocabulary file is the app-managed userData/user_vocab.json that
+    # main writes (app_data_dir is the validated ELECTRON_USER_DATA_PATH). No
+    # APPDATA / home / repository fallback: a file the UI never shows must not
+    # be applied. Older builds' file is imported by main at startup.
     if app_data_dir:
-        base = Path(app_data_dir).resolve()
-        candidate = base / "user_vocab.json"
-        candidate_configs.append((base, candidate))
-    # Windows: APPDATA\radiology-electron
-    appdata = os.getenv("APPDATA")
-    if appdata:
-        base = Path(appdata).resolve()
-        candidate = base / "radiology-electron" / "user_vocab.json"
-        candidate_configs.append((base, candidate))
-    # Cross-platform: ~/.config/radiology-electron (Unix) or ~/radiology-electron (Windows)
-    home = os.path.expanduser("~")
-    if home and home != "~":  # expanduser returns "~" if it can't resolve
-        if os.name == "nt":  # Windows
-            base = Path(home).resolve()
-            candidate = base / "radiology-electron" / "user_vocab.json"
-        else:  # Unix/POSIX
-            base = Path(home).resolve() / ".config"
-            candidate = base / "radiology-electron" / "user_vocab.json"
-        candidate_configs.append((base, candidate))
-    # Development: project/userData (relative to this file)
-    try:
-        project_base = (Path(__file__).parent.parent.parent / "userData").resolve()
-        candidate_configs.append((project_base, project_base / "user_vocab.json"))
-    except (OSError, ValueError):
-        pass
-    # Validate each candidate path to ensure it stays within its base prefix
-    for base_prefix, candidate_path in candidate_configs:
-        try:
-            # Resolve the candidate path to its absolute, canonical form
-            resolved_path = candidate_path.resolve()
-            # Security check: ensure resolved path is still under the base prefix
-            # This prevents path traversal attacks (e.g., via symlinks or .. sequences)
-            try:
-                resolved_path.relative_to(base_prefix)
-            except ValueError:
-                logger.warning(
-                    f"Path traversal detected for {candidate_path} - resolved to {resolved_path} which is outside {base_prefix}"
-                )
-                continue
-            if resolved_path.exists():
-                _user_vocab_path = resolved_path
-                logger.info(f"Found user_vocab.json at: {resolved_path}")
-                return resolved_path
-        except (OSError, ValueError) as e:
-            logger.debug(f"Could not resolve path {candidate_path}: {e}")
-            continue
-    # Default: use the first valid candidate config, or fallback to project/userData
-    if candidate_configs:
-        default_path = candidate_configs[0][1]
+        _user_vocab_path = Path(app_data_dir).resolve() / "user_vocab.json"
     else:
-        # Ultimate fallback - should rarely happen
-        default_path = Path.cwd() / "userData" / "user_vocab.json"
-    _user_vocab_path = default_path
+        _user_vocab_path = Path.cwd() / "userData" / "user_vocab.json"
     return _user_vocab_path
 
 
@@ -2469,12 +2370,13 @@ def apply_user_vocab(text: str, user_vocab: Dict[str, str]) -> str:
         - The 'right' term is always inserted with its exact casing as defined
     Security limits (DoS prevention):
         - MAX_CORRECTIONS (128): Maximum number of vocabulary entries to process.
-          Excess entries are silently truncated with a warning log.
+          Main refuses an add past the same limit, so a saved vocabulary never
+          exceeds it; an oversized hand-edited file is truncated with a warning.
         - MAX_TERM_LENGTH (80): Maximum length for 'wrong' or 'right' terms.
           Terms exceeding this limit are skipped with a warning log.
         - Empty terms (empty strings) are silently skipped
-        - Regex errors are caught and logged; the function falls back to simple
-          string replacement if regex compilation fails
+        - Replacements are inserted literally (no backslash or group-reference
+          interpretation); regex compile errors are caught and logged
     Args:
         text (str): The transcribed text to apply corrections to. May contain
             medical terminology that needs correction.
@@ -2563,7 +2465,11 @@ def apply_user_vocab(text: str, user_vocab: Dict[str, str]) -> str:
             if wrong.lower() not in batch_compiled:
                 continue
             try:
-                text = batch_compiled[wrong.lower()].sub(right, text)
+                # A function replacement inserts `right` exactly as typed; a string
+                # replacement is a regex template that reads backslashes.
+                text = batch_compiled[wrong.lower()].sub(
+                    lambda _match, _right=right: _right, text
+                )
             except Exception as e:
                 if wrong not in batch_failures:
                     logger.warning(f"Regex sub failed for '{wrong}': {e}")
@@ -2577,102 +2483,6 @@ def apply_user_vocab(text: str, user_vocab: Dict[str, str]) -> str:
         )
 
     return text
-
-
-def strip_punct(word: str) -> str:
-    """Strip common punctuation from a word for comparison."""
-    return re.sub(r"[^\w\s]", "", word)
-
-
-def stitch_transcripts(
-    previous: str,
-    current: str,
-    overlap_words: int = 8,
-) -> str:
-    """Stitch two transcript segments by removing overlapping content.
-    This function concatenates two transcript segments from consecutive audio chunks,
-    removing any overlapping words that appear at the end of 'previous' and the
-    beginning of 'current'. This is necessary because audio chunks overlap to ensure
-    continuous speech is captured without gaps.
-    Overlap detection logic:
-        - Compares up to 'overlap_words' words between the end of 'previous' and
-          the start of 'current'
-        - Comparison is case-insensitive to handle case variations
-        - Punctuation is stripped from words before comparison to handle minor
-          transcription differences (e.g., "mass." vs "mass")
-        - Finds the longest matching overlap sequence
-    Special-case cleanup (issue #40 F-034 — overlap-branch only):
-        - Runs ONLY when a real overlap was removed, and strips a hardcoded
-          redundant phrase only when it appears in BOTH the stitched result
-          AND the previous transcript (first match, whitespace collapsed)
-        - A phrase occurring only in the current chunk is clinical content,
-          not duplication, and survives
-    Args:
-        previous (str): The transcript from the previous audio chunk. The function
-            examines the last 'overlap_words' words of this transcript.
-        current (str): The transcript from the current audio chunk. The function
-            examines the first 'overlap_words' words of this transcript.
-        overlap_words (int, optional): Maximum number of words to check for overlap.
-            Defaults to 8. Higher values can catch longer overlaps but may increase
-            false positives for repetitive speech patterns.
-    Returns:
-        str: The stitched transcript. If no overlap is detected, returns 'current'
-            unchanged (byte-identical — no phrase cleanup runs). If overlap is
-            found, returns 'current' with the overlapping prefix removed and
-            original case preserved; a redundant phrase is then stripped only
-            when it appears in BOTH the stitched result and 'previous'
-            (whitespace collapsed).
-    Example:
-        >>> previous = "The patient has a liver mass."
-        >>> current = "Mass was identified as a 2cm lesion."
-        >>> stitch_transcripts(previous, current)
-        "was identified as a 2cm lesion."
-    Note:
-        - The original case of words in 'current' is preserved in the output
-        - Only exact word matches (after case-insensitive, punctuation-stripped
-          comparison) are considered overlaps
-        - The function logs debug messages when stitching occurs and when
-          redundant phrase cleanup is applied
-    """
-    if not previous or not current:
-        return current
-    prev_words = previous.split()
-    curr_words = current.split()
-    if not curr_words:
-        return current
-    # Look for overlap using case-insensitive, punctuation-stripped comparison
-    search_limit = min(overlap_words, len(prev_words), len(curr_words))
-    max_overlap = 0
-    for n in range(search_limit, 0, -1):
-        # Compare stripped, lowercased versions
-        prev_compare = [strip_punct(w).lower() for w in prev_words[-n:]]
-        curr_compare = [strip_punct(w).lower() for w in curr_words[:n]]
-        if prev_compare == curr_compare:
-            max_overlap = n
-            break
-    # Remove overlapping words (from original words list to preserve original case)
-    if max_overlap > 0:
-        stitched = " ".join(curr_words[max_overlap:])
-        # Issue #40 (F-034): redundant-phrase cleanup only applies on a REAL
-        # overlap (the docstring contract) AND only when the phrase repeats
-        # content from the previous transcript — a non-overlapping chunk that
-        # merely contains a listed phrase is clinical content, not duplication.
-        # First match wins (unchanged); whitespace is collapsed after the strip.
-        for phrase in [
-            "patient presents with",
-            "patient was noted to have",
-            "was noted to have",
-            "was observed to have",
-            "assessment and plan",
-        ]:
-            if phrase in stitched and phrase in previous:
-                stitched = " ".join(stitched.replace(phrase, "").split())
-                break
-    else:
-        stitched = current
-    if stitched != current:
-        logger.debug(f"Stitched {max_overlap} words, cleaned up redundant phrase")
-    return stitched
 
 
 def _resample_to_16k(audio: np.ndarray, samplerate: int) -> np.ndarray:
@@ -3574,27 +3384,26 @@ def transcribe(
             frame path, issue #12 — skips preprocess_audio entirely).
         keep_range: (from_s, to_s) for an overlapping window: the whole window
             is decoded and only the words starting in that span are returned.
-            Windows carry their own context, so the chunk-era audio tail and
-            text stitching are skipped and VAD only gates (never trims, which
-            would shift the timestamps the span is measured in).
+            Required: a request without one is rejected as
+            INVALID_REQUEST_FORMAT. VAD only gates (never trims, which would
+            shift the timestamps the span is measured in).
         prev_tail: for a window, the previous window's last kept unit (key,
             start in this window's seconds), so a word both windows own at the
-            seam is emitted once. Ignored without keep_range.
+            seam is emitted once.
     Returns:
         Dict with text, confidence, latency_ms, or error code.
         Structure: {"text": str, "confidence": float, "latency_ms": int}
         Or error response: {"error": str, "code": str}
     """
-    global _last_audio_tail, _last_transcript
-    # Issue #15: a new dictation session (first transcription after ready, or
-    # a >2s gap since the previous request) must not inherit the previous
-    # session's audio tail — cross-session audio bled into the next transcript.
-    if _is_new_transcription_session():
-        _last_audio_tail = None
-        # Issue #40 (F-035): a new session inherits no prior-session TEXT
-        # state either — cross-session stitching could delete the new
-        # session's leading words on a boundary match.
-        _last_transcript = ""
+    # A window is decoded whole and carries its own context; there is no other
+    # decode path (the legacy tail-prepend / stitch chunk path is gone), so a
+    # request without a keep range is rejected before anything is decoded.
+    if keep_range is None:
+        return create_error_response(
+            "transcription requires a keep range (keep_from_s)",
+            error_type="INFERENCE",
+            code="INVALID_REQUEST_FORMAT",
+        )
     # ── Task 3.13: Request Tracing ───────────────────────────────────────────────
     request_id = RequestTracer.start_request(action="transcribe")
     start = time.monotonic()
@@ -3665,8 +3474,7 @@ def transcribe(
                 code="AUDIO_LOAD_FAILED",
             )
         # VAD gate — skip transcription if no speech detected
-        filtered = vad_filter(audio)
-        if filtered is None:
+        if vad_filter(audio) is None:
             _close_request(success=True)
             return {
                 "text": "",
@@ -3674,104 +3482,42 @@ def transcribe(
                 "latency_ms": request_latency_ms,
                 "backend": INFERENCE_BACKEND,
             }
-        if keep_range is not None:
-            try:
-                inference_result = _run_window_inference(
-                    audio, keep_range[0], keep_range[1], prev_tail
-                )
-            except Exception as e:
-                _close_request(success=False, error=f"Inference failed: {str(e)}")
-                logger.error(f"[transcribe] Window inference failed: {e}")
-                return create_error_response(
-                    f"Inference failed: {str(e)}",
-                    error_type="INFERENCE",
-                    code="INFERENCE_FAILED",
-                )
-            if "error" in inference_result:
-                _close_request(
-                    success=False,
-                    error=str(inference_result.get("error") or "inference failed"),
-                )
-                return inference_result
-            window_text = inference_result["text"]
-            try:
-                final_text = postprocess_results(
-                    window_text, window_starts_sentence(prev_tail)
-                )
-            except Exception as e:
-                logger.warning(f"[transcribe] Post-processing failed (non-fatal): {e}")
-                final_text = window_text
-            _close_request(success=True)
-            window_response = {
-                "text": final_text,
-                "confidence": inference_result.get("confidence"),
-                "latency_ms": request_latency_ms,
-                "backend": INFERENCE_BACKEND,
-            }
-            if "tail" in inference_result:
-                window_response["tail"] = inference_result["tail"]
-            return window_response
-        audio = filtered
-
-        # Handle audio overlap (prepends tail from previous chunk to avoid losing
-        # phonemes at chunk boundaries, e.g. "CPU" → "PU" when "C" is in prev chunk).
-        # CTC models use a smaller overlap (100ms) vs attention models (500ms) because
-        # large overlaps cause stuttering with CTC but small ones prevent boundary cuts.
-        # (_last_audio_tail's global declaration is at the top of this function,
-        # alongside the issue-15 session-boundary reset.)
-        current_audio = audio
-        if INFERENCE_BACKEND == "sherpa":
-            tail_samples = int(16000 * 0.1)  # 100ms — just enough for leading consonants
-        else:
-            tail_samples = int(16000 * 0.5)  # 500ms — attention models need more context
-        if _last_audio_tail is not None and len(_last_audio_tail) > 0:
-            audio = np.concatenate([_last_audio_tail, current_audio])
-        if len(current_audio) > tail_samples:
-            _last_audio_tail = current_audio[-tail_samples:].copy()
-        else:
-            # Audio chunk is shorter than tail_samples - don't store as tail
-            # to avoid duplicating entire chunk in next concatenation
-            _last_audio_tail = None
-        # Run inference via helper
         try:
-            inference_result = run_inference(audio)
-            if "error" in inference_result:
-                # Issue #41 (F-028): close the tracer BEFORE logging — a
-                # broken logger must not cost the request its failure record.
-                _close_request(
-                    success=False,
-                    error=str(inference_result.get("error") or "inference failed"),
-                )
-                return inference_result
-            text = inference_result["text"]
-            confidence = inference_result["confidence"]
+            inference_result = _run_window_inference(
+                audio, keep_range[0], keep_range[1], prev_tail
+            )
         except Exception as e:
             _close_request(success=False, error=f"Inference failed: {str(e)}")
-            logger.error(f"[transcribe] Inference failed: {e}")
+            logger.error(f"[transcribe] Window inference failed: {e}")
             return create_error_response(
                 f"Inference failed: {str(e)}",
                 error_type="INFERENCE",
                 code="INFERENCE_FAILED",
             )
-        # Post-process via helper
+        if "error" in inference_result:
+            _close_request(
+                success=False,
+                error=str(inference_result.get("error") or "inference failed"),
+            )
+            return inference_result
+        window_text = inference_result["text"]
         try:
-            stitched_text = stitch_transcripts(_last_transcript, text)
-            _last_transcript = text
-            final_text = postprocess_results(stitched_text)
+            final_text = postprocess_results(
+                window_text, window_starts_sentence(prev_tail)
+            )
         except Exception as e:
             logger.warning(f"[transcribe] Post-processing failed (non-fatal): {e}")
-            final_text = stitched_text if "stitched_text" in locals() else text
-            confidence = 0.0
-
-        # Update latency and complete request tracing
+            final_text = window_text
         _close_request(success=True)
-
-        return {
+        window_response = {
             "text": final_text,
-            "confidence": confidence,
+            "confidence": inference_result.get("confidence"),
             "latency_ms": request_latency_ms,
             "backend": INFERENCE_BACKEND,
         }
+        if "tail" in inference_result:
+            window_response["tail"] = inference_result["tail"]
+        return window_response
     except Exception as e:
         # FATAL escape: close the tracer (no-op when an inner arm already
         # closed) before the dispatch loop's generic handler emits the
@@ -3931,7 +3677,9 @@ def _check_dependencies() -> List[Tuple[str, str]]:
 def handle_transcribe_request(request: Dict) -> Dict:
     """Handle transcribe request.
     Args:
-        request: JSON request dict with audio_path
+        request: JSON request dict with audio_path and a keep range
+            (keep_from_s, optional keep_to_s); without one the request is
+            rejected as INVALID_REQUEST_FORMAT
     Returns:
         JSON response dict with transcription result or error
     """
@@ -3982,7 +3730,15 @@ def handle_transcribe_request(request: Dict) -> Dict:
             error_type="INFERENCE",
             code="PATH_OUTSIDE_SANDBOX",
         )
-    return transcribe(resolved_path)
+    # The keep range (and optional previous tail) ride in the same request
+    # dict as for an audio frame; transcribe() rejects a missing range.
+    keep_range, keep_error = parse_keep_range(request)
+    if keep_error is not None:
+        return {"error": keep_error, "code": "INVALID_REQUEST_FORMAT"}
+    prev_tail, tail_error = parse_prev_tail(request)
+    if tail_error is not None:
+        return {"error": tail_error, "code": "INVALID_REQUEST_FORMAT"}
+    return transcribe(resolved_path, keep_range=keep_range, prev_tail=prev_tail)
 
 
 def handle_reload_vocab_request() -> Dict:
@@ -4330,6 +4086,12 @@ def _handle_audio_frame_request(request: Dict[str, Any]) -> Dict[str, Any]:
     keep_range, keep_error = parse_keep_range(request.get("payload"))
     if keep_error is not None:
         return {"error": keep_error, "code": "INVALID_REQUEST_FORMAT"}
+    if keep_range is None:
+        # The only decode path is a window with a keep range; nothing is decoded.
+        return {
+            "error": "audio request requires a keep range (payload.keep_from_s)",
+            "code": "INVALID_REQUEST_FORMAT",
+        }
     prev_tail, tail_error = parse_prev_tail(request.get("payload"))
     if tail_error is not None:
         return {"error": tail_error, "code": "INVALID_REQUEST_FORMAT"}

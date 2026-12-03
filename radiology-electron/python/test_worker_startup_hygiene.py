@@ -17,6 +17,7 @@ test_legacy_migration_adversarial.py): this file runs inside the shared
 """
 
 import os
+import time
 from pathlib import Path
 
 import pytest
@@ -30,9 +31,15 @@ STAGED_NAMES = (
 )
 
 
-def _seed(dir_path: Path, names) -> None:
+def _seed(dir_path: Path, names, age_seconds: float = 3600.0) -> None:
+    """Write files last modified age_seconds ago. The startup sweep spares a
+    staged file younger than 60 s (a main-process save may be mid-rename, #71),
+    so debris from a killed write is modelled as an hour old by default."""
+    mtime = time.time() - age_seconds
     for name in names:
-        (dir_path / name).write_text("stale debris from a killed write", encoding="utf-8")
+        path = dir_path / name
+        path.write_text("stale debris from a killed write", encoding="utf-8")
+        os.utime(path, (mtime, mtime))
 
 
 def test_no_tmp_debris_after_startup_sweep(tmp_path, monkeypatch):

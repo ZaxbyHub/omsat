@@ -60,6 +60,23 @@ export interface VocabularyStoreOptions {
 	deps?: VocabularyDeps;
 }
 
+/**
+ * One corrections limit shared with the Python worker (MAX_CORRECTIONS in
+ * python/inference_worker.py; vocabulary-limit.test.ts pins the two equal):
+ * an add past it is refused here, and the worker applies every entry up to it.
+ */
+export const MAX_VOCABULARY_ENTRIES = 128;
+
+/** Thrown by addCorrection when a NEW term would exceed the shared limit. */
+export class VocabularyLimitError extends Error {
+	constructor() {
+		super(
+			`Vocabulary is full (${MAX_VOCABULARY_ENTRIES} corrections). Delete one before adding another.`,
+		);
+		this.name = "VocabularyLimitError";
+	}
+}
+
 export const DEFAULT_VOCABULARY: VocabularyData = {
 	version: "1.0",
 	corrections: {},
@@ -143,9 +160,9 @@ export function validateVocabularyAction(
 	return { valid: false };
 }
 
-export function createVocabularyStore(options: VocabularyStoreOptions) {
-	const { vocabPath, notifyWorker } = options;
-	const deps: VocabularyDeps = options.deps ?? {
+/** The real-filesystem seam (production default for the store and the import). */
+export function defaultVocabularyDeps(): VocabularyDeps {
+	return {
 		readTextFile(path) {
 			try {
 				return readFileSync(path, "utf8");
@@ -164,6 +181,76 @@ export function createVocabularyStore(options: VocabularyStoreOptions) {
 			}
 		},
 	};
+}
+
+export type LegacyImportResult =
+	| "imported"
+	| "target-exists"
+	| "no-legacy-file"
+	| "invalid-legacy-file"
+	| "write-failed";
+
+/**
+ * One-time import of the pre-rename vocabulary file (#71). The worker used to
+ * read %APPDATA%\radiology-electron\user_vocab.json when userData had none;
+ * it now reads only userData/user_vocab.json, so main carries an older build's
+ * corrections over: when `targetPath` is absent and `legacyPath` exists and
+ * validates (strict schema, every term 1..80 chars), it is written to
+ * `targetPath` (stage + rename). An existing target is NEVER overwritten.
+ * A legacy file past the shared limit keeps its first MAX_VOCABULARY_ENTRIES
+ * entries, exactly the ones the old worker applied.
+ */
+export function importLegacyVocabulary(options: {
+	legacyPath: string;
+	targetPath: string;
+	deps?: VocabularyDeps;
+}): LegacyImportResult {
+	const { legacyPath, targetPath } = options;
+	const deps = options.deps ?? defaultVocabularyDeps();
+	if (deps.fileExists(targetPath)) return "target-exists";
+	if (!deps.fileExists(legacyPath)) return "no-legacy-file";
+	const raw = deps.readTextFile(legacyPath);
+	if (raw === null) return "invalid-legacy-file";
+	let snapshot: VocabularySnapshot;
+	try {
+		const parsed = VocabularyResponseSchema.parse(JSON.parse(raw));
+		const termSchema = z.string().min(1).max(80);
+		const entries = Object.entries(parsed.corrections ?? {});
+		for (const [spoken, correct] of entries) {
+			termSchema.parse(spoken);
+			termSchema.parse(correct);
+		}
+		if (entries.length > MAX_VOCABULARY_ENTRIES) {
+			console.warn(
+				`[Vocabulary] Legacy file has ${entries.length} corrections; importing the first ${MAX_VOCABULARY_ENTRIES}`,
+			);
+		}
+		snapshot = {
+			version: parsed.version ?? DEFAULT_VOCABULARY.version,
+			corrections: Object.fromEntries(entries.slice(0, MAX_VOCABULARY_ENTRIES)),
+		};
+	} catch {
+		return "invalid-legacy-file";
+	}
+	const tmpPath = `${targetPath}.tmp`;
+	try {
+		deps.writeTextFile(tmpPath, JSON.stringify(snapshot, null, 2));
+		deps.renameFile(tmpPath, targetPath);
+	} catch (err) {
+		console.warn("[Vocabulary] Legacy vocabulary import failed:", err);
+		try {
+			deps.unlinkFile?.(tmpPath);
+		} catch {
+			/* nothing to clean */
+		}
+		return "write-failed";
+	}
+	return "imported";
+}
+
+export function createVocabularyStore(options: VocabularyStoreOptions) {
+	const { vocabPath, notifyWorker } = options;
+	const deps: VocabularyDeps = options.deps ?? defaultVocabularyDeps();
 
 	// In-memory cache; null means "not yet read from disk".
 	let cache: VocabularySnapshot | null = null;
@@ -261,5 +348,26 @@ export function createVocabularyStore(options: VocabularyStoreOptions) {
 		return next;
 	}
 
-	return { load, getVocabulary, mutateVocabulary };
+	/**
+	 * Adds (or replaces) one correction. A NEW term past MAX_VOCABULARY_ENTRIES
+	 * throws VocabularyLimitError before anything is written, so the saved file
+	 * and the cache stay exactly as they were.
+	 */
+	async function addCorrection(
+		spoken: string,
+		correct: string,
+	): Promise<VocabularySnapshot> {
+		return mutateVocabulary((vocab) => {
+			const corrections = vocab.corrections ?? {};
+			if (
+				!Object.hasOwn(corrections, spoken) &&
+				Object.keys(corrections).length >= MAX_VOCABULARY_ENTRIES
+			) {
+				throw new VocabularyLimitError();
+			}
+			return { ...vocab, corrections: { ...corrections, [spoken]: correct } };
+		});
+	}
+
+	return { load, getVocabulary, mutateVocabulary, addCorrection };
 }

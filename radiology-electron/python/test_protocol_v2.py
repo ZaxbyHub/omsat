@@ -17,6 +17,10 @@ from unittest.mock import patch
 import inference_worker as iw
 
 
+# Every audio request carries a keep range now (#71): the worker rejects one without.
+_KEEP = {"keep_from_s": 0}
+
+
 def _request_envelope(req_id, req_type, payload=None, **extra):
     env = {"id": req_id, "type": req_type, "payload": payload or {}, "v": 1}
     env.update(extra)
@@ -60,7 +64,7 @@ class TestEnvelopeCorrelation(unittest.TestCase):
                 wav = _make_wav_bytes([0.0] * 64)
                 iw.sys.stdin = _FakeStdin(wav)
                 try:
-                    tr_resp = iw.handle_v2_request(_request_envelope("tr-1", "transcribe-chunk", bytes=len(wav)))
+                    tr_resp = iw.handle_v2_request(_request_envelope("tr-1", "transcribe-chunk", _KEEP, bytes=len(wav)))
                 finally:
                     sys.stdin = sys.__stdin__
 
@@ -106,7 +110,7 @@ class TestBinaryFraming(unittest.TestCase):
             with patch.object(iw, "preprocess_audio", side_effect=fake_preprocess):
                 with patch.object(iw, "transcribe", side_effect=fake_transcribe):
                     resp = iw.handle_v2_request(
-                        _request_envelope("frame-1", "transcribe-chunk", bytes=len(wav))
+                        _request_envelope("frame-1", "transcribe-chunk", _KEEP, bytes=len(wav))
                     )
             # The stream must be positioned exactly at the next envelope line.
             next_line = iw.sys.stdin.buffer.readline()
@@ -143,7 +147,7 @@ class TestBinaryFraming(unittest.TestCase):
                 iw, "preprocess_audio", side_effect=ValueError("bad wav")
             ):
                 resp = iw.handle_v2_request(
-                    _request_envelope("bad-1", "transcribe-chunk", bytes=len(garbage))
+                    _request_envelope("bad-1", "transcribe-chunk", _KEEP, bytes=len(garbage))
                 )
             rest = iw.sys.stdin.buffer.read()
         finally:
@@ -200,7 +204,7 @@ class TestBinaryFraming(unittest.TestCase):
                 iw, "preprocess_audio", side_effect=ValueError("bad wav")
             ):
                 err = iw.handle_v2_request(
-                    _request_envelope("trunc-1", "transcribe-chunk", bytes=100)
+                    _request_envelope("trunc-1", "transcribe-chunk", _KEEP, bytes=100)
                 )
                 recovered = None
                 if err.get("payload", {}).get("code") in (
@@ -234,7 +238,7 @@ class TestBinaryFraming(unittest.TestCase):
                 iw, "preprocess_audio", side_effect=ValueError("bad wav")
             ):
                 err = iw.handle_v2_request(
-                    _request_envelope("trunc-2", "transcribe-chunk", bytes=100)
+                    _request_envelope("trunc-2", "transcribe-chunk", _KEEP, bytes=100)
                 )
                 recovered = iw._resync_to_envelope()
         finally:
@@ -292,14 +296,15 @@ class TestWireShapes(unittest.TestCase):
 class TestWireIntegrationAndValidation(unittest.TestCase):
     def test_audio_header_single_frame_request(self):
         """PR #28 review F1 regression: the EXACT wire shape main emits — a
-        single audio header line (type "audio", no payload key) announcing the
+        single audio header line (type "audio", payload = the keep range) announcing the
         byte count, then N raw bytes — must transcribe, not error. The removed
         transcribe-chunk preamble line used to be dispatched first and rejected
         INVALID_AUDIO_FRAME, failing every dictation."""
         samples = [0.0, 0.5, -0.5] * 32
         wav = _make_wav_bytes(samples)
-        header = json.dumps({"id": "wire-1", "type": "audio", "bytes": len(wav), "v": 1})
-        self.assertNotIn("payload", header)  # main emits no payload key
+        header = json.dumps(
+            {"id": "wire-1", "type": "audio", "bytes": len(wav), "payload": _KEEP, "v": 1}
+        )
         iw.sys.stdin = _FakeStdin(wav)
         try:
             with patch.object(

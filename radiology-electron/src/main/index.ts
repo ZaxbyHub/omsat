@@ -16,6 +16,8 @@ import {
 } from "./worker-lifecycle";
 import {
 	createVocabularyStore,
+	importLegacyVocabulary,
+	VocabularyLimitError,
 	validateVocabularyAction,
 	VocabularyActionSchema,
 	type VocabularyData,
@@ -299,7 +301,7 @@ function withErrorBoundary<A extends unknown[], T>(
 // The stale placeholder constant that used to sit here is gone: the pin of
 // record is EXPECTED_PYTHON_WORKER_HASH below, rewritten by
 // scripts/inject-worker-hash.js (PIN_PATTERN matches this exact declaration).
-const EXPECTED_PYTHON_WORKER_HASH = "4a88645f4322bb3bb607589d5acadbdc06f42291e80095f6aded64f76e9eb2ee";
+const EXPECTED_PYTHON_WORKER_HASH = "d6bff1f2ef221d20e86fa90fd9b9445197901bc40466b2c4697b8ca4ca5403db";
 
 // Helper function to verify Python worker script integrity
 async function verifyWorkerScriptIntegrity(
@@ -455,6 +457,19 @@ function getMainLogFile(): string {
 		console.log(`[Main] Logging to ${mainLogFilePath}`);
 	}
 	return mainLogFilePath;
+}
+
+// One-time import (#71): the worker now reads only userData/user_vocab.json, so
+// an older build's %APPDATA%\radiology-electron\user_vocab.json is carried
+// over when userData has none (never overwriting an existing file).
+{
+	const legacyImport = importLegacyVocabulary({
+		legacyPath: join(app.getPath("appData"), "radiology-electron", "user_vocab.json"),
+		targetPath: join(app.getPath("userData"), "user_vocab.json"),
+	});
+	if (legacyImport === "imported") {
+		console.log("[Vocabulary] Imported corrections from the legacy app-data location");
+	}
 }
 
 // Initialize vocabulary (eager startup load; mutations keep the same cache live)
@@ -1962,15 +1977,15 @@ const handleStartRecordingWithErrorBoundary = withErrorBoundary(async () => {
  *
  * @param {IpcMainInvokeEvent} event - IPC invoke event (not directly used)
  * @param {Uint8Array} audioBuffer - Audio data as Uint8Array (WAV format)
- * @param {KeepRange} [keepRange] - For an overlapping window: the span whose
- *   words this request owns (validated by the IPC handler; forwarded to the
- *   worker in the audio header payload)
+ * @param {KeepRange} keepRange - The span of the overlapping window whose
+ *   words this request owns (required; validated by the IPC handler and
+ *   forwarded to the worker in the audio header payload)
  * @returns {Promise<TranscribeResponse>} Transcription result with text, confidence, or error
  */
 async function handleTranscribe(
 	_event: IpcMainInvokeEvent,
 	audioBuffer: Uint8Array,
-	keepRange?: KeepRange,
+	keepRange: KeepRange,
 ): Promise<TranscriptionResponse> {
 	const result = await workerState.withInFlightSlot(async () => {
 		// SECURITY: Validate audio buffer size (max 100MB) — BEFORE any spawn
@@ -2061,7 +2076,7 @@ async function handleTranscribe(
 			// ChildProcess's Writable stdin.)
 			await writeToWorkerStdin(
 				worker.stdin as NodeJS.WritableStream,
-				encodeAudioHeader(pending.id, buffer.length, keepRange ? keepRangePayload(keepRange) : undefined),
+				encodeAudioHeader(pending.id, buffer.length, keepRangePayload(keepRange)),
 			);
 			await writeToWorkerStdin(worker.stdin as NodeJS.WritableStream, buffer);
 		} catch (writeErr) {
@@ -2274,11 +2289,12 @@ async function handleVocabulary(
 
 		// Atomic write + live cache + worker notification (issue #14)
 		try {
-			await vocabularyStore.mutateVocabulary((vocab) => ({
-				...vocab,
-				corrections: { ...vocab.corrections, [sanitizedSpoken]: sanitizedCorrect },
-			}));
+			await vocabularyStore.addCorrection(sanitizedSpoken, sanitizedCorrect);
 		} catch (err) {
+			if (err instanceof VocabularyLimitError) {
+				// Shared limit reached: the file is unchanged and the UI shows this.
+				return { error: err.message };
+			}
 			console.error("[Vocabulary] Failed to write vocabulary:", err);
 			return { error: "Failed to save vocabulary" };
 		}
@@ -2493,15 +2509,14 @@ app.whenReady().then(async () => {
 			console.warn("[Security] Invalid transcribeAudio input");
 			return { error: "INVALID_AUDIO" };
 		}
-		// Optional keep range for an overlapping window: exact shape only, so
-		// nothing but two numbers reaches the worker header.
-		if (keepRange !== undefined && !isKeepRange(keepRange)) {
+		// The keep range of the overlapping window is required (#71: the worker
+		// has no other decode path): exact shape only, so nothing but the
+		// range reaches the worker header.
+		if (!isKeepRange(keepRange)) {
 			console.warn("[Security] Invalid transcribeAudio keep range");
 			return { error: "INVALID_AUDIO" };
 		}
-		return keepRange === undefined
-			? await handleTranscribeWithErrorBoundary(event, audioBuffer)
-			: await handleTranscribeWithErrorBoundary(event, audioBuffer, keepRange);
+		return await handleTranscribeWithErrorBoundary(event, audioBuffer, keepRange);
 	});
 
 	// Get backend info

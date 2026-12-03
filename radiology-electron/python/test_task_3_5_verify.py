@@ -13,6 +13,10 @@ import inference_worker
 from inference_worker import transcribe, ctc_greedy_decode
 
 
+# Every transcription is a window now: a keep range is required.
+_KEEP = (0.0, float("inf"))
+
+
 class TestTranscribeFunction(unittest.TestCase):
 
     def _make_recognizer(self, transcript="test text"):
@@ -20,6 +24,12 @@ class TestTranscribeFunction(unittest.TestCase):
         after decode_streams (inference_worker.py:2752-2755)."""
         recognizer = MagicMock()
         recognizer.create_stream.return_value.result.text = transcript
+        recognizer.create_stream.return_value.result.tokens = [
+            " " + word for word in transcript.split()
+        ]
+        recognizer.create_stream.return_value.result.timestamps = [
+            0.1 * (i + 1) for i in range(len(transcript.split()))
+        ]
         return recognizer
 
     def test_model_load_failure(self):
@@ -27,7 +37,7 @@ class TestTranscribeFunction(unittest.TestCase):
         with patch('inference_worker.load_model') as mock_load_model:
             mock_load_model.side_effect = Exception("Model loading failed")
 
-            result = transcribe("test.wav")
+            result = transcribe("test.wav", keep_range=_KEEP)
 
             # Check that we get the expected error structure
             self.assertIn("error", result)
@@ -53,7 +63,7 @@ class TestTranscribeFunction(unittest.TestCase):
              patch('inference_worker._recognizer', self._make_recognizer()), \
              patch('inference_worker.preprocess_audio',
                    side_effect=Exception("Audio loading failed")):
-            result = transcribe("test.wav")
+            result = transcribe("test.wav", keep_range=_KEEP)
 
             # Check that we get the expected error structure
             self.assertIn("error", result)
@@ -67,13 +77,10 @@ class TestTranscribeFunction(unittest.TestCase):
             _recognizer=self._make_recognizer("test text"),
             _vad=False,
             _symspell=False,
-            _last_transcript='',
-            _last_audio_tail=None,
-            _last_transcription_activity=None,
         ):
             # audio_data is the preprocessed-frame path (issue #12): it skips
             # preprocess_audio entirely, so no soundfile dependency is involved
-            result = transcribe(audio_data=np.zeros(16000, dtype=np.float32))
+            result = transcribe(audio_data=np.zeros(16000, dtype=np.float32), keep_range=_KEEP)
             # Should have text, confidence, and latency (sherpa returns None
             # confidence; post-processing capitalizes the stub transcript)
             self.assertIn("text", result)
@@ -90,7 +97,7 @@ class TestTranscribeFunction(unittest.TestCase):
         # Sherpa backend (pinned by conftest): _recognizer drives readiness
         with patch('inference_worker.load_model', return_value=None), \
              patch('inference_worker._recognizer', None):
-            result = transcribe("test.wav")
+            result = transcribe("test.wav", keep_range=_KEEP)
             self.assertIn("error", result)
             self.assertEqual(result["code"], "MODEL_LOAD_FAILED")
 
@@ -100,14 +107,14 @@ class TestTranscribeFunction(unittest.TestCase):
             # tokenizer missing
             with patch('inference_worker._tokenizer', None), \
                  patch('inference_worker._model', MagicMock()):
-                result = transcribe("test.wav")
+                result = transcribe("test.wav", keep_range=_KEEP)
                 self.assertIn("error", result)
                 self.assertEqual(result["code"], "MODEL_LOAD_FAILED")
 
             # model missing
             with patch('inference_worker._tokenizer', MagicMock()), \
                  patch('inference_worker._model', None):
-                result = transcribe("test.wav")
+                result = transcribe("test.wav", keep_range=_KEEP)
                 self.assertIn("error", result)
                 self.assertEqual(result["code"], "MODEL_LOAD_FAILED")
 

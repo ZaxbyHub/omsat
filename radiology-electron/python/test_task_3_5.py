@@ -93,7 +93,7 @@ class TestTranscribeFunction(unittest.TestCase):
         with patch('inference_worker.load_model') as mock_load_model:
             mock_load_model.return_value = None
             with patch('inference_worker._recognizer', None):
-                result = transcribe("")
+                result = transcribe("", keep_range=(0.0, float("inf")))
                 self.assertIn("error", result)
                 self.assertEqual(result["code"], "MODEL_LOAD_FAILED")
 
@@ -104,14 +104,14 @@ class TestTranscribeFunction(unittest.TestCase):
                 # _tokenizer is None -> MODEL_LOAD_FAILED
                 with patch('inference_worker._tokenizer', None):
                     with patch('inference_worker._model', self.mock_model):
-                        result = transcribe("")
+                        result = transcribe("", keep_range=(0.0, float("inf")))
                         self.assertIn("error", result)
                         self.assertEqual(result["code"], "MODEL_LOAD_FAILED")
 
                 # _model is None -> MODEL_LOAD_FAILED
                 with patch('inference_worker._tokenizer', self.mock_tokenizer):
                     with patch('inference_worker._model', None):
-                        result = transcribe("")
+                        result = transcribe("", keep_range=(0.0, float("inf")))
                         self.assertIn("error", result)
                         self.assertEqual(result["code"], "MODEL_LOAD_FAILED")
 

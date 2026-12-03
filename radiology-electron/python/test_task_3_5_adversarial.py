@@ -11,6 +11,10 @@ import inference_worker
 from inference_worker import transcribe, ctc_greedy_decode
 
 
+# Every transcription is a window now: a keep range is required.
+_KEEP = (0.0, float("inf"))
+
+
 class _StubTokenizer:
     """Tokenizer stub matching the production decode call shape
     (tokens + skip_special_tokens, inference_worker.py:1713)."""
@@ -38,9 +42,6 @@ class TestTranscribeAdversarial(unittest.TestCase):
             _recognizer=recognizer,
             _vad=False,
             _symspell=False,
-            _last_transcript='',
-            _last_audio_tail=None,
-            _last_transcription_activity=None,
         )
 
     def test_malformed_audio_path_path_traversal(self):
@@ -58,7 +59,7 @@ class TestTranscribeAdversarial(unittest.TestCase):
                      patch('inference_worker._recognizer', self._make_recognizer()), \
                      patch('inference_worker.preprocess_audio',
                            side_effect=OSError(f"Failed to read audio file: {path}")):
-                    result = transcribe(path)
+                    result = transcribe(path, keep_range=_KEEP)
                     # Should return error dict, never crash
                     self.assertIn("error", result)
                     self.assertIn("code", result)
@@ -70,7 +71,7 @@ class TestTranscribeAdversarial(unittest.TestCase):
              patch('inference_worker._recognizer', self._make_recognizer()), \
              patch('inference_worker.preprocess_audio',
                    side_effect=ValueError("No audio path provided")):
-            result = transcribe("")
+            result = transcribe("", keep_range=_KEEP)
             self.assertIn("error", result)
             self.assertIn("code", result)
             self.assertEqual(result["code"], "AUDIO_LOAD_FAILED")
@@ -81,7 +82,7 @@ class TestTranscribeAdversarial(unittest.TestCase):
              patch('inference_worker._recognizer', self._make_recognizer()), \
              patch('inference_worker.preprocess_audio',
                    side_effect=ValueError("No audio path provided")):
-            result = transcribe(None)
+            result = transcribe(None, keep_range=_KEEP)
             self.assertIsInstance(result, dict)
             self.assertIn("error", result)
             self.assertIn("code", result)
@@ -105,14 +106,14 @@ class TestTranscribeAdversarial(unittest.TestCase):
         for config in test_configs:
             with self.subTest(config=config):
                 with self.assertRaises(TypeError):
-                    transcribe("dummy.wav", **config)
+                    transcribe("dummy.wav", **config, keep_range=_KEEP)
 
     def test_oversized_empty_audio(self):
         """Empty (zero-length) audio is rejected by the inference helper"""
         with self._sherpa_ready(self._make_recognizer()):
             # audio_data path skips preprocess_audio entirely (issue #12 frame
             # path) — a zero-length array reaches run_inference, which refuses it
-            result = transcribe(audio_data=np.zeros(0, dtype=np.float32))
+            result = transcribe(audio_data=np.zeros(0, dtype=np.float32), keep_range=_KEEP)
             self.assertIsInstance(result, dict)
             self.assertIn("error", result)
             self.assertIn("code", result)
@@ -121,7 +122,7 @@ class TestTranscribeAdversarial(unittest.TestCase):
     def test_single_sample_audio(self):
         """Test single-sample audio"""
         with self._sherpa_ready(self._make_recognizer()):
-            result = transcribe(audio_data=np.zeros(1, dtype=np.float32))
+            result = transcribe(audio_data=np.zeros(1, dtype=np.float32), keep_range=_KEEP)
             # Should return valid dict, not crash
             self.assertIsInstance(result, dict)
             self.assertIn("text", result)
@@ -133,7 +134,7 @@ class TestTranscribeAdversarial(unittest.TestCase):
         with self._sherpa_ready(self._make_recognizer()):
             # Very long audio (10 million samples)
             long_audio = np.full(10000000, 0.5, dtype=np.float32)
-            result = transcribe(audio_data=long_audio)
+            result = transcribe(audio_data=long_audio, keep_range=_KEEP)
             self.assertIsInstance(result, dict)
             self.assertIn("text", result)
             self.assertIn("confidence", result)
@@ -149,11 +150,8 @@ class TestTranscribeAdversarial(unittest.TestCase):
              patch('inference_worker._model', mock_model), \
              patch('inference_worker._tokenizer', _StubTokenizer()), \
              patch('inference_worker._vad', False), \
-             patch('inference_worker._symspell', False), \
-             patch('inference_worker._last_transcript', ''), \
-             patch('inference_worker._last_audio_tail', None), \
-             patch('inference_worker._last_transcription_activity', None):
-            result = transcribe(audio_data=np.zeros(16000, dtype=np.float32))
+             patch('inference_worker._symspell', False):
+            result = transcribe(audio_data=np.zeros(16000, dtype=np.float32), keep_range=_KEEP)
             # Should return valid dict with empty text and 0.0 confidence
             self.assertIsInstance(result, dict)
             self.assertEqual(result["text"], "")
@@ -181,12 +179,9 @@ class TestTranscribeAdversarial(unittest.TestCase):
                      patch('inference_worker._model', mock_model), \
                      patch('inference_worker._tokenizer', _StubTokenizer()), \
                      patch('inference_worker._vad', False), \
-                     patch('inference_worker._symspell', False), \
-                     patch('inference_worker._last_transcript', ''), \
-                     patch('inference_worker._last_audio_tail', None), \
-                     patch('inference_worker._last_transcription_activity', None):
+                     patch('inference_worker._symspell', False):
                     # This should not crash - the decoder handles NaN/Inf logits
-                    result = transcribe(audio_data=np.zeros(16000, dtype=np.float32))
+                    result = transcribe(audio_data=np.zeros(16000, dtype=np.float32), keep_range=_KEEP)
                     # Should return valid dict with text and reasonable confidence
                     self.assertIsInstance(result, dict)
                     self.assertIn("text", result)
@@ -198,7 +193,7 @@ class TestTranscribeAdversarial(unittest.TestCase):
         with patch('inference_worker.load_model') as mock_load_model:
             mock_load_model.side_effect = RuntimeError("Model loading failed")
 
-            result = transcribe("dummy.wav")
+            result = transcribe("dummy.wav", keep_range=_KEEP)
             # Should return error dict with MODEL_LOAD_FAILED code
             self.assertIn("error", result)
             self.assertIn("code", result)
@@ -210,7 +205,7 @@ class TestTranscribeAdversarial(unittest.TestCase):
              patch('inference_worker._recognizer', self._make_recognizer()), \
              patch('inference_worker.preprocess_audio',
                    side_effect=Exception("Audio loading failed")):
-            result = transcribe("dummy.wav")
+            result = transcribe("dummy.wav", keep_range=_KEEP)
             # Should return error dict with AUDIO_LOAD_FAILED code
             self.assertIn("error", result)
             self.assertIn("code", result)
@@ -221,7 +216,7 @@ class TestTranscribeAdversarial(unittest.TestCase):
         recognizer = self._make_recognizer()
         recognizer.decode_streams.side_effect = Exception("Inference failed")
         with self._sherpa_ready(recognizer):
-            result = transcribe(audio_data=np.zeros(16000, dtype=np.float32))
+            result = transcribe(audio_data=np.zeros(16000, dtype=np.float32), keep_range=_KEEP)
             # Should return error dict with INFERENCE_FAILED code
             self.assertIn("error", result)
             self.assertIn("code", result)

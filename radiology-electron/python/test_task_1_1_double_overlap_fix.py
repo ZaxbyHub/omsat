@@ -3,9 +3,8 @@ Test Task 1.1: Remove double-overlap bug fix verification.
 
 This test verifies that:
 1. run_inference() no longer references _last_audio_tail
-2. transcribe() still correctly handles _last_audio_tail overlap
-3. The call flow is correct: transcribe() → handles overlap → calls run_inference() → processes audio
-4. Test edge cases: first call (no tail), subsequent calls (with tail), short audio
+2. (removed in #71) the chunk-era tail prepend in transcribe() no longer exists;
+   every request is a keep-range window that carries its own context
 """
 
 import unittest
@@ -65,88 +64,6 @@ class TestDoubleOverlapBugFix(unittest.TestCase):
         # Verify the function doesn't use the global keyword for _last_audio_tail
         self.assertNotIn('global _last_audio_tail', run_inference_source,
             "run_inference() should not declare _last_audio_tail as global")
-
-    def test_transcribe_handles_audio_tail_overlap(self):
-        """
-        Verify transcribe() correctly handles _last_audio_tail overlap.
-        
-        The overlap logic should:
-        1. Prepend previous tail to current audio (if tail exists)
-        2. Save last 0.5s of current audio as new tail
-        """
-        transcribe_source = self.get_function_source('transcribe')
-        self.assertIsNotNone(transcribe_source,
-            "transcribe function should exist")
-        
-        # Verify _last_audio_tail IS referenced in transcribe (it should handle overlap)
-        self.assertIn('_last_audio_tail', transcribe_source,
-            "transcribe() MUST reference _last_audio_tail to handle overlap")
-        
-        # Verify global declaration exists
-        self.assertIn('global _last_audio_tail', transcribe_source,
-            "transcribe() must declare _last_audio_tail as global to modify it")
-        
-        # Verify the tail sample calculation (0.5s at 16kHz = 8000 samples)
-        self.assertIn('16000 * 0.5', transcribe_source,
-            "transcribe() should calculate tail_samples as 0.5s at 16kHz")
-
-    def test_call_flow_transcribe_then_run_inference(self):
-        """
-        Verify the correct call flow:
-        transcribe() → handles overlap → calls run_inference() → processes audio
-        
-        This ensures overlap handling happens BEFORE inference, not during.
-        """
-        transcribe_source = self.get_function_source('transcribe')
-        self.assertIsNotNone(transcribe_source,
-            "transcribe function should exist")
-        
-        lines = transcribe_source.split('\n')
-        
-        # Find where _last_audio_tail is handled (should be BEFORE run_inference call)
-        tail_handling_line = None
-        run_inference_line = None
-        
-        for i, line in enumerate(lines):
-            if '_last_audio_tail' in line and 'global' not in line:
-                tail_handling_line = i
-            if 'run_inference(' in line:
-                run_inference_line = i
-                break
-        
-        # Verify tail handling comes before run_inference
-        self.assertIsNotNone(tail_handling_line,
-            "_last_audio_tail handling should exist in transcribe()")
-        self.assertIsNotNone(run_inference_line,
-            "run_inference() call should exist in transcribe()")
-        self.assertLess(tail_handling_line, run_inference_line,
-            "Overlap handling must happen BEFORE run_inference() is called")
-
-    def test_tail_handling_logic_structure(self):
-        """
-        Verify the tail handling logic has the correct structure:
-        1. Check if _last_audio_tail exists and has content
-        2. Concatenate it with current audio
-        3. Save new tail from end of current audio
-        """
-        transcribe_source = self.get_function_source('transcribe')
-        
-        # Check for the key operations in order
-        # 1. Check for tail existence
-        self.assertIn('if _last_audio_tail is not None', transcribe_source,
-            "Should check if _last_audio_tail exists before using it")
-        
-        # 2. Check for concatenation
-        self.assertIn('np.concatenate', transcribe_source,
-            "Should use np.concatenate to prepend tail to audio")
-        
-        # 3. Check for tail extraction (saving last samples)
-        self.assertIn('current_audio[-tail_samples:]', transcribe_source,
-            "Should extract last tail_samples from current_audio")
-        
-        # 4. Check for .copy() to ensure tail is copied not referenced
-        self.assertIn('.copy()', transcribe_source,
-            "Should use .copy() to ensure tail is copied, not referenced")
 
     def test_no_double_overlap_in_openvino_path(self):
         """

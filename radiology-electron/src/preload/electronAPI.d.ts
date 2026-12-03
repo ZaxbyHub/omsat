@@ -174,7 +174,7 @@ export interface ElectronAPI {
    * }
    * ```
    */
-  transcribeAudio(audioBuffer: Uint8Array, keepRange?: KeepRange): Promise<InferenceResult>
+  transcribeAudio(audioBuffer: Uint8Array, keepRange: KeepRange): Promise<InferenceResult>
 
   // --- Vocabulary Management ---
 

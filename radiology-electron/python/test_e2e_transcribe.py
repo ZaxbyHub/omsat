@@ -62,7 +62,7 @@ def _write_silence_wav(path, seconds=0.5, rate=16000):
 
 class _StubStream:
     def __init__(self):
-        self.result = SimpleNamespace(text="")
+        self.result = SimpleNamespace(text="", tokens=[], timestamps=[])
 
     def accept_waveform(self, sample_rate, audio):
         pass
@@ -82,6 +82,9 @@ class _StubRecognizer:
     def decode_streams(self, streams):
         for stream in streams:
             stream.result.text = self.transcript
+            words = self.transcript.split()
+            stream.result.tokens = [" " + word for word in words]
+            stream.result.timestamps = [0.1 * (i + 1) for i in range(len(words))]
 
 
 def _wave_preprocess(audio_path=None, pcm_data=None):
@@ -121,7 +124,6 @@ class TestEndToEndTranscribe(unittest.TestCase):
             iw.preprocess_audio,
             iw._symspell,
             iw._vad,
-            iw._last_transcript,
         )
         # Register the restore BEFORE mutating anything, so a setUp failure
         # mid-way cannot strand mutated globals into the next test.
@@ -135,7 +137,6 @@ class TestEndToEndTranscribe(unittest.TestCase):
         # fixture down to "no speech". The transcript path stays real.
         iw._symspell = False
         iw._vad = False
-        iw._last_transcript = None
         if importlib.util.find_spec("soundfile") is None:
             iw.preprocess_audio = _wave_preprocess
 
@@ -146,7 +147,6 @@ class TestEndToEndTranscribe(unittest.TestCase):
             iw.preprocess_audio,
             iw._symspell,
             iw._vad,
-            iw._last_transcript,
         ) = self._orig
 
     def test_absolute_path_from_main_accepted(self):
@@ -156,7 +156,7 @@ class TestEndToEndTranscribe(unittest.TestCase):
         # the first character); every other stage is a no-op on it.
         canned_transcript = "No acute cardiopulmonary abnormality"
         iw._recognizer = _StubRecognizer(transcript=canned_transcript)
-        request = {"audio_path": self.wav_path}
+        request = {"audio_path": self.wav_path, "keep_from_s": 0}
         self.assertTrue(iw.validate_transcription_request(dict(request)))
         response = iw.handle_transcribe_request(dict(request))
         self.assertIsInstance(response, dict)
@@ -166,6 +166,12 @@ class TestEndToEndTranscribe(unittest.TestCase):
         # The decoded transcript flows from stream.result.text (read at
         # inference_worker.py:2755) through transcribe() into the response.
         self.assertEqual(response.get("text"), canned_transcript)
+
+    def test_request_without_keep_range_is_rejected(self):
+        """A path request with no keep range decodes nothing (one decode path)."""
+        response = iw.handle_transcribe_request({"audio_path": self.wav_path})
+        self.assertEqual(response.get("code"), "INVALID_REQUEST_FORMAT")
+        self.assertNotIn("text", response)
 
     def test_absolute_outside_base_rejected_with_sandbox_code(self):
         """Out-of-base absolute paths surface the PATH_OUTSIDE_SANDBOX code."""

@@ -58,7 +58,7 @@ class TestTranscribeFunction(unittest.TestCase):
             mock_load_model.return_value = None
             # Sherpa backend (pinned by conftest): _recognizer drives readiness
             with patch('inference_worker._recognizer', None):
-                result = transcribe("")
+                result = transcribe("", keep_range=(0.0, float("inf")))
                 self.assertIn("error", result)
                 self.assertEqual(result["code"], "MODEL_LOAD_FAILED")
 
@@ -69,14 +69,14 @@ class TestTranscribeFunction(unittest.TestCase):
                 # _tokenizer is None -> MODEL_LOAD_FAILED
                 with patch('inference_worker._tokenizer', None):
                     with patch('inference_worker._model', MagicMock()):
-                        result = transcribe("")
+                        result = transcribe("", keep_range=(0.0, float("inf")))
                         self.assertIn("error", result)
                         self.assertEqual(result["code"], "MODEL_LOAD_FAILED")
 
                 # _model is None -> MODEL_LOAD_FAILED
                 with patch('inference_worker._tokenizer', MagicMock()):
                     with patch('inference_worker._model', None):
-                        result = transcribe("")
+                        result = transcribe("", keep_range=(0.0, float("inf")))
                         self.assertIn("error", result)
                         self.assertEqual(result["code"], "MODEL_LOAD_FAILED")
 
