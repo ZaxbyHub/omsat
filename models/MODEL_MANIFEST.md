@@ -80,7 +80,11 @@ SHA256 verification against the rows above:
   the openvino_model.bin source too. `fetch-assets --url <base>` expects a
   mirror that serves every fetchable asset at its repo-relative path
   (`<base>/data/models/...`); the recorded Hugging Face repository does not
-  have that layout, so `--url` does not apply to it.
+  have that layout, so `--url` does not apply to it. CI's `real-model` job
+  downloads this file and the package's `test_wavs/0.wav` from that
+  repository at revision `780221e413159bd82fcbd728632213cdf1b2bc81` and
+  installs the model this way (see `radiology-electron/RELIABILITY.md`,
+  "What CI Checks With the Real Engine").
 - `data/models/medasr-openvino/openvino_model.bin` — no public mirror
   is known: the MedASR upstream on Hugging Face is access-gated and ships no
   OpenVINO artifacts. The golden hash pins the maintainer-side optimum

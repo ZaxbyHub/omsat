@@ -95,7 +95,7 @@ jobs:
       # The suite's import census is exactly this light set (issue #21 proved
       # green without the heavy runtime deps; they are mocked at their seams).
       - name: Install suite dependencies
-        run: pip install numpy scipy psutil pytest "symspellpy>=6.7.7"
+        run: pip install numpy scipy pytest "psutil==7.2.2" "symspellpy==6.10.2"
       - name: Test (pytest)
         run: python -m pytest --junitxml=test-results/pytest-junit.xml --basetemp=.pytest-tmp-ci
       - name: Upload test results
@@ -145,7 +145,7 @@ jobs:
           cache: pip
           cache-dependency-path: radiology-electron/python/requirements.txt
       - name: Install suite dependencies
-        run: pip install numpy scipy psutil pytest "symspellpy>=6.7.7"
+        run: pip install numpy scipy pytest "psutil==7.2.2" "symspellpy==6.10.2"
       - name: Worker-protocol wire e2e
         run: >-
           python -m pytest python/test_protocol_v2.py python/test_dispatch_stdin.py
@@ -156,6 +156,73 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: protocol-e2e-results
+          path: radiology-electron/test-results/
+
+  real-model:
+    name: real-model smoke (windows)
+    # Issue #75 (audit D-03, E-02): the one job that runs the real engine.
+    # It installs the pinned runtime requirements (what bundle-python.js
+    # installs), downloads the public MedASR int8 model and its package's test
+    # recording at build time from the source recorded in
+    # models/MODEL_MANIFEST.md (pinned to one revision), installs the model
+    # through fetch-assets (SHA-256 verified), and transcribes the recording
+    # through the real worker in the renderer's windows, asserting the exact
+    # text. The installed app never networks; this download is CI-only and
+    # nothing downloaded is committed.
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: radiology-electron
+    env:
+      MODEL_REVISION: 780221e413159bd82fcbd728632213cdf1b2bc81
+      MODEL_SHA256: 2c20f03265ee6144c566fd18b0f7bbb4f0d005d11ce9440dd641920210f4c33a
+      SMOKE_DIR: ${{ github.workspace }}/../omsat-real-model
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          # Its own cache key (the light suite jobs key on requirements.txt
+          # alone and would otherwise claim the entry without these wheels).
+          cache-dependency-path: |
+            radiology-electron/python/requirements.txt
+            .github/workflows/ci.yml
+      - name: Install pinned runtime requirements
+        run: >-
+          python -m pip install -r python/requirements.txt pytest
+          --extra-index-url https://download.pytorch.org/whl/cpu
+      - name: Cache model and test recording (keyed on the model SHA-256)
+        id: model-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.SMOKE_DIR }}
+          key: medasr-int8-${{ env.MODEL_SHA256 }}-${{ env.MODEL_REVISION }}
+      - name: Download model and test recording (build time only)
+        if: steps.model-cache.outputs.cache-hit != 'true'
+        run: |
+          $base = "https://huggingface.co/csukuangfj/sherpa-onnx-medasr-ctc-en-int8-2025-12-25/resolve/$env:MODEL_REVISION"
+          New-Item -ItemType Directory -Force -Path $env:SMOKE_DIR | Out-Null
+          curl.exe -fsSL --retry 3 -o "$env:SMOKE_DIR/model.int8.onnx" "$base/model.int8.onnx"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          curl.exe -fsSL --retry 3 -o "$env:SMOKE_DIR/0.wav" "$base/test_wavs/0.wav"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Install the model (SHA-256 verified)
+        run: node scripts/fetch-assets.js --only model.int8.onnx --from "${{ env.SMOKE_DIR }}"
+      - name: Transcribe the recording through the real worker
+        env:
+          OMSAT_REQUIRE_REAL_MODEL: '1'
+          OMSAT_SMOKE_AUDIO: ${{ env.SMOKE_DIR }}/0.wav
+        run: >-
+          python -m pytest python/test_real_model_smoke.py -v
+          --junitxml=test-results/real-model-junit.xml
+          --basetemp=.pytest-tmp-ci
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: real-model-results
           path: radiology-electron/test-results/
 
   docs-truth:

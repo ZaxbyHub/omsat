@@ -1890,7 +1890,7 @@ def _load_sherpa_model() -> None:
     except ImportError as e:
         raise RuntimeError(
             f"sherpa-onnx package not installed: {e}. "
-            f"Run: pip install sherpa-onnx>=1.12.21"
+            f"Run: pip install sherpa-onnx==1.13.8"
         ) from e
     _raw_threads = os.getenv("SHERPA_NUM_THREADS")
     # Issue #39 (F-087): a set-but-empty SHERPA_NUM_THREADS used to crash the
@@ -4229,7 +4229,7 @@ def main() -> None:
         if failed_names == {"sherpa_onnx"}:
             logger.warning(
                 "sherpa_onnx not installed — automatically falling back to openvino "
-                "backend. Install sherpa-onnx>=1.12.21 into the python-runtime to "
+                "backend. Install sherpa-onnx==1.13.8 into the python-runtime to "
                 "activate the sherpa backend."
             )
             INFERENCE_BACKEND = "openvino"

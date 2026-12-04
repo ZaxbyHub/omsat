@@ -1,0 +1,280 @@
+"""Real-model smoke test (issue #75, audit D-03 / E-02).
+
+Starts the real worker as a subprocess with the real MedASR int8 model, feeds
+it a fixed recording over the wire protocol in the same overlapping windows the
+renderer's WindowScheduler sends (20 s windows every 18 s, each owning the span
+between the overlap midpoints, with the previous window's tail for the seam),
+and asserts each window's text exactly. Nothing is mocked: a change to the
+engine, the decode path, the seam handling, the spoken-punctuation rendering or
+the default post-processing changes the text and turns this red.
+
+Inputs (provisioned at build time only; the installed app never networks):
+- data/models/medasr-onnx/model.int8.onnx, installed with
+  `npm run fetch-assets -- --only model.int8.onnx --from <dir>` after
+  downloading it from the source recorded in models/MODEL_MANIFEST.md.
+- The model package's test recording test_wavs/0.wav from the same source,
+  named by OMSAT_SMOKE_AUDIO.
+
+Without them the test skips with the reason. OMSAT_REQUIRE_REAL_MODEL=1 (set
+by the CI job) turns a missing input into a failure, so the job can never pass
+without transcribing.
+
+Runs in its own subprocess on purpose: other test modules replace
+sherpa_onnx and symspellpy in sys.modules with stubs, and an in-process run in
+the same session could transcribe through a stub.
+"""
+
+import hashlib
+import io
+import json
+import os
+import queue
+import subprocess
+import sys
+import threading
+import time
+import wave
+from pathlib import Path
+
+import pytest
+
+HERE = Path(__file__).resolve().parent
+WORKER = HERE / "inference_worker.py"
+MODEL = HERE.parent / "data" / "models" / "medasr-onnx" / "model.int8.onnx"
+# Golden hash of the model, as recorded in models/MODEL_MANIFEST.md.
+MODEL_SHA256 = "2c20f03265ee6144c566fd18b0f7bbb4f0d005d11ce9440dd641920210f4c33a"
+# test_wavs/0.wav of huggingface.co/csukuangfj/sherpa-onnx-medasr-ctc-en-int8-2025-12-25
+# at revision 780221e413159bd82fcbd728632213cdf1b2bc81: a 43.8 s, 16 kHz mono
+# CT chest report dictated with spoken punctuation.
+AUDIO_SHA256 = "f762591b44f3672e4b5b464d89912d43e12510082a8471c5fb85ec03dcb9d794"
+
+# The renderer's schedule (src/renderer/src/lib/windowScheduler.ts).
+SAMPLE_RATE = 16000
+WINDOW_SECONDS = 20
+STRIDE_SECONDS = 18
+HALF_OVERLAP_SECONDS = (WINDOW_SECONDS - STRIDE_SECONDS) / 2
+
+# What the worker returns for each window of 0.wav with the shipped defaults
+# (abbreviation and spelling stages off).
+EXPECTED_WINDOW_TEXTS = [
+    "Exam Type: CT chest PE protocol. Indication: 54-year-old female, shortness"
+    " of breath, evaluate for PE. Technique: Standard protocol. Findings:"
+    " Pulmonary vasculature: The main PA is patent. There are filling defects in"
+    " the segmental",
+    "branches of the right lower lobe, compatible with acute PE. No saddle"
+    " embolus. Lungs: No pneumothorax. Small bilateral effusions, right greater"
+    " than left.\n\nImpression:",
+    # "colon" after "Impression" starts just past the seam, so the last window
+    # opens with the mark; the renderer's joinTranscript attaches it.
+    ": Acute segmental PE, right lower lobe.",
+]
+
+STARTUP_TIMEOUT_S = 600
+REQUEST_TIMEOUT_S = 300
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _missing_input() -> str:
+    """Why the smoke cannot run, or "" when every input is present and genuine."""
+    if not MODEL.is_file():
+        return f"model not installed at {MODEL}"
+    if _sha256(MODEL) != MODEL_SHA256:
+        return f"{MODEL} does not match the golden hash in models/MODEL_MANIFEST.md"
+    audio = os.environ.get("OMSAT_SMOKE_AUDIO", "")
+    if not audio:
+        return "OMSAT_SMOKE_AUDIO does not name the test recording"
+    if not Path(audio).is_file():
+        return f"test recording not found at {audio}"
+    if _sha256(Path(audio)) != AUDIO_SHA256:
+        return f"{audio} is not the recorded test_wavs/0.wav"
+    return ""
+
+
+def _require_inputs() -> Path:
+    reason = _missing_input()
+    if reason:
+        if os.environ.get("OMSAT_REQUIRE_REAL_MODEL") == "1":
+            pytest.fail(f"OMSAT_REQUIRE_REAL_MODEL=1 but {reason}")
+        pytest.skip(reason)
+    return Path(os.environ["OMSAT_SMOKE_AUDIO"])
+
+
+def _read_pcm16(path: Path) -> bytes:
+    with wave.open(str(path), "rb") as reader:
+        assert reader.getnchannels() == 1, "test recording must be mono"
+        assert reader.getsampwidth() == 2, "test recording must be 16-bit PCM"
+        assert reader.getframerate() == SAMPLE_RATE, "test recording must be 16 kHz"
+        return reader.readframes(reader.getnframes())
+
+
+def _wav_bytes(pcm16: bytes) -> bytes:
+    """The window as the renderer sends it: a 16 kHz mono 16-bit PCM WAV."""
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as writer:
+        writer.setnchannels(1)
+        writer.setsampwidth(2)
+        writer.setframerate(SAMPLE_RATE)
+        writer.writeframes(pcm16)
+    return buffer.getvalue()
+
+
+def schedule_windows(total_samples: int):
+    """The commits WindowScheduler emits for a recording of total_samples:
+    (first_sample, end_sample, keep_from_s, keep_to_s) per window, with
+    keep_to_s None for the final window, which owns everything to the end."""
+    window = WINDOW_SECONDS * SAMPLE_RATE
+    stride = STRIDE_SECONDS * SAMPLE_RATE
+    windows = []
+    start = 0
+    while start + window <= total_samples:
+        keep_from = 0.0 if not windows else HALF_OVERLAP_SECONDS
+        windows.append((start, start + window, keep_from, STRIDE_SECONDS + HALF_OVERLAP_SECONDS))
+        start += stride
+    pending = total_samples - start
+    keep_from = 0.0 if not windows else HALF_OVERLAP_SECONDS
+    if pending > keep_from * SAMPLE_RATE:
+        windows.append((start, total_samples, keep_from, None))
+    return windows
+
+
+def test_schedule_matches_the_renderer():
+    """The schedule this test drives is the renderer's: three windows for the
+    43.8 s recording, owning [0,19), [1,19) and [1,end) of their windows."""
+    assert schedule_windows(int(43.8 * SAMPLE_RATE)) == [
+        (0, 320000, 0.0, 19.0),
+        (288000, 608000, 1.0, 19.0),
+        (576000, 700800, 1.0, None),
+    ]
+    # A recording shorter than one window is one final window owning it all.
+    assert schedule_windows(5 * SAMPLE_RATE) == [(0, 80000, 0.0, None)]
+
+
+class _Worker:
+    """The real worker over its v2 wire protocol (newline-delimited JSON
+    envelopes; an audio header announces a binary frame of `bytes` length)."""
+
+    def __init__(self, user_data: Path):
+        env = dict(os.environ)
+        env["ELECTRON_USER_DATA_PATH"] = str(user_data)
+        env["PYTHONUNBUFFERED"] = "1"
+        # The shipped defaults: sherpa backend, optional stages off.
+        for name in ("INFERENCE_BACKEND", "OMSAT_ABBREVIATIONS", "OMSAT_SPELL_CORRECT"):
+            env.pop(name, None)
+        self.proc = subprocess.Popen(
+            [sys.executable, "-u", str(WORKER)],
+            cwd=str(HERE),
+            env=env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        self.lines: "queue.Queue[bytes]" = queue.Queue()
+        self.stderr = []
+        threading.Thread(target=self._pump, args=(self.proc.stdout, self.lines.put), daemon=True).start()
+        threading.Thread(target=self._pump, args=(self.proc.stderr, self.stderr.append), daemon=True).start()
+
+    @staticmethod
+    def _pump(stream, sink):
+        for line in iter(stream.readline, b""):
+            sink(line)
+
+    def _diagnostics(self) -> str:
+        return b"".join(self.stderr[-60:]).decode("utf-8", "replace")
+
+    def next_envelope(self, deadline: float) -> dict:
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise AssertionError(f"worker timed out\n{self._diagnostics()}")
+            try:
+                line = self.lines.get(timeout=min(remaining, 1.0))
+            except queue.Empty:
+                if self.proc.poll() is not None:
+                    raise AssertionError(
+                        f"worker exited with {self.proc.returncode}\n{self._diagnostics()}"
+                    )
+                continue
+            try:
+                return json.loads(line)
+            except ValueError:
+                continue  # a non-protocol line; the protocol reader ignores these too
+
+    def wait_ready(self) -> dict:
+        deadline = time.monotonic() + STARTUP_TIMEOUT_S
+        while True:
+            envelope = self.next_envelope(deadline)
+            payload = envelope.get("payload") or {}
+            if envelope.get("type") != "event":
+                continue
+            if payload.get("kind") == "ready":
+                return payload
+            if payload.get("kind") in ("status", "backend-changed"):
+                raise AssertionError(f"worker did not start cleanly: {payload}\n{self._diagnostics()}")
+
+    def transcribe(self, req_id: str, wav: bytes, payload: dict) -> dict:
+        header = {"id": req_id, "type": "audio", "bytes": len(wav), "payload": payload, "v": 1}
+        self.proc.stdin.write(json.dumps(header).encode("utf-8") + b"\n" + wav)
+        self.proc.stdin.flush()
+        deadline = time.monotonic() + REQUEST_TIMEOUT_S
+        while True:
+            envelope = self.next_envelope(deadline)
+            if envelope.get("id") == req_id:
+                assert envelope.get("type") == "result", envelope
+                return envelope["payload"]
+
+    def close(self) -> None:
+        try:
+            if self.proc.poll() is None:
+                bye = {"id": "bye", "type": "shutdown", "payload": {}, "v": 1}
+                self.proc.stdin.write(json.dumps(bye).encode("utf-8") + b"\n")
+                self.proc.stdin.flush()
+                self.proc.stdin.close()
+                self.proc.wait(timeout=60)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        finally:
+            if self.proc.poll() is None:
+                self.proc.kill()
+                self.proc.wait(timeout=30)
+
+
+def transcribe_recording(audio: Path, user_data: Path):
+    """Each window's response for the recording, sent as the renderer sends it."""
+    pcm = _read_pcm16(audio)
+    worker = _Worker(user_data)
+    try:
+        ready = worker.wait_ready()
+        assert ready.get("backend") == "sherpa", f"worker started on {ready.get('backend')}"
+        responses = []
+        tail = None
+        for index, (first, end, keep_from, keep_to) in enumerate(schedule_windows(len(pcm) // 2)):
+            payload = {"keep_from_s": keep_from, "keep_to_s": keep_to}
+            if tail is not None:
+                payload["prev_tail_text"] = tail[0]
+                payload["prev_tail_start_s"] = tail[1]
+            response = worker.transcribe(f"window-{index}", _wav_bytes(pcm[first * 2 : end * 2]), payload)
+            assert "error" not in response, f"window {index} failed: {response}"
+            responses.append(response)
+            # useAudioRecorder.ts: the tail of a non-final window, moved into
+            # the next window's seconds.
+            tail = None
+            if response.get("tail") and keep_to is not None:
+                tail = (response["tail"]["text"], response["tail"]["start_s"] - STRIDE_SECONDS)
+        return responses
+    finally:
+        worker.close()
+
+
+def test_real_model_transcribes_the_recording_exactly(tmp_path):
+    audio = _require_inputs()
+    responses = transcribe_recording(audio, tmp_path / "userData")
+    texts = [response["text"] for response in responses]
+    assert texts == EXPECTED_WINDOW_TEXTS
+    assert all(response.get("backend") == "sherpa" for response in responses)

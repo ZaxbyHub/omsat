@@ -15,11 +15,15 @@ optimum-intel==1.27.0
 openvino==2025.4.0
 openvino-tokenizers==2025.4.0.0
 
-# sherpa-onnx dependencies (backend B — set INFERENCE_BACKEND=sherpa to activate)
-sherpa-onnx>=1.12.21
+# sherpa-onnx dependencies (the default backend; INFERENCE_BACKEND=openvino
+# selects the OpenVINO fallback above). Exact pins (issue #75): 1.13.8 is the
+# version the worker is developed and measured on; sherpa-onnx pins its core
+# package to the same version, listed here so the whole pair is visible.
+sherpa-onnx==1.13.8
+sherpa-onnx-core==1.13.8
 
 # Post-processing: clinical spell correction
-symspellpy>=6.7.7
+symspellpy==6.10.2
 
 # Thread-count derivation (inference_worker.py derive_thread_count) + dev tooling (scripts/bench_gate.py, tools/replay_load.py)
-psutil>=5.9.0
+psutil==7.2.2

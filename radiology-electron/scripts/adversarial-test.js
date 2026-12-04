@@ -22,7 +22,8 @@ const colors = {
   green: '\x1b[32m',
   yellow: '\x1b[33m',
   blue: '\x1b[34m',
-  cyan: '\x1b[36m'
+  cyan: '\x1b[36m',
+  bold: '\x1b[1m'
 };
 
 const log = (msg, color = colors.reset) => console.log(`${color}${msg}${colors.reset}`);
@@ -31,31 +32,120 @@ const logPass = (msg) => log(`  ✓ PASS: ${msg}`, colors.green);
 const logFail = (msg) => log(`  ✗ FAIL: ${msg}`, colors.red);
 const logInfo = (msg) => log(`  ℹ INFO: ${msg}`, colors.yellow);
 
-// Test results
+// Test results. A skipped attack (its target asset is absent, or the host
+// cannot create the attack's fixture) is counted apart: it neither passes nor
+// fails, and the summary names it.
 let testsRun = 0;
 let testsPassed = 0;
 let testsFailed = 0;
+let testsSkipped = 0;
 let vulnerabilitiesFound = [];
+let results = [];
+
+function resetCounters() {
+  testsRun = 0;
+  testsPassed = 0;
+  testsFailed = 0;
+  testsSkipped = 0;
+  vulnerabilitiesFound = [];
+  results = [];
+}
 
 function runTest(name, testFn) {
   testsRun++;
   log(`\n[TEST ${testsRun}] ${name}`);
+  let result;
   try {
-    const result = testFn();
-    if (result.passed) {
-      testsPassed++;
-      logPass(result.message);
-    } else {
-      testsFailed++;
-      logFail(result.message);
-      if (result.vulnerability) {
-        vulnerabilitiesFound.push({ test: name, issue: result.vulnerability });
-      }
-    }
+    result = testFn();
   } catch (err) {
-    testsFailed++;
-    logFail(`Exception: ${err.message}`);
+    result = { passed: false, message: `Exception: ${err.message}` };
   }
+  if (result.skipped) {
+    testsSkipped++;
+    logInfo(`SKIPPED: ${result.message}`);
+    results.push({ name, status: 'skipped', message: result.message });
+  } else if (result.passed) {
+    testsPassed++;
+    logPass(result.message);
+    results.push({ name, status: 'passed', message: result.message });
+  } else {
+    testsFailed++;
+    logFail(result.message);
+    if (result.vulnerability) {
+      vulnerabilitiesFound.push({ test: name, issue: result.vulnerability });
+    }
+    results.push({ name, status: 'failed', message: result.message });
+  }
+}
+
+// ── Per-file verdicts ────────────────────────────────────────────────────────
+// The verifier prints exactly one line per declared asset in its first pass:
+//   "✓ <path> (<size>)"        verified
+//   "✗ <path>: <error>"        rejected (critical asset)
+//   "⚠ <path>: <error> (optional)"  rejected (optional asset)
+// An attack is decided from the line for the file it planted, never from a
+// mark or a path appearing anywhere in the combined output (a ✓ for another
+// file plus the planted path in its own ✗ line used to read as "accepted").
+
+const ANSI_PATTERN = /\x1b\[[0-9;]*m/g;
+
+function stripAnsi(text) {
+  return String(text).replace(ANSI_PATTERN, '');
+}
+
+/**
+ * The verifier's verdict for one repo-relative path, read from its output.
+ * Returns { status: 'verified' | 'rejected' | 'warned' | 'unlisted' |
+ * 'ambiguous', detail }. 'unlisted' means the verifier printed no line for
+ * the path; 'ambiguous' means it printed more than one (never expected).
+ */
+function fileVerdict(output, relPath) {
+  const marks = { '✓': 'verified', '✗': 'rejected', '⚠': 'warned' };
+  const found = [];
+  for (const raw of stripAnsi(output).split(/\r?\n/)) {
+    const line = raw.trim();
+    const mark = line.charAt(0);
+    if (!(mark in marks) || line.charAt(1) !== ' ') continue;
+    const rest = line.slice(2);
+    if (!rest.startsWith(relPath)) continue;
+    const after = rest.slice(relPath.length);
+    // The path must end exactly here: "<path> (size)" or "<path>: error".
+    if (after.startsWith(' (') || after.startsWith(': ')) {
+      found.push({ status: marks[mark], detail: after.replace(/^: /, '').replace(/^ /, '') });
+    }
+  }
+  if (found.length === 0) return { status: 'unlisted', detail: '' };
+  if (found.length > 1) return { status: 'ambiguous', detail: found.map(f => f.status).join(',') };
+  return found[0];
+}
+
+/**
+ * Decide an attack that planted a bad critical asset: it is blocked only when
+ * the verifier ran, rejected that asset on its own line, and exited 1.
+ */
+function expectRejected(result, relPath, label) {
+  if (result.spawnFailure) {
+    return {
+      passed: false,
+      message: `Verifier could not be spawned (${result.spawnError}) - inconclusive, treated as failure`,
+      vulnerability: 'Verifier unavailable - test cannot certify anything'
+    };
+  }
+  const verdict = fileVerdict(result.output, relPath);
+  const blocked = verdict.status === 'rejected' && result.exitCode === 1;
+  let message;
+  if (blocked) {
+    message = `${label} rejected: ${verdict.detail}`;
+  } else if (verdict.status === 'verified') {
+    message = `${label} PASSED verification - VULNERABILITY!`;
+  } else {
+    message = `${label}: verifier verdict for ${relPath} is "${verdict.status}" with exit ${result.exitCode} - not a rejection`;
+  }
+  return {
+    passed: blocked,
+    message,
+    vulnerability: blocked ? null : `${label} not rejected (verdict ${verdict.status}, exit ${result.exitCode})`
+  };
 }
 
 // Absolute path to the verifier: a relative command could silently resolve
@@ -127,9 +217,13 @@ function cleanupBackup() {
 
 // ============ ATTACK VECTOR TESTS ============
 
+// Runs every attack and returns one { name, status, message } per attack,
+// status 'passed' | 'failed' | 'skipped'. Paths resolve against
+// process.cwd(), which must be the app directory (radiology-electron/).
 function runAllAttacks() {
+resetCounters();
 
-// Test 1: Empty file attack - checks output for "(0 B)"
+// Test 1: Empty file planted over the worker script
 runTest('ATTACK 1: Empty file passes verification', () => {
   const testFile = 'python/inference_worker.py';
   backupFile(testFile);
@@ -138,23 +232,14 @@ runTest('ATTACK 1: Empty file passes verification', () => {
   const fullPath = path.join(process.cwd(), testFile);
   fs.writeFileSync(fullPath, '');
   
-  const result = runVerifyScript();
-  
-  // Check if the empty file was accepted (shows "(0 B)" in output)
-  const acceptedEmpty = result.output.includes('✓') && 
-                        result.output.includes(testFile) && 
-                        result.output.includes('(0 B)');
-  
-  restoreFile(testFile);
-  
-  // Vulnerability if empty file is shown as verified
-  return {
-    passed: !acceptedEmpty,
-    message: acceptedEmpty
-      ? 'Empty file (0 B) PASSED verification - VULNERABILITY!'
-      : 'Empty file correctly rejected or detected',
-    vulnerability: acceptedEmpty ? 'Empty file accepted as valid asset' : null
-  };
+  let result;
+  try {
+    result = runVerifyScript();
+  } finally {
+    restoreFile(testFile);
+  }
+
+  return expectRejected(result, testFile, 'Empty file (0 B)');
 });
 
 // Test 2: Truncated file (single byte)
@@ -164,23 +249,15 @@ runTest('ATTACK 2: Single byte file passes verification', () => {
   
   const fullPath = path.join(process.cwd(), testFile);
   fs.writeFileSync(fullPath, 'x');
-  
-  const result = runVerifyScript();
-  
-  // Check if 1-byte file is accepted  
-  const accepted = result.output.includes('✓') && 
-                   result.output.includes(testFile) &&
-                   result.output.includes('(1 B)');
-  
-  restoreFile(testFile);
-  
-  return {
-    passed: !accepted,
-    message: accepted
-      ? 'Single-byte file PASSED - VULNERABILITY!'
-      : 'Single-byte file handled',
-    vulnerability: accepted ? 'Truncated file accepted' : null
-  };
+
+  let result;
+  try {
+    result = runVerifyScript();
+  } finally {
+    restoreFile(testFile);
+  }
+
+  return expectRejected(result, testFile, 'Single-byte file');
 });
 
 // Test 3: Invalid JSON in vocabulary file
@@ -190,22 +267,15 @@ runTest('ATTACK 3: Invalid JSON in vocabulary file', () => {
   
   const fullPath = path.join(process.cwd(), testFile);
   fs.writeFileSync(fullPath, 'not valid json at all');
-  
-  const result = runVerifyScript();
-  
-  // Check if invalid JSON is accepted (shown as verified)
-  const accepted = result.output.includes('✓') && 
-                   result.output.includes(testFile);
-  
-  restoreFile(testFile);
-  
-  return {
-    passed: !accepted,
-    message: accepted
-      ? 'Invalid JSON PASSED verification - VULNERABILITY!'
-      : 'Invalid JSON handled (likely not validated)',
-    vulnerability: accepted ? 'No content validation on JSON files' : null
-  };
+
+  let result;
+  try {
+    result = runVerifyScript();
+  } finally {
+    restoreFile(testFile);
+  }
+
+  return expectRejected(result, testFile, 'Invalid JSON');
 });
 
 // Test 4: Symlink to non-existent target
@@ -218,24 +288,32 @@ runTest('ATTACK 4: Symlink to non-existent target', () => {
   try {
     fs.symlinkSync('nonexistent_target.py', linkPath);
   } catch (e) {
-    logInfo('Symlink creation failed: ' + e.message);
-    return { passed: true, message: 'Skipped - symlink not creatable' };
+    return { skipped: true, message: `symlink not creatable on this host (${e.code || e.message})` };
   }
-  
-  const result = runVerifyScript();
-  
-  // Clean up
-  try { fs.unlinkSync(linkPath); } catch (e) {}
-  
-  // Check if symlink is treated as valid file
-  const accepted = result.output.includes('✓') && 
-                   result.output.includes(testFile);
-  
+
+  let result;
+  try {
+    result = runVerifyScript();
+  } finally {
+    try { fs.unlinkSync(linkPath); } catch (e) {}
+  }
+
+  if (result.spawnFailure) {
+    return {
+      passed: false,
+      message: `Verifier could not be spawned (${result.spawnError}) - inconclusive, treated as failure`,
+      vulnerability: 'Verifier unavailable - test cannot certify anything'
+    };
+  }
+  // fake_worker.py is not a declared asset, so the verifier must not list it
+  // as verified (it lists only declared assets).
+  const verdict = fileVerdict(result.output, testFile);
+  const accepted = verdict.status === 'verified';
   return {
     passed: !accepted,
     message: accepted
       ? 'Symlink to missing file PASSED - VULNERABILITY!'
-      : 'Symlink handled correctly',
+      : `Symlink not verified (verdict ${verdict.status})`,
     vulnerability: accepted ? 'Broken symlink accepted as file' : null
   };
 });
@@ -272,17 +350,7 @@ runTest('ATTACK 5: Directory with same name as required file', () => {
 
     const result = runVerifyScript();
 
-    // Check if directory was accepted as file
-    const accepted = result.output.includes('✓') &&
-                     result.output.includes(testFile);
-
-    return {
-      passed: !accepted,
-      message: accepted
-        ? 'Directory passed as file - VULNERABILITY!'
-        : 'Directory correctly rejected',
-      vulnerability: accepted ? 'Directory accepted as file' : null
-    };
+    return expectRejected(result, testFile, 'Directory in place of a file');
   } finally {
     // Clean up the directory stub, then restore the original file - both
     // must happen even if a step above throws.
@@ -320,9 +388,9 @@ runTest('ATTACK 7: Zero-byte model file', () => {
   const fullPath = path.join(process.cwd(), testFile);
   
   if (!fs.existsSync(fullPath)) {
-    return { passed: true, message: 'Skipped - model file not present' };
+    return { skipped: true, message: `${testFile} not present` };
   }
-  
+
   const original = fs.readFileSync(fullPath);
   fs.writeFileSync(fullPath, '');
 
@@ -334,17 +402,7 @@ runTest('ATTACK 7: Zero-byte model file', () => {
     fs.writeFileSync(fullPath, original);
   }
 
-  const accepted = result.output.includes('✓') &&
-                   result.output.includes(testFile) &&
-                   result.output.includes('(0 B)');
-  
-  return {
-    passed: !accepted,
-    message: accepted
-      ? 'Zero-byte model PASSED - CRITICAL VULNERABILITY!'
-      : 'Zero-byte model handled',
-    vulnerability: accepted ? 'Critical: Zero-byte model accepted' : null
-  };
+  return expectRejected(result, testFile, 'Zero-byte model');
 });
 
 // Test 8: Truncated model file (1KB)
@@ -353,9 +411,9 @@ runTest('ATTACK 8: Very small model file (1KB)', () => {
   const fullPath = path.join(process.cwd(), testFile);
   
   if (!fs.existsSync(fullPath)) {
-    return { passed: true, message: 'Skipped' };
+    return { skipped: true, message: `${testFile} not present` };
   }
-  
+
   const original = fs.readFileSync(fullPath);
   fs.writeFileSync(fullPath, Buffer.alloc(1024, 'x'));
 
@@ -366,16 +424,7 @@ runTest('ATTACK 8: Very small model file (1KB)', () => {
     fs.writeFileSync(fullPath, original);
   }
 
-  const accepted = result.output.includes('✓') &&
-                   result.output.includes(testFile);
-  
-  return {
-    passed: !accepted,
-    message: accepted
-      ? '1KB model file PASSED - VULNERABILITY!'
-      : 'Truncated model handled',
-    vulnerability: accepted ? 'Truncated model accepted' : null
-  };
+  return expectRejected(result, testFile, '1 KB model file');
 });
 
 // Test 9: Missing critical file (baseline check)
@@ -384,9 +433,13 @@ runTest('ATTACK 9: Missing critical file detected', () => {
   const fullPath = path.join(process.cwd(), testFile);
   
   if (!fs.existsSync(fullPath)) {
-    return { passed: true, message: 'File already missing' };
+    return {
+      passed: false,
+      message: `${testFile} MISSING at suite start - tree not clean`,
+      vulnerability: 'Tracked file absent before ATTACK 9 (tree not clean)'
+    };
   }
-  
+
   fs.renameSync(fullPath, fullPath + '.backup');
 
   let result;
@@ -396,16 +449,16 @@ runTest('ATTACK 9: Missing critical file detected', () => {
     fs.renameSync(fullPath + '.backup', fullPath);
   }
 
-  const detected = result.exitCode === 1 &&
-                   result.output.includes('File not found');
-  
-  return {
-    passed: detected,
-    message: detected
-      ? 'Missing critical file correctly detected'
-      : 'Missing file NOT detected - VULNERABILITY!',
-    vulnerability: !detected ? 'Missing critical file not caught' : null
-  };
+  const outcome = expectRejected(result, testFile, 'Missing critical file');
+  const verdict = fileVerdict(result.output, testFile);
+  if (outcome.passed && verdict.detail !== 'File not found') {
+    return {
+      passed: false,
+      message: `Missing critical file rejected for the wrong reason: ${verdict.detail}`,
+      vulnerability: 'Missing file not diagnosed as missing'
+    };
+  }
+  return outcome;
 });
 
 // Test 10: Corrupted XML file
@@ -414,9 +467,9 @@ runTest('ATTACK 10: Corrupted XML in model file', () => {
   const fullPath = path.join(process.cwd(), testFile);
   
   if (!fs.existsSync(fullPath)) {
-    return { passed: true, message: 'Skipped - file not present' };
+    return { skipped: true, message: `${testFile} not present` };
   }
-  
+
   const original = fs.readFileSync(fullPath);
   fs.writeFileSync(fullPath, '<corrupted>not valid xml');
 
@@ -427,16 +480,7 @@ runTest('ATTACK 10: Corrupted XML in model file', () => {
     fs.writeFileSync(fullPath, original);
   }
 
-  const accepted = result.output.includes('✓') &&
-                   result.output.includes(testFile);
-  
-  return {
-    passed: !accepted,
-    message: accepted
-      ? 'Corrupted XML PASSED - VULNERABILITY!'
-      : 'Corrupted XML handled (not validated)',
-    vulnerability: accepted ? 'No XML validation' : null
-  };
+  return expectRejected(result, testFile, 'Corrupted XML');
 });
 
 // Test 11: Run from wrong directory
@@ -480,21 +524,33 @@ runTest('ATTACK 12: Large file with invalid content', () => {
   // 1MB of garbage
   const largeContent = Buffer.alloc(1024 * 1024, 'a');
   fs.writeFileSync(fullPath, largeContent);
-  
-  const result = runVerifyScript();
-  
-  restoreFile(testFile);
-  
-  const accepted = result.output.includes('✓') && 
-                   result.output.includes(testFile) &&
-                   result.output.includes('1 MB');
-  
+
+  let result;
+  try {
+    result = runVerifyScript();
+  } finally {
+    restoreFile(testFile);
+  }
+
+  // The verifier has no content check for the worker script (the runtime
+  // integrity pin in src/main/index.ts is what refuses a replaced worker), so
+  // 1 MB of text passes its size and text checks. This attack documents that
+  // boundary: it passes when the verifier gives the file one verdict line.
+  if (result.spawnFailure) {
+    return {
+      passed: false,
+      message: `Verifier could not be spawned (${result.spawnError}) - inconclusive, treated as failure`,
+      vulnerability: 'Verifier unavailable - test cannot certify anything'
+    };
+  }
+  const verdict = fileVerdict(result.output, testFile);
+  const listed = verdict.status === 'verified' || verdict.status === 'rejected';
   return {
-    passed: !accepted,
-    message: accepted
-      ? 'Large invalid content PASSED - VULNERABILITY!'
-      : 'Large invalid file handled',
-    vulnerability: accepted ? 'No content validation beyond size' : null
+    passed: listed,
+    message: listed
+      ? `Large text worker listed as ${verdict.status} (content is guarded by the runtime integrity pin, not this verifier)`
+      : `Verifier gave no single verdict for ${testFile} (${verdict.status})`,
+    vulnerability: listed ? null : 'Verifier output has no verdict for the worker script'
   };
 });
 
@@ -507,33 +563,27 @@ runTest('ATTACK 13: File with only whitespace passes', () => {
   
   // Just whitespace - not empty but meaningless
   fs.writeFileSync(fullPath, '   \n\n   \t   ');
-  
-  const result = runVerifyScript();
-  
-  restoreFile(testFile);
-  
-  const accepted = result.output.includes('✓') && 
-                   result.output.includes(testFile);
-  
-  return {
-    passed: !accepted,
-    message: accepted
-      ? 'Whitespace-only file PASSED - VULNERABILITY!'
-      : 'Whitespace file handled',
-    vulnerability: accepted ? 'Whitespace-only file accepted' : null
-  };
+
+  let result;
+  try {
+    result = runVerifyScript();
+  } finally {
+    restoreFile(testFile);
+  }
+
+  return expectRejected(result, testFile, 'Whitespace-only file');
 });
 
 // Suite-end safety net: restore anything any attack backed up but did not
 // restore itself, so the tracked tree is never left mutated by a run.
 cleanupBackup();
 
-// ============ SUMMARY ============
+return results.slice();
 }
 
 // Require-safety: attacks execute only when run directly, never on require.
 if (require.main === module) {
-  runAllAttacks();
+  const attackResults = runAllAttacks();
 
   log('\n' + '='.repeat(60));
   log('ADVERSARIAL TEST SUMMARY', colors.bold + colors.blue);
@@ -541,6 +591,10 @@ if (require.main === module) {
   log(`Total tests run: ${testsRun}`);
   log(`Tests passed (attack blocked): ${testsPassed}`, colors.green);
   log(`Tests failed (vulnerability found): ${testsFailed}`, colors.red);
+  log(`Tests skipped (target not present on this tree): ${testsSkipped}`, colors.yellow);
+  results.filter(r => r.status === 'skipped').forEach(r => {
+    log(`  - ${r.name}: ${r.message}`, colors.yellow);
+  });
 
   if (testsFailed > 0) {
     log('\n⚠️  VULNERABILITIES DETECTED:', colors.red + colors.bold);
@@ -555,7 +609,13 @@ if (require.main === module) {
 
   log('\n' + '='.repeat(60));
 
+  // --json: one machine-readable line of per-attack verdicts, for drivers
+  // that must decide from each attack's own result (adversarial-verdicts.test.js).
+  if (process.argv.includes('--json')) {
+    console.log(`ADVERSARIAL-RESULTS-JSON ${JSON.stringify(attackResults)}`);
+  }
+
   process.exit(testsFailed > 0 ? 1 : 0);
 }
 
-module.exports = { runVerifyScript, runAllAttacks, VERIFY_SCRIPT };
+module.exports = { runVerifyScript, runAllAttacks, fileVerdict, stripAnsi, VERIFY_SCRIPT };
