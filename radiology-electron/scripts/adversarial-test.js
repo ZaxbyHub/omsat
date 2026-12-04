@@ -206,8 +206,9 @@ function workerContentHash(buffer) {
 }
 
 // Source with comments removed: a commented-out statement does not run.
-// (Strings are not lexed; a `//` inside a string drops the rest of that
-// line, which can only make the check below fail, never pass.)
+// (Strings are not lexed: a comment marker or brace inside a string can
+// make the check below wrong in either direction. It is a fast signal;
+// the engine-supervision.test.ts restart case is the proof.)
 function stripComments(source) {
   return source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
 }
