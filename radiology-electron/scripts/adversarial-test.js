@@ -2,18 +2,22 @@
 
 /**
  * ADVERSARIAL TESTS for verify-backend-assets.js
- * 
- * Attack vectors to test:
- * 1. Empty files - Can bypass verification?
- * 2. Truncated files - Minimal content that passes size check
- * 3. Symlink attacks - Symlinks to missing/non-files
- * 4. Path anomalies - Paths with .., special characters
- * 5. Directory masquerading - Directory instead of file
- * 6. Content validation - JSON/XML structure not validated
+ *
+ * Thirteen attacks plant a bad asset (empty, truncated, whitespace-only,
+ * invalid JSON/XML, a dangling symlink or a directory in place of a declared
+ * file, a missing file), run the verifier from the wrong directory, check that
+ * every path it judges stays inside the app directory, or replace the worker
+ * script (decided by the runtime integrity pin, which is what guards worker
+ * content). Each attack is decided from the verifier's verdict line for the
+ * file it planted, never from text anywhere in the output.
+ *
+ * Paths resolve against process.cwd(), which must be radiology-electron/.
+ * Every attack restores what it changed.
  */
 
 const fs = require('fs');
 const path = require('path');
+const { createHash } = require('crypto');
 const { execSync } = require('child_process');
 
 const colors = {
@@ -27,7 +31,6 @@ const colors = {
 };
 
 const log = (msg, color = colors.reset) => console.log(`${color}${msg}${colors.reset}`);
-const logTest = (msg) => log(`  → ${msg}`, colors.cyan);
 const logPass = (msg) => log(`  ✓ PASS: ${msg}`, colors.green);
 const logFail = (msg) => log(`  ✗ FAIL: ${msg}`, colors.red);
 const logInfo = (msg) => log(`  ℹ INFO: ${msg}`, colors.yellow);
@@ -49,6 +52,8 @@ function resetCounters() {
   testsSkipped = 0;
   vulnerabilitiesFound = [];
   results = [];
+  // A second in-process run must not restore buffers from the first.
+  for (const key of Object.keys(originalFiles)) delete originalFiles[key];
 }
 
 function runTest(name, testFn) {
@@ -177,7 +182,41 @@ function runVerifyScript(cwd = process.cwd(), options = {}) {
         spawnError: err.code
       };
     }
-    return { success: false, output: err.stdout || err.message, exitCode: err.status || 1, spawnFailure: false };
+    // A verifier killed by the timeout or a signal has no exit status; its
+    // partial output must never read as a deliberate rejection (exit 1).
+    const exitCode = typeof err.status === 'number' ? err.status : null;
+    return {
+      success: false,
+      output: err.stdout || err.message,
+      exitCode,
+      spawnFailure: false,
+      killed: exitCode === null ? (err.signal || 'no exit status') : null
+    };
+  }
+}
+
+// The worker integrity pin and its hash, exactly as main computes it
+// (src/main/index.ts verifyWorkerScriptIntegrity, scripts/inject-worker-hash.js).
+const WORKER_PIN_PATTERN = /const EXPECTED_PYTHON_WORKER_HASH\s*=\s*"([0-9a-f]{64})";/;
+function workerContentHash(buffer) {
+  if (!buffer) return null;
+  const normalized = Buffer.from(buffer).toString('utf8').replace(/\r\n/g, '\n');
+  return createHash('sha256').update(normalized).digest('hex');
+}
+
+// Tears down whatever an attack left at a path: a symlink (even a dangling
+// one, which existsSync reports as absent), a directory, or a file.
+function removeAnything(fullPath) {
+  let stats;
+  try {
+    stats = fs.lstatSync(fullPath);
+  } catch (e) {
+    return;
+  }
+  if (stats.isDirectory()) {
+    fs.rmSync(fullPath, { recursive: true, force: true });
+  } else {
+    fs.unlinkSync(fullPath);
   }
 }
 
@@ -196,11 +235,13 @@ function restoreFile(filePath) {
   const fullPath = path.join(process.cwd(), filePath);
   if (originalFiles[filePath]) {
     try {
-      // The attack may have replaced the file with a directory at the same
-      // path; clear the way before writing back or the restore itself throws
-      // (EISDIR) and the tree is left dirty.
-      if (fs.existsSync(fullPath) && fs.statSync(fullPath).isDirectory()) {
-        fs.rmSync(fullPath, { recursive: true, force: true });
+      // The attack may have replaced the file with a directory or a symlink
+      // at the same path; clear the way before writing back, or the restore
+      // throws (EISDIR) or writes through the link, and the tree is left dirty.
+      let stats = null;
+      try { stats = fs.lstatSync(fullPath); } catch (e) {}
+      if (stats && (stats.isDirectory() || stats.isSymbolicLink())) {
+        removeAnything(fullPath);
       }
       fs.writeFileSync(fullPath, originalFiles[filePath]);
     } catch (e) {
@@ -278,44 +319,44 @@ runTest('ATTACK 3: Invalid JSON in vocabulary file', () => {
   return expectRejected(result, testFile, 'Invalid JSON');
 });
 
-// Test 4: Symlink to non-existent target
+// Test 4: A dangling symlink in place of a declared file
+// Errors that mean the host cannot create symlinks at all (Windows without
+// developer mode or the privilege, filesystems without links). Any other
+// failure is a broken fixture and fails the attack.
+const SYMLINK_UNSUPPORTED = new Set(['EPERM', 'EACCES', 'ENOSYS', 'ENOTSUP', 'EOPNOTSUPP']);
+
 runTest('ATTACK 4: Symlink to non-existent target', () => {
-  const testFile = 'python/fake_worker.py';
+  const testFile = 'python/requirements.txt';
   const linkPath = path.join(process.cwd(), testFile);
-  
-  if (fs.existsSync(linkPath)) fs.unlinkSync(linkPath);
-  
-  try {
-    fs.symlinkSync('nonexistent_target.py', linkPath);
-  } catch (e) {
-    return { skipped: true, message: `symlink not creatable on this host (${e.code || e.message})` };
-  }
 
-  let result;
-  try {
-    result = runVerifyScript();
-  } finally {
-    try { fs.unlinkSync(linkPath); } catch (e) {}
-  }
-
-  if (result.spawnFailure) {
+  if (!backupFile(testFile)) {
     return {
       passed: false,
-      message: `Verifier could not be spawned (${result.spawnError}) - inconclusive, treated as failure`,
-      vulnerability: 'Verifier unavailable - test cannot certify anything'
+      message: `${testFile} MISSING at suite start - tree not clean`,
+      vulnerability: 'Tracked file absent before ATTACK 4 (tree not clean)'
     };
   }
-  // fake_worker.py is not a declared asset, so the verifier must not list it
-  // as verified (it lists only declared assets).
-  const verdict = fileVerdict(result.output, testFile);
-  const accepted = verdict.status === 'verified';
-  return {
-    passed: !accepted,
-    message: accepted
-      ? 'Symlink to missing file PASSED - VULNERABILITY!'
-      : `Symlink not verified (verdict ${verdict.status})`,
-    vulnerability: accepted ? 'Broken symlink accepted as file' : null
-  };
+
+  try {
+    removeAnything(linkPath);
+    try {
+      fs.symlinkSync('nonexistent_target.txt', linkPath);
+    } catch (e) {
+      if (SYMLINK_UNSUPPORTED.has(e.code)) {
+        return { skipped: true, message: `symlink not creatable on this host (${e.code})` };
+      }
+      return {
+        passed: false,
+        message: `Could not plant the symlink (${e.code || e.message}) - attack did not run`,
+        vulnerability: 'Symlink fixture failed for a reason other than host support'
+      };
+    }
+    const result = runVerifyScript();
+    return expectRejected(result, testFile, 'Dangling symlink in place of a file');
+  } finally {
+    try { removeAnything(linkPath); } catch (e) {}
+    restoreFile(testFile);
+  }
 });
 
 // Test 5: Directory instead of file
@@ -363,22 +404,36 @@ runTest('ATTACK 5: Directory with same name as required file', () => {
   }
 });
 
-// Test 6: Path traversal (script uses hardcoded paths)
+// Test 6: Every path the verifier judges stays inside the app directory
+// The verifier takes no path input; what could escape is its own declared
+// asset list. Every verdict line must name a relative path with no ".."
+// segment, so no declared asset can resolve outside radiology-electron/.
 runTest('ATTACK 6: Path with ../ in asset path', () => {
-  // Create file outside expected directory
-  const outsidePath = path.join(process.cwd(), '..', 'attacker_file.txt');
-  fs.writeFileSync(outsidePath, 'fake');
-  
   const result = runVerifyScript();
-  
-  // Clean up
-  try { fs.unlinkSync(outsidePath); } catch (e) {}
-  
-  // Script uses hardcoded paths - no user input path traversal
+  if (result.spawnFailure) {
+    return {
+      passed: false,
+      message: `Verifier could not be spawned (${result.spawnError}) - inconclusive, treated as failure`,
+      vulnerability: 'Verifier unavailable - test cannot certify anything'
+    };
+  }
+  const judged = [];
+  for (const raw of stripAnsi(result.output).split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!'✓✗⚠'.includes(line.charAt(0)) || line.charAt(1) !== ' ') continue;
+    const match = /^(\S+?)(?: \(|: )/.exec(line.slice(2));
+    if (match) judged.push(match[1]);
+  }
+  const escaping = judged.filter(p => path.isAbsolute(p) || p.split(/[\\/]/).includes('..'));
+  const inside = judged.length > 0 && escaping.length === 0;
   return {
-    passed: true,
-    message: 'Script uses hardcoded paths - no user input path traversal',
-    vulnerability: null
+    passed: inside,
+    message: inside
+      ? `All ${judged.length} judged paths are inside the app directory`
+      : judged.length === 0
+        ? 'Verifier printed no verdict lines - nothing to check'
+        : `Verifier judges paths outside the app directory: ${escaping.join(', ')}`,
+    vulnerability: inside ? null : 'Declared asset path escapes the app directory'
   };
 });
 
@@ -489,29 +544,20 @@ runTest('ATTACK 11: Run from parent directory', () => {
 
   const result = runVerifyScript(parentDir);
 
-  // A spawn failure (verifier missing, node missing) is a TEST ERROR, not a
-  // security pass - the old exit-code-only check counted ENOENT as "secure".
-  if (result.spawnFailure) {
+  // From the wrong directory none of the assets resolve: the worker script's
+  // own verdict line must say it was not found, and the verifier must exit 1.
+  // (A spawn failure is a test error, never a pass: expectRejected fails it.)
+  const testFile = 'python/inference_worker.py';
+  const outcome = expectRejected(result, testFile, 'Verifier run from the parent directory');
+  const verdict = fileVerdict(result.output, testFile);
+  if (outcome.passed && verdict.detail !== 'File not found') {
     return {
       passed: false,
-      message: `Verifier could not be spawned (${result.spawnError}) - inconclusive, treated as failure`,
-      vulnerability: 'Verifier unavailable - test cannot certify anything'
+      message: `Wrong-directory run rejected the worker for another reason: ${verdict.detail}`,
+      vulnerability: 'Wrong-directory run not diagnosed as missing assets'
     };
   }
-
-  // Must fail AND emit its diagnostic, proving the run actually happened.
-  const failed = result.exitCode !== 0;
-  const diagnosed = result.output.includes('VERIFICATION FAILED');
-
-  return {
-    passed: failed && diagnosed,
-    message: failed && diagnosed
-      ? 'Script fails from wrong directory with a diagnostic'
-      : !failed
-        ? 'Script accepts wrong directory'
-        : 'Script failed without its diagnostic output (untrustworthy signal)',
-    vulnerability: !failed ? 'No path validation' : !diagnosed ? 'Failure without diagnostic output' : null
-  };
+  return outcome;
 });
 
 // Test 12: Large invalid content file
@@ -532,10 +578,12 @@ runTest('ATTACK 12: Large file with invalid content', () => {
     restoreFile(testFile);
   }
 
-  // The verifier has no content check for the worker script (the runtime
-  // integrity pin in src/main/index.ts is what refuses a replaced worker), so
-  // 1 MB of text passes its size and text checks. This attack documents that
-  // boundary: it passes when the verifier gives the file one verdict line.
+  // The asset verifier checks the worker's size and that it is text, not its
+  // content, so it lists 1 MB of text as verified. What refuses a replaced
+  // worker is the runtime integrity pin: main hashes the worker (LF-normalized
+  // SHA-256) and refuses to start it unless the hash equals
+  // EXPECTED_PYTHON_WORKER_HASH in src/main/index.ts. The attack is blocked
+  // when the pin matches the real worker and does not match the planted one.
   if (result.spawnFailure) {
     return {
       passed: false,
@@ -544,13 +592,32 @@ runTest('ATTACK 12: Large file with invalid content', () => {
     };
   }
   const verdict = fileVerdict(result.output, testFile);
-  const listed = verdict.status === 'verified' || verdict.status === 'rejected';
+  let pin;
+  try {
+    const indexSource = fs.readFileSync(path.join(process.cwd(), 'src', 'main', 'index.ts'), 'utf8');
+    const match = WORKER_PIN_PATTERN.exec(indexSource);
+    pin = match ? match[1] : null;
+  } catch (e) {
+    pin = null;
+  }
+  if (!pin) {
+    return {
+      passed: false,
+      message: 'No worker integrity pin found in src/main/index.ts - the replaced worker is not refused',
+      vulnerability: 'Worker integrity pin missing'
+    };
+  }
+  const realMatches = workerContentHash(originalFiles[testFile]) === pin;
+  const plantedMatches = workerContentHash(largeContent) === pin;
+  const blocked = realMatches && !plantedMatches;
   return {
-    passed: listed,
-    message: listed
-      ? `Large text worker listed as ${verdict.status} (content is guarded by the runtime integrity pin, not this verifier)`
-      : `Verifier gave no single verdict for ${testFile} (${verdict.status})`,
-    vulnerability: listed ? null : 'Verifier output has no verdict for the worker script'
+    passed: blocked,
+    message: blocked
+      ? `Replaced worker refused by the runtime integrity pin (asset verifier verdict: ${verdict.status})`
+      : !realMatches
+        ? 'Worker integrity pin does not match the real worker (stale pin) - cannot certify the refusal'
+        : 'Planted worker matches the integrity pin - VULNERABILITY!',
+    vulnerability: blocked ? null : 'Replaced worker not refused by the integrity pin'
   };
 });
 

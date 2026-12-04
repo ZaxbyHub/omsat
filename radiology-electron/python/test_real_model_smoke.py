@@ -29,6 +29,7 @@ import io
 import json
 import os
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -146,7 +147,10 @@ def schedule_windows(total_samples: int):
 
 def test_schedule_matches_the_renderer():
     """The schedule this test drives is the renderer's: three windows for the
-    43.8 s recording, owning [0,19), [1,19) and [1,end) of their windows."""
+    43.8 s recording, owning [0,19), [1,19) and [1,end) of their windows.
+    src/renderer/__tests__/window-scheduler.test.ts pins the same tuples
+    against WindowScheduler itself, so the two sides cannot drift apart
+    silently."""
     assert schedule_windows(int(43.8 * SAMPLE_RATE)) == [
         (0, 320000, 0.0, 19.0),
         (288000, 608000, 1.0, 19.0),
@@ -156,17 +160,68 @@ def test_schedule_matches_the_renderer():
     assert schedule_windows(5 * SAMPLE_RATE) == [(0, 80000, 0.0, None)]
 
 
+SUPERVISION_TS = HERE.parent / "src" / "main" / "worker-supervision.ts"
+# Test-harness switches that are not app settings; never forwarded.
+_HARNESS_FLAGS = {"OMSAT_REQUIRE_REAL_MODEL", "OMSAT_SMOKE_AUDIO"}
+# App settings this smoke pins to the shipped defaults (sherpa backend,
+# optional post-processing stages off) by not forwarding them.
+_DEFAULTED_FLAGS = {"INFERENCE_BACKEND", "OMSAT_ABBREVIATIONS", "OMSAT_SPELL_CORRECT"}
+
+
+def _passthrough_names() -> set:
+    """The worker env allow-list, read from main's own source
+    (WORKER_ENV_PASSTHROUGH in src/main/worker-supervision.ts)."""
+    source = SUPERVISION_TS.read_text(encoding="utf-8")
+    match = re.search(r"WORKER_ENV_PASSTHROUGH[^=]*=\s*\[(.*?)\];", source, re.S)
+    assert match, f"WORKER_ENV_PASSTHROUGH not found in {SUPERVISION_TS}"
+    names = set(re.findall(r'"([^"]+)"', match.group(1)))
+    assert "PATH" in names and "SYSTEMROOT" in names, names
+    return {name.upper() for name in names}
+
+
+def worker_env(parent, user_data: Path) -> dict:
+    """The environment main gives the worker (buildWorkerEnv in
+    worker-supervision.ts plus the explicit values in index.ts): the
+    allow-listed parent variables and OMSAT_* flags, then main's explicit
+    offline and I/O settings on top."""
+    allowed = _passthrough_names()
+    env = {}
+    for key, value in parent.items():
+        upper = key.upper()
+        if upper in _HARNESS_FLAGS or upper in _DEFAULTED_FLAGS:
+            continue
+        if upper in allowed or upper.startswith("OMSAT_"):
+            env[key] = value
+    env.update({
+        "ELECTRON_USER_DATA_PATH": str(user_data),
+        "HF_HUB_OFFLINE": "1",
+        "TRANSFORMERS_OFFLINE": "1",
+        "PYTHONUNBUFFERED": "1",
+        "PYTHONUTF8": "1",
+    })
+    return env
+
+
+def test_worker_env_mirrors_main():
+    parent = {
+        "PATH": "p", "SystemRoot": "s", "OMSAT_TRACE": "1", "SECRET_TOKEN": "x",
+        "HF_HUB_OFFLINE": "0", "INFERENCE_BACKEND": "openvino",
+        "OMSAT_SPELL_CORRECT": "1", "OMSAT_REQUIRE_REAL_MODEL": "1",
+    }
+    env = worker_env(parent, Path("ud"))
+    assert env["PATH"] == "p" and env["SystemRoot"] == "s" and env["OMSAT_TRACE"] == "1"
+    assert "SECRET_TOKEN" not in env
+    assert env["HF_HUB_OFFLINE"] == "1"
+    for name in ("INFERENCE_BACKEND", "OMSAT_SPELL_CORRECT", "OMSAT_REQUIRE_REAL_MODEL"):
+        assert name not in env
+
+
 class _Worker:
-    """The real worker over its v2 wire protocol (newline-delimited JSON
+    """The real worker over its v1 wire protocol (newline-delimited JSON
     envelopes; an audio header announces a binary frame of `bytes` length)."""
 
     def __init__(self, user_data: Path):
-        env = dict(os.environ)
-        env["ELECTRON_USER_DATA_PATH"] = str(user_data)
-        env["PYTHONUNBUFFERED"] = "1"
-        # The shipped defaults: sherpa backend, optional stages off.
-        for name in ("INFERENCE_BACKEND", "OMSAT_ABBREVIATIONS", "OMSAT_SPELL_CORRECT"):
-            env.pop(name, None)
+        env = worker_env(os.environ, user_data)
         self.proc = subprocess.Popen(
             [sys.executable, "-u", str(WORKER)],
             cwd=str(HERE),
@@ -215,7 +270,9 @@ class _Worker:
                 continue
             if payload.get("kind") == "ready":
                 return payload
-            if payload.get("kind") in ("status", "backend-changed"):
+            # Anything but a clean start: a status/error report, or a backend
+            # switch or degraded-backend notice before ready.
+            if payload.get("kind") in ("status", "backend-status", "backend-changed"):
                 raise AssertionError(f"worker did not start cleanly: {payload}\n{self._diagnostics()}")
 
     def transcribe(self, req_id: str, wav: bytes, payload: dict) -> dict:
