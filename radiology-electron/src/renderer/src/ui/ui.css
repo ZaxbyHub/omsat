@@ -1,0 +1,314 @@
+/* VENDORED-FROM trainingapp@ce6b7c6 */
+/* Lumen UI primitives. Uses ONLY the new Lumen tokens (styles/lumen-tokens.css);
+   enforced by ui-token-hygiene.test.ts. Shared focus / forced-colors rules live
+   in lumen-tokens.css (.ui-focusable, .ui-selected, .ui-segmented-on, .ui-icon). */
+
+.ui-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.ui-icon { flex: none; }
+
+/* Disabled (section 3.6): label dimmed, not-allowed cursor, no hover. The cursor
+   is re-asserted with higher specificity in the "Disabled cursor" block near the end
+   of this file, because component rules below declare cursor: pointer. */
+.ui-disabled, .ui-disabled * { cursor: not-allowed; }
+.ui-disabled .ui-toggle__label, .ui-disabled .ui-toggle__desc,
+.ui-disabled .ui-radio-card__label, .ui-disabled .ui-radio-card__desc,
+.ui-segmented__item.ui-disabled { color: var(--text-disabled); }
+.ui-segmented__item.ui-disabled.ui-segmented-on { background: var(--bg-sunken); box-shadow: none; }
+
+/* ------------------------------------------------------------- Button */
+.ui-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-width: var(--target-min);
+  min-height: var(--target-primary);
+  padding: 0 var(--space-4);
+  border: 1px solid transparent;
+  border-radius: var(--r-control);
+  font-family: inherit;
+  font-size: var(--type-label-size);
+  line-height: var(--type-label-line);
+  font-weight: var(--type-label-weight);
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard);
+}
+.ui-button--sm { min-height: 32px; padding: 0 var(--space-3); }
+.ui-button--primary { background: var(--accent); color: var(--accent-fg); }
+.ui-button--primary:hover { background: var(--accent-hover); }
+.ui-button--secondary { background: var(--bg-surface); color: var(--text-primary); border-color: var(--border-control); }
+.ui-button--secondary:hover { background: var(--bg-hover); }
+.ui-button--ghost { background: transparent; color: var(--text-primary); }
+.ui-button--ghost:hover { background: var(--bg-hover); }
+.ui-button--danger { background: var(--danger); color: var(--danger-fg-on-fill); }
+.ui-button--danger:hover { filter: brightness(0.92); }
+.ui-button:active { filter: brightness(0.9); }
+.ui-button[aria-disabled="true"] { background: var(--bg-sunken); color: var(--text-disabled); border-color: var(--border-subtle); cursor: not-allowed; filter: none; }
+.ui-button[aria-busy="true"] { cursor: progress; }
+.ui-icon-button { padding: 0; width: var(--target-primary); }
+.ui-icon-button.ui-button--sm { width: 32px; }
+
+.ui-spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: var(--r-pill);
+  animation: ui-spin var(--dur-slow) linear infinite;
+}
+@keyframes ui-spin { to { transform: rotate(360deg); } }
+
+/* -------------------------------------------------------------- Layout */
+.ui-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-card);
+  padding: var(--space-4);
+  box-shadow: var(--shadow-1);
+}
+.ui-section { margin-bottom: var(--space-8); }
+.ui-section__head { display: flex; justify-content: space-between; align-items: flex-start; gap: var(--space-4); margin-bottom: var(--space-4); }
+.ui-section__title { margin: 0; font-size: var(--type-heading-size); line-height: var(--type-heading-line); font-weight: var(--type-heading-weight); color: var(--text-primary); }
+.ui-section__desc { margin: var(--space-1) 0 0; font-size: var(--type-caption-size); line-height: var(--type-caption-line); color: var(--text-secondary); }
+/* Page header (phase 3, on every page): it owns its gutter so pages with and without
+   body padding line up, and a subtle divider separates it from the page body. */
+.ui-page-header { box-sizing: border-box; flex: none; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-4); padding: var(--space-4) var(--space-6); border-bottom: 1px solid var(--border-subtle); }
+.ui-page-header__text { min-width: 0; }
+.ui-page-header__title { margin: 0; font-size: var(--type-title-size); line-height: var(--type-title-line); font-weight: var(--type-title-weight); color: var(--text-primary); }
+.ui-page-header__desc { margin: var(--space-1) 0 0; font-size: var(--type-body-size); line-height: var(--type-body-line); color: var(--text-secondary); }
+.ui-page-header__actions { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+
+.ui-empty { display: flex; flex-direction: column; align-items: center; text-align: center; gap: var(--space-2); padding: var(--space-12) var(--space-4); color: var(--text-secondary); }
+.ui-empty__icon { color: var(--text-tertiary); }
+.ui-empty__title { margin: 0; font-size: var(--type-heading-size); line-height: var(--type-heading-line); font-weight: var(--type-heading-weight); color: var(--text-primary); }
+.ui-empty__desc { margin: 0; max-width: var(--w-reading); font-size: var(--type-body-size); line-height: var(--type-body-line); }
+.ui-empty__action { margin-top: var(--space-2); }
+
+.ui-kv { margin: 0; display: grid; gap: var(--space-2); }
+.ui-kv__row { display: grid; grid-template-columns: minmax(120px, 1fr) 2fr; gap: var(--space-4); }
+.ui-kv__key { color: var(--text-secondary); font-size: var(--type-caption-size); line-height: var(--type-caption-line); }
+.ui-kv__value { margin: 0; color: var(--text-primary); font-size: var(--type-label-size); line-height: var(--type-label-line); overflow-wrap: anywhere; }
+
+/* --------------------------------------------------------------- Forms */
+.ui-field { display: flex; flex-direction: column; gap: var(--space-1); }
+.ui-field__label { font-size: var(--type-label-size); line-height: var(--type-label-line); font-weight: var(--type-label-weight); color: var(--text-primary); }
+.ui-field__help { margin: 0; font-size: var(--type-caption-size); line-height: var(--type-caption-line); color: var(--text-tertiary); }
+.ui-field__error { margin: 0; font-size: var(--type-caption-size); line-height: var(--type-caption-line); color: var(--danger); }
+
+.ui-input,
+.ui-select {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: var(--target-primary);
+  padding: 0 var(--space-3);
+  background: var(--bg-sunken);
+  color: var(--text-primary);
+  border: 1px solid var(--border-control);
+  border-radius: var(--r-control);
+  font-family: inherit;
+  font-size: var(--type-body-size);
+}
+.ui-input::placeholder { color: var(--text-placeholder); opacity: 1; }
+.ui-input[aria-invalid="true"],
+.ui-select[aria-invalid="true"] { border-color: var(--danger); }
+.ui-input:disabled,
+.ui-select:disabled { color: var(--text-disabled); cursor: not-allowed; }
+.ui-password { position: relative; display: block; }
+.ui-password__input { padding-right: calc(var(--target-primary) + var(--space-1)); }
+.ui-password > .ui-tooltip-wrap { position: absolute; top: 4px; right: 4px; }
+
+.ui-toggle { display: inline-flex; align-items: flex-start; gap: var(--space-3); cursor: pointer; position: relative; }
+.ui-toggle__text { display: flex; flex-direction: column; }
+.ui-toggle__label { font-size: var(--type-label-size); line-height: var(--type-label-line); color: var(--text-primary); }
+.ui-toggle__desc { font-size: var(--type-caption-size); line-height: var(--type-caption-line); color: var(--text-tertiary); }
+.ui-checkbox .ui-toggle__input { width: 18px; height: 18px; margin: 1px 0 0; accent-color: var(--accent); }
+/* Switch: the native checkbox stays the focus target; the track is visual. */
+.ui-switch .ui-toggle__input { position: absolute; opacity: 0; width: 40px; height: 24px; margin: 0; cursor: pointer; }
+.ui-switch__track { flex: none; width: 40px; height: 24px; box-sizing: border-box; border: 1px solid var(--border-control); border-radius: var(--r-pill); background: var(--bg-sunken); transition: background-color var(--dur-fast) var(--ease-standard); }
+.ui-switch__thumb { display: block; width: 16px; height: 16px; margin: 3px; border-radius: var(--r-pill); background: var(--border-control); transition: transform var(--dur-fast) var(--ease-standard); }
+.ui-switch .ui-toggle__input:checked + .ui-switch__track { background: var(--accent); border-color: var(--accent); }
+.ui-switch .ui-toggle__input:checked + .ui-switch__track .ui-switch__thumb { background: var(--accent-fg); transform: translateX(16px); }
+.ui-switch .ui-toggle__input:focus-visible + .ui-switch__track { outline: var(--focus-outline-width) solid var(--focus-ring); outline-offset: var(--focus-outline-offset); }
+.ui-switch .ui-toggle__input:focus-visible { outline: none; }
+.ui-switch .ui-toggle__input:disabled + .ui-switch__track { opacity: 0.5; cursor: not-allowed; }
+
+.ui-choice { margin: 0; padding: 0; border: 0; min-width: 0; }
+.ui-choice__legend { padding: 0; margin-bottom: var(--space-2); font-size: var(--type-label-size); line-height: var(--type-label-line); font-weight: var(--type-label-weight); color: var(--text-primary); }
+.ui-segmented__track { display: inline-flex; padding: 2px; gap: 2px; background: var(--bg-sunken); border: 1px solid var(--border-control); border-radius: var(--r-control); }
+.ui-segmented__item { position: relative; display: inline-flex; align-items: center; min-height: 32px; padding: 0 var(--space-3); border-radius: var(--r-control); font-size: var(--type-label-size); color: var(--text-secondary); cursor: pointer; }
+.ui-segmented__input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
+.ui-segmented__input:focus-visible { outline: none; }
+.ui-segmented__input:focus-visible + span { outline: var(--focus-outline-width) solid var(--focus-ring); outline-offset: var(--focus-outline-offset); }
+.ui-segmented__item.ui-segmented-on { background: var(--bg-raised); color: var(--text-primary); font-weight: 600; box-shadow: var(--shadow-1); }
+
+.ui-radio-cards { display: grid; gap: var(--space-2); }
+.ui-radio-card { display: flex; gap: var(--space-3); align-items: flex-start; padding: var(--space-3) var(--space-4); background: var(--bg-surface); border: 1px solid var(--border-control); border-radius: var(--r-card); cursor: pointer; }
+.ui-radio-card:hover:not(.ui-disabled) { background: var(--bg-hover); }
+.ui-radio-card.ui-selected { background: var(--bg-selected); border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
+.ui-radio-card__input { margin: 3px 0 0; accent-color: var(--accent); }
+/* A checked option that cannot be chosen (aria-disabled, so Tab still reaches it) reads as disabled. */
+.ui-radio-card__input[aria-disabled="true"] { accent-color: var(--text-disabled); }
+.ui-radio-card__text { display: flex; flex-direction: column; }
+.ui-radio-card__label { font-size: var(--type-label-size); line-height: var(--type-label-line); font-weight: var(--type-label-weight); color: var(--text-primary); }
+.ui-radio-card__desc { font-size: var(--type-caption-size); line-height: var(--type-caption-line); color: var(--text-secondary); }
+
+/* Combobox (ARIA 1.2 editable combobox + listbox popup). The list is a raised popover. */
+.ui-combobox { position: relative; display: block; }
+.ui-combobox__list { position: absolute; z-index: 1050; top: calc(100% + var(--space-1)); left: 0; right: 0; box-sizing: border-box; max-height: 240px; overflow-y: auto; margin: 0; padding: var(--space-1); list-style: none; background: var(--bg-raised); color: var(--text-primary); border: 1px solid var(--border-control); border-radius: var(--r-control); box-shadow: var(--shadow-2); }
+.ui-combobox__list[hidden] { display: none; }
+.ui-combobox__option, .ui-combobox__empty { padding: var(--space-2) var(--space-3); border-radius: var(--r-control); font-size: var(--type-body-size); line-height: var(--type-body-line); overflow-wrap: anywhere; }
+.ui-combobox__option { cursor: pointer; }
+.ui-combobox__option:hover, .ui-combobox__option--active { background: var(--bg-hover-raised); }
+.ui-combobox__option[aria-selected="true"] { font-weight: 600; }
+.ui-combobox__empty { color: var(--text-tertiary); }
+
+/* ------------------------------------------------------------ Feedback */
+.ui-badge { display: inline-flex; align-items: center; gap: var(--space-1); padding: 2px var(--space-2); border-radius: var(--r-pill); border: 1px solid transparent; font-size: var(--type-micro-size); line-height: var(--type-micro-line); font-weight: var(--type-micro-weight); }
+.ui-badge--neutral { background: var(--bg-sunken); color: var(--text-secondary); border-color: var(--border-subtle); }
+.ui-badge--accent { background: var(--bg-selected); color: var(--accent); }
+.ui-badge--success { background: var(--success-subtle); color: var(--success); }
+.ui-badge--warning { background: var(--warning-subtle); color: var(--warning); }
+.ui-badge--danger { background: var(--danger-subtle); color: var(--danger); }
+.ui-badge--info { background: var(--info-subtle); color: var(--info); }
+
+.ui-banner { display: flex; gap: var(--space-3); align-items: flex-start; padding: var(--space-3) var(--space-4); border: 1px solid var(--border-subtle); border-radius: var(--r-card); }
+.ui-banner__icon { margin-top: 2px; }
+.ui-banner__body { flex: 1; min-width: 0; }
+.ui-banner__title { margin: 0; font-size: var(--type-label-size); line-height: var(--type-label-line); font-weight: 600; }
+.ui-banner__text { font-size: var(--type-caption-size); line-height: var(--type-caption-line); color: var(--text-primary); }
+.ui-banner--success { background: var(--success-subtle); border-color: var(--success-border); color: var(--success); }
+.ui-banner--warning { background: var(--warning-subtle); border-color: var(--warning-border); color: var(--warning); }
+.ui-banner--danger { background: var(--danger-subtle); border-color: var(--danger-border); color: var(--danger); }
+.ui-banner--info { background: var(--info-subtle); border-color: var(--info-border); color: var(--info); }
+
+.ui-skeleton { display: inline-block; max-width: 100%; border-radius: var(--r-control); background: var(--bg-hover); animation: ui-pulse calc(var(--dur-slow) * 4) var(--ease-standard) infinite alternate; }
+@keyframes ui-pulse { from { opacity: 1; } to { opacity: 0.55; } }
+
+.ui-progress { height: 8px; overflow: hidden; background: var(--bg-sunken); border: 1px solid var(--border-control); border-radius: var(--r-pill); }
+.ui-progress__fill { height: 100%; background: var(--accent); transition: width var(--dur-base) var(--ease-standard); }
+.ui-progress--indeterminate .ui-progress__fill { width: 40%; animation: ui-slide calc(var(--dur-slow) * 4) var(--ease-standard) infinite alternate; }
+@keyframes ui-slide { from { margin-left: 0; } to { margin-left: 60%; } }
+
+.ui-kbd { display: inline-block; padding: 0 var(--space-1); min-width: 20px; text-align: center; font-family: var(--font-mono); font-size: var(--type-micro-size); line-height: var(--type-micro-line); font-weight: var(--type-micro-weight); color: var(--text-secondary); background: var(--bg-sunken); border: 1px solid var(--border-control); border-radius: var(--r-control); }
+
+/* ------------------------------------------------------------ Overlays */
+.ui-dialog__backdrop { position: fixed; inset: 0; z-index: 1000; display: flex; align-items: center; justify-content: center; padding: var(--space-4); background: var(--bg-canvas); background: color-mix(in srgb, var(--bg-canvas) 70%, transparent); }
+/* contained: covers the nearest positioned ancestor instead of the window; z 200 sits above page content but below the shell drawer (300), as the chat-page model gate always did. */
+.ui-dialog__backdrop--contained { position: absolute; z-index: 200; }
+/* boot: above every other dialog (first-run wizard 1000); toasts are 1200. */
+.ui-dialog__backdrop--boot { z-index: 1100; }
+.ui-dialog { box-sizing: border-box; width: 100%; max-width: 480px; max-height: 100%; overflow: auto; padding: var(--space-6); background: var(--bg-raised); color: var(--text-primary); border: 1px solid var(--border-subtle); border-radius: var(--r-overlay); box-shadow: var(--shadow-3); }
+.ui-dialog__title { margin: 0 0 var(--space-3); font-size: var(--type-heading-size); line-height: var(--type-heading-line); font-weight: var(--type-heading-weight); }
+.ui-dialog__body { font-size: var(--type-body-size); line-height: var(--type-body-line); color: var(--text-secondary); }
+.ui-dialog__footer { display: flex; justify-content: flex-end; gap: var(--space-2); margin-top: var(--space-6); }
+
+.ui-tooltip-wrap { position: relative; display: inline-flex; }
+/* z 1090: a popover anchored in page content (tooltip, above the combobox list 1050) paints over page
+   content and default dialogs, and strictly below the boot gate (1100), so the two never tie and rely
+   on DOM order. Inside a dialog the backdrop is a stacking context, so this only orders siblings there. */
+.ui-tooltip { position: absolute; z-index: 1090; top: calc(100% + var(--space-1)); left: 50%; transform: translateX(calc(-50% + var(--ui-tooltip-shift, 0px))); width: max-content; max-width: min(240px, calc(100vw - 16px)); padding: var(--space-1) var(--space-2); background: var(--bg-raised); color: var(--text-primary); border: 1px solid var(--border-control); border-radius: var(--r-control); box-shadow: var(--shadow-2); font-size: var(--type-caption-size); line-height: var(--type-caption-line); }
+
+.ui-tooltip--end { top: 50%; left: calc(100% + var(--space-2)); transform: translateY(-50%); }
+/* WCAG 1.4.13 hoverable: a transparent bridge covers the gap between trigger and tooltip so the
+   pointer can cross it without leaving the wrapper (the tooltip only exists while shown, so the
+   bridge never blocks clicks on anything when hidden). */
+.ui-tooltip::before { content: ''; position: absolute; left: 0; right: 0; top: calc(-1 * var(--space-1)); height: var(--space-1); }
+.ui-tooltip--top::before { top: auto; bottom: calc(-1 * var(--space-1)); }
+.ui-tooltip--end::before { top: 0; bottom: 0; left: calc(-1 * var(--space-2)); right: auto; width: var(--space-2); height: auto; }
+/* Above the trigger; keeps the centred transform and --ui-tooltip-shift of the default. */
+.ui-tooltip--top { top: auto; bottom: calc(100% + var(--space-1)); }
+
+.ui-tabs__list { display: flex; gap: var(--space-1); border-bottom: 1px solid var(--border-subtle); overflow-x: auto; }
+.ui-tabs__tab { min-height: var(--target-primary); padding: 0 var(--space-4); background: transparent; color: var(--text-secondary); border: 0; border-bottom: 3px solid transparent; font-family: inherit; font-size: var(--type-label-size); font-weight: var(--type-label-weight); cursor: pointer; }
+.ui-tabs__tab:hover:not([aria-disabled="true"]) { background: var(--bg-hover); color: var(--text-primary); }
+.ui-tabs__tab.ui-selected { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
+.ui-tabs__tab[aria-disabled="true"] { color: var(--text-disabled); cursor: not-allowed; }
+.ui-tabs__panel { padding: var(--space-4) 0; }
+.ui-tabs__panel[hidden] { display: none; }
+
+/* ------------------------------------------------------------ AppShell */
+/* Sidebar 260px, rail 64px (> 768px); overlay drawer + top bar at <= 768px
+   (design-language.md sections 3.5 and 5). <main> is the only page scroller. */
+.ui-shell { display: flex; width: 100%; height: 100dvh; overflow: hidden; background: var(--bg-canvas); color: var(--text-primary); }
+.ui-shell__sidebar { box-sizing: border-box; flex: none; display: flex; flex-direction: column; width: 260px; height: 100%; min-height: 0; background: var(--bg-surface); border-right: 1px solid var(--border-subtle); }
+.ui-shell--collapsed .ui-shell__sidebar { width: 64px; }
+.ui-shell__sidebar[hidden] { display: none; }
+.ui-shell__main { flex: 1; min-width: 0; min-height: 0; overflow: auto; background: var(--bg-canvas); }
+/* Programmatic focus target after drawer navigation (tabindex is removed on blur). */
+.ui-shell__main:focus { outline: none; }
+
+.ui-shell__head { box-sizing: border-box; flex: none; display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); min-height: 56px; padding: var(--space-2) var(--space-3) var(--space-2) var(--space-4); }
+.ui-shell--collapsed .ui-shell__head { flex-direction: column; justify-content: center; padding: var(--space-3) 0; }
+.ui-shell__brand { display: inline-flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.ui-shell__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--type-heading-size); line-height: var(--type-heading-line); font-weight: var(--type-heading-weight); color: var(--text-primary); }
+.ui-shell__mark { flex: none; display: block; }
+.ui-shell__mark-tile { fill: var(--accent); }
+.ui-shell__mark-glyph { color: var(--accent-fg); }
+
+.ui-shell__nav { flex: none; padding: var(--space-2) var(--space-3); }
+.ui-shell__nav-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-1); }
+.ui-shell--collapsed .ui-shell__nav-list > li { display: flex; justify-content: center; }
+.ui-shell__nav-item { position: relative; box-sizing: border-box; display: flex; align-items: center; gap: var(--space-3); width: 100%; min-height: var(--target-primary); padding: 0 var(--space-3); border: 0; border-radius: var(--r-control); background: transparent; color: var(--text-secondary); font-family: inherit; font-size: var(--type-label-size); line-height: var(--type-label-line); font-weight: var(--type-label-weight); text-align: left; cursor: pointer; }
+.ui-shell__nav-item:hover { background: var(--bg-hover); color: var(--text-primary); }
+/* Active: tint + accent text + 3px accent indicator (never color alone). */
+.ui-shell__nav-item.ui-selected { background: var(--bg-selected); color: var(--accent); font-weight: 600; }
+.ui-shell__nav-item.ui-selected::before { content: ""; position: absolute; left: 0; top: var(--space-2); bottom: var(--space-2); width: 3px; border-radius: var(--r-pill); background: var(--accent); }
+.ui-shell--collapsed .ui-shell__nav-item { justify-content: center; width: var(--target-primary); padding: 0; }
+.ui-shell__nav-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.ui-shell__topbar { box-sizing: border-box; flex: none; display: flex; align-items: center; gap: var(--space-2); min-height: 56px; padding: 0 var(--space-4) 0 var(--space-2); background: var(--bg-surface); border-bottom: 1px solid var(--border-subtle); }
+.ui-shell--drawer { flex-direction: column; }
+.ui-shell--drawer .ui-shell__sidebar { position: fixed; top: 0; bottom: 0; left: 0; z-index: 300; width: min(300px, calc(100vw - 48px)); height: auto; box-shadow: var(--shadow-3); }
+.ui-shell__scrim { position: fixed; inset: 0; z-index: 299; background: var(--bg-canvas); background: color-mix(in srgb, var(--bg-canvas) 70%, transparent); }
+
+/* Disabled cursor: component rules above declare cursor: pointer on the item and its
+   native input, so these need MORE specificity than any of them (see ui-disabled.test.ts). */
+.ui-toggle.ui-disabled, .ui-toggle.ui-disabled *,
+.ui-radio-card.ui-disabled, .ui-radio-card.ui-disabled *,
+.ui-segmented__item.ui-disabled, .ui-segmented__item.ui-disabled * { cursor: not-allowed; }
+.ui-segmented__item.ui-disabled.ui-segmented-on { color: var(--text-disabled); }
+
+/* Reduced motion (section 3.4): collapsing --dur-* to ~0 would make infinite
+   animations flicker at ~250 Hz, so they are removed outright. aria-busy on
+   Button remains the loading cue. */
+@media (prefers-reduced-motion: reduce) {
+  .ui-spinner,
+  .ui-skeleton,
+  .ui-progress--indeterminate .ui-progress__fill { animation: none; }
+}
+
+@media (forced-colors: active) {
+  /* .ui-selected's 2px border in lumen-tokens.css must not be overridden here. */
+  .ui-tabs__tab.ui-selected { border-bottom-color: Highlight; }
+  /* Same specificity as the base border; restate the full 2px width from section 3.7
+     so it does not depend on stylesheet order. */
+  .ui-radio-card.ui-selected { border: 2px solid Highlight; box-shadow: none; }
+  .ui-switch .ui-toggle__input:checked + .ui-switch__track { border-color: Highlight; }
+  .ui-button[aria-disabled="true"] { color: GrayText; border-color: GrayText; }
+  .ui-radio-card__input[aria-disabled="true"] { accent-color: GrayText; }
+  .ui-banner, .ui-badge, .ui-progress { border: 1px solid CanvasText; }
+  .ui-combobox__option--active { outline: 2px solid Highlight; outline-offset: -2px; }
+  .ui-progress__fill { background: Highlight; }
+  /* Shell: the active indicator and the mark must survive forced colors. */
+  .ui-shell__nav-item.ui-selected::before { background: Highlight; }
+  .ui-shell__sidebar, .ui-shell__topbar, .ui-page-header { border-color: CanvasText; }
+  .ui-shell__mark-tile { fill: CanvasText; }
+  .ui-shell__mark-glyph { color: Canvas; }
+}
+
+@media (max-width: 500px) {
+  .ui-kv__row { grid-template-columns: 1fr; gap: 0; }
+  .ui-page-header { padding: var(--space-3) var(--space-4); }
+  .ui-page-header__actions { width: 100%; }
+}
