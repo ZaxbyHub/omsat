@@ -184,16 +184,9 @@ def worker_env(parent, user_data: Path) -> dict:
     worker-supervision.ts plus the explicit values in index.ts): the
     allow-listed parent variables and OMSAT_* flags, then main's explicit
     offline and I/O settings on top."""
-    allowed = _passthrough_names()
-    env = {}
-    for key, value in parent.items():
-        upper = key.upper()
-        if upper in _HARNESS_FLAGS or upper in _DEFAULTED_FLAGS:
-            continue
-        if upper in allowed or upper.startswith("OMSAT_"):
-            env[key] = value
     threads = str(_derived_threads(parent))
-    env.update({
+    sherpa = _get(parent, "SHERPA_NUM_THREADS")
+    explicit = {
         "ELECTRON_USER_DATA_PATH": str(user_data),
         "HF_HUB_OFFLINE": "1",
         "TRANSFORMERS_OFFLINE": "1",
@@ -209,9 +202,21 @@ def worker_env(parent, user_data: Path) -> dict:
         # shipped default.
         "INFERENCE_BACKEND": "sherpa",
         "OMSAT_NUM_THREADS": threads,
-        # An explicit SHERPA_NUM_THREADS still wins (index.ts, F-087).
-        "SHERPA_NUM_THREADS": _get(parent, "SHERPA_NUM_THREADS") or threads,
-    })
+        # An explicit SHERPA_NUM_THREADS still wins, even when empty
+        # (index.ts uses ??, F-087).
+        "SHERPA_NUM_THREADS": sherpa if sherpa is not None else threads,
+    }
+    explicit_upper = {key.upper() for key in explicit}
+    allowed = _passthrough_names()
+    env = {}
+    for key, value in parent.items():
+        upper = key.upper()
+        # buildWorkerEnv: an explicit key replaces every parent spelling of it.
+        if upper in explicit_upper or upper in _HARNESS_FLAGS or upper in _DEFAULTED_FLAGS:
+            continue
+        if upper in allowed or upper.startswith("OMSAT_"):
+            env[key] = value
+    env.update(explicit)
     return env
 
 
@@ -252,6 +257,13 @@ def test_worker_env_mirrors_main():
     pinned = worker_env({"OMSAT_NUM_THREADS": "3", "SHERPA_NUM_THREADS": "1"}, Path("ud"))
     assert pinned["OMP_NUM_THREADS"] == "3" and pinned["SHERPA_NUM_THREADS"] == "1"
     assert worker_env({"OMSAT_NUM_THREADS": "3.7"}, Path("ud"))["OMP_NUM_THREADS"] == expected
+    # An explicitly empty SHERPA_NUM_THREADS is forwarded as is (main's ??),
+    # and an explicit key replaces every parent spelling of it.
+    assert worker_env({"SHERPA_NUM_THREADS": ""}, Path("ud"))["SHERPA_NUM_THREADS"] == ""
+    mixed = worker_env({"omsat_num_threads": "5", "hf_hub_offline": "0"}, Path("ud"))
+    assert [k for k in mixed if k.upper() == "OMSAT_NUM_THREADS"] == ["OMSAT_NUM_THREADS"]
+    assert mixed["OMSAT_NUM_THREADS"] == "5"
+    assert [k for k in mixed if k.upper() == "HF_HUB_OFFLINE"] == ["HF_HUB_OFFLINE"]
 
 
 class _Worker:

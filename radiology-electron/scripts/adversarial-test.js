@@ -205,20 +205,45 @@ function workerContentHash(buffer) {
   return createHash('sha256').update(normalized).digest('hex');
 }
 
-// True when main's invalid-script branch aborts the spawn (a `return;` inside
-// the balanced-brace body of `if (!isScriptValid) {`).
-function invalidScriptBranchReturns(source) {
-  const start = source.indexOf('if (!isScriptValid) {');
-  if (start < 0) return false;
+// The body of the balanced-brace block that opens with `opener`, with
+// comments removed (a commented-out statement does not run), or null when
+// the opener is absent or unbalanced.
+function blockBody(source, opener) {
+  const start = source.indexOf(opener);
+  if (start < 0) return null;
   let depth = 0;
   for (let end = start; end < source.length; end++) {
     if (source[end] === '{') depth++;
     else if (source[end] === '}') {
       depth--;
-      if (depth === 0) return source.slice(start, end + 1).includes('return;');
+      if (depth === 0) {
+        return source.slice(start + opener.length, end)
+          .replace(/\/\*[\s\S]*?\*\//g, '')
+          .replace(/\/\/[^\n]*/g, '');
+      }
     }
   }
-  return false;
+  return null;
+}
+
+// What main must do for the worker pin to refuse a replaced worker
+// (src/main/index.ts): the spawn routine verifies the script it resolved,
+// a hash mismatch makes the check return false, and an invalid script
+// aborts the spawn. Returns the missing pieces (empty when all hold).
+function missingPinEnforcement(source) {
+  const missing = [];
+  if (!source.includes('const isScriptValid = await verifyWorkerScriptIntegrity(scriptPath);')) {
+    missing.push('spawn verifies the worker');
+  }
+  const mismatch = blockBody(source, 'if (hash !== EXPECTED_PYTHON_WORKER_HASH) {');
+  if (mismatch === null || !mismatch.includes('return false;') || /return\s+true/.test(mismatch)) {
+    missing.push('a hash mismatch returns false');
+  }
+  const invalid = blockBody(source, 'if (!isScriptValid) {');
+  if (invalid === null || !/\breturn;/.test(invalid)) {
+    missing.push('an invalid worker aborts the spawn');
+  }
+  return missing;
 }
 
 // Tears down whatever an attack left at a path: a symlink (even a dangling
@@ -629,11 +654,7 @@ runTest('ATTACK 12: Large file with invalid content', () => {
   // verifies the script it resolved, a mismatch fails the check, and the
   // invalid-script branch returns before spawning. (The same anchors are
   // pinned in src/main/__tests__/worker-integrity-hash.adversarial.test.ts.)
-  const enforcement = [
-    'await verifyWorkerScriptIntegrity(scriptPath);',
-    'if (hash !== EXPECTED_PYTHON_WORKER_HASH) {',
-  ].filter(anchor => !indexSource.includes(anchor));
-  if (!invalidScriptBranchReturns(indexSource)) enforcement.push('if (!isScriptValid) { ... return; }');
+  const enforcement = missingPinEnforcement(indexSource);
   if (enforcement.length > 0) {
     return {
       passed: false,

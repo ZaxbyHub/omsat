@@ -225,6 +225,18 @@ describe('adversarial asset suite verdicts (issue #75)', () => {
       const ret = src.indexOf('return;', start);
       return src.slice(0, ret) + '/* no abort */' + src.slice(ret + 'return;'.length);
     }],
+    ['the abort is commented out', (src) => {
+      const start = src.indexOf('if (!isScriptValid) {');
+      const ret = src.indexOf('return;', start);
+      return src.slice(0, ret) + '// return;' + src.slice(ret + 'return;'.length);
+    }],
+    ['the hash comparison is removed', (src) =>
+      src.replace('if (hash !== EXPECTED_PYTHON_WORKER_HASH) {', 'if (false) {')],
+    ['a hash mismatch is accepted', (src) => {
+      const start = src.indexOf('if (hash !== EXPECTED_PYTHON_WORKER_HASH) {');
+      const ret = src.indexOf('return false;', start);
+      return src.slice(0, ret) + 'return true;' + src.slice(ret + 'return false;'.length);
+    }],
   ])('ATTACK 12 is red when %s', { timeout: 300_000 }, (_label, mutate) => {
     const app = makeIsolatedTree();
     const indexTs = path.join(app, 'src', 'main', 'index.ts');
@@ -246,12 +258,12 @@ describe('adversarial asset suite verdicts (issue #75)', () => {
     const src = fs.readFileSync(verifier, 'utf8');
     const anchor = "{ path: 'python/requirements.txt', type: 'requirements' }";
     expect(src).toContain(anchor);
-    fs.writeFileSync(verifier, src.replace(anchor, `${anchor},\n      { path: '../escape.txt', type: 'requirements' }`));
+    fs.writeFileSync(verifier, src.replace(anchor, `${anchor},\n      { path: 'python/../../escape.txt', type: 'requirements' }`));
 
     const { status, results } = runSuite(app);
     const attack6 = results.find((r) => r.name.startsWith('ATTACK 6'));
     expect(attack6.status).toBe('failed');
-    expect(attack6.message).toContain('../escape.txt');
+    expect(attack6.message).toContain('python/../../escape.txt');
     expect(status).toBe(1);
   });
 
@@ -313,6 +325,10 @@ describe('adversarial asset suite verdicts (issue #75)', () => {
     for (const attack of ['ATTACK 1', 'ATTACK 2', 'ATTACK 3', 'ATTACK 5', 'ATTACK 9', 'ATTACK 10', 'ATTACK 11', 'ATTACK 13']) {
       expect(byName[attack], attack).toBe('failed');
     }
+    // Failed for the right reason: the verifier still printed its rejection
+    // line, and only the exit status was wrong.
+    const attack1 = results.find((r) => r.name.startsWith('ATTACK 1:'));
+    expect(attack1.message).toMatch(/is "rejected" with exit 0/);
     expect(status).toBe(1);
   });
 
