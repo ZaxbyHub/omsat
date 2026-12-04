@@ -24,13 +24,23 @@ const TOKENS = join(SRC, 'styles/lumen-tokens.css');
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const config = createRequire(import.meta.url)('../../../tailwind.config.js');
 
-/** The AC1 families (issue #64), with any variant prefix (hover:, disabled:, ...). */
-const FAMILIES = 'bg|text|border|ring|from|to|via|fill|stroke|divide|outline|decoration|placeholder|caret|shadow|accent';
+/** The AC1 families (issue #64), with any variant prefix (hover:, disabled:, ...). `text` is
+ * handled separately below: Tailwind's `text-sm/6` and `text-[14px]/6` are font-size / line-height
+ * shorthand, not colour alpha. */
+const NON_TEXT_FAMILIES =
+  'bg|border|border-[xytrblse]|ring|ring-offset|from|to|via|fill|stroke|divide|outline|decoration|placeholder|caret|shadow|accent';
+const TEXT_SIZES = 'xs|sm|base|lg|[2-9]?xl';
+/** text-[14px]/6, text-[1.5rem]/[1.2], text-[length:var(--x)]/6: a length, not a colour. */
+const TEXT_LENGTH = 'length:|size:|absolute-size:|relative-size:|\\d*\\.?\\d+(?:px|rem|em|ch|pt|vw|vh|%)';
+const NAMED_FAMILY = `(?:(?:${NON_TEXT_FAMILIES})-|text-(?!(?:${TEXT_SIZES})\\/))`;
+const BRACKET_FAMILY = `(?:(?:${NON_TEXT_FAMILIES})-\\[|text-\\[(?!(?:${TEXT_LENGTH})))`;
 const PATTERNS: ReadonlyArray<[string, RegExp]> = [
   // bg-surface/80, hover:bg-accent-record/20, border-white/20 (the AC1 grep, plus shadow/accent).
-  ['alpha modifier', new RegExp(`(?<![\\w-])(?:${FAMILIES})-[a-z0-9-]+\\/\\d+`, 'g')],
+  ['alpha modifier', new RegExp(`(?<![\\w-])${NAMED_FAMILY}[a-z0-9-]+\\/\\d+`, 'g')],
   // bg-primary/[.15], text-error/[0.5]
-  ['arbitrary alpha modifier', new RegExp(`(?<![\\w-])(?:${FAMILIES})-[a-z0-9-]+\\/\\[[^\\]]*\\]`, 'g')],
+  ['arbitrary alpha modifier', new RegExp(`(?<![\\w-])${NAMED_FAMILY}[a-z0-9-]+\\/\\[[^\\]]*\\]`, 'g')],
+  // bg-[var(--x)]/20, bg-[#fff]/50, bg-[color:var(--bg-surface)]/80, bg-[#fff]/[.5], border-x-[#fff]/20
+  ['bracketed colour alpha modifier', new RegExp(`(?<![\\w-])${BRACKET_FAMILY}[^\\]\\s"'\`]+\\]\\/(?:\\d+|\\[[^\\]]*\\])`, 'g')],
   // bg-opacity-50, hover:border-opacity-20 (no effect on a plain var() color either)
   ['opacity utility', /(?<![\w-])(?:bg|text|border|ring|divide|placeholder)-opacity-[\w[\].]+/g],
 ];
@@ -70,6 +80,12 @@ describe('AC2 (issue #64): alpha-modifier drift ratchet', () => {
           'export const B = () => <div className="p-2 hover:bg-accent-record/20 border-white/20" />;',
           'export const C = () => <div className="bg-primary/[.15] bg-opacity-50" />;',
           'export const D = () => <div className="w-1/2 grid-cols-[1fr_2fr] text-text-primary" />;',
+          'export const E = () => <div className="bg-[var(--x)]/20 bg-[#fff]/50 bg-[color:var(--bg-surface)]/80" />;',
+          'export const F = () => <div className="text-[#fff]/[.5] hover:border-[var(--x)]/[0.3] w-[calc(100%-2px)]" />;',
+          'export const G = () => <div className="border-x-[var(--border-control)]/20 border-x-[#fff]/20 border-y-[#fff]/20 border-t-[#fff]/20 border-r-[#fff]/20" />;',
+          'export const H = () => <div className="border-b-[#fff]/20 border-l-[#fff]/20 border-s-[#fff]/20 border-e-[#fff]/20 ring-offset-[#fff]/20" />;',
+          'export const I = () => <div className="text-[14px]/6 text-[14px]/[1.2] text-[length:var(--fs)]/6 text-[1.5rem]/tight text-sm/6 text-xl/[1.1] text-base/7 text-2xl/8" />;',
+          'export const J = () => <div className="text-[#fff]/50 text-[var(--x)]/20 text-primary/50 text-[color:var(--x)]/[.5]" />;',
         ].join('\n')
       );
       const hits = scan(dir);
@@ -79,6 +95,25 @@ describe('AC2 (issue #64): alpha-modifier drift ratchet', () => {
         'Probe.tsx:2: border-white/20 (alpha modifier)',
         'Probe.tsx:3: bg-primary/[.15] (arbitrary alpha modifier)',
         'Probe.tsx:3: bg-opacity-50 (opacity utility)',
+        'Probe.tsx:5: bg-[var(--x)]/20 (bracketed colour alpha modifier)',
+        'Probe.tsx:5: bg-[#fff]/50 (bracketed colour alpha modifier)',
+        'Probe.tsx:5: bg-[color:var(--bg-surface)]/80 (bracketed colour alpha modifier)',
+        'Probe.tsx:6: text-[#fff]/[.5] (bracketed colour alpha modifier)',
+        'Probe.tsx:6: border-[var(--x)]/[0.3] (bracketed colour alpha modifier)',
+        'Probe.tsx:7: border-x-[var(--border-control)]/20 (bracketed colour alpha modifier)',
+        'Probe.tsx:7: border-x-[#fff]/20 (bracketed colour alpha modifier)',
+        'Probe.tsx:7: border-y-[#fff]/20 (bracketed colour alpha modifier)',
+        'Probe.tsx:7: border-t-[#fff]/20 (bracketed colour alpha modifier)',
+        'Probe.tsx:7: border-r-[#fff]/20 (bracketed colour alpha modifier)',
+        'Probe.tsx:8: border-b-[#fff]/20 (bracketed colour alpha modifier)',
+        'Probe.tsx:8: border-l-[#fff]/20 (bracketed colour alpha modifier)',
+        'Probe.tsx:8: border-s-[#fff]/20 (bracketed colour alpha modifier)',
+        'Probe.tsx:8: border-e-[#fff]/20 (bracketed colour alpha modifier)',
+        'Probe.tsx:8: ring-offset-[#fff]/20 (bracketed colour alpha modifier)',
+        'Probe.tsx:10: text-primary/50 (alpha modifier)',
+        'Probe.tsx:10: text-[#fff]/50 (bracketed colour alpha modifier)',
+        'Probe.tsx:10: text-[var(--x)]/20 (bracketed colour alpha modifier)',
+        'Probe.tsx:10: text-[color:var(--x)]/[.5] (bracketed colour alpha modifier)',
       ]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -104,6 +139,26 @@ describe('AC2 (issue #64): alpha-modifier drift ratchet', () => {
       return defined.has(m[1]) ? [] : [`${name}: ${m[1]} is not defined in lumen-tokens.css`];
     });
     expect(bad).toEqual([]);
+  });
+
+  it('no theme value in tailwind.config.js is a colour literal (rgba(, hsl(, hex)', () => {
+    const literal = /rgba?\(|hsla?\(|#[0-9a-f]{3,8}\b/i;
+    const walkTheme = (value: unknown, path: string): string[] =>
+      typeof value === 'string'
+        ? literal.test(value) ? [`${path}: ${value}`] : []
+        : value && typeof value === 'object'
+          ? Object.entries(value).flatMap(([k, v]) => walkTheme(v, `${path}.${k}`))
+          : [];
+    // The scanner bites on a literal, and the boxShadow bridge now uses tokens only.
+    expect(walkTheme({ boxShadow: { x: '0 0 4px rgba(0, 0, 0, 0.5)' }, c: ['#fff'] }, 'probe')).toEqual([
+      'probe.boxShadow.x: 0 0 4px rgba(0, 0, 0, 0.5)',
+      'probe.c.0: #fff',
+    ]);
+    expect(config.theme.extend.boxShadow).toEqual({
+      'record-active': '0 0 24px color-mix(in srgb, var(--danger) 45%, transparent)',
+      header: 'var(--shadow-2)',
+    });
+    expect(walkTheme(config.theme, 'theme')).toEqual([]);
   });
 
   it('the font and radius bridges point at tokens the sheet defines', () => {

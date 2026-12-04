@@ -467,6 +467,15 @@ export function Tooltip({ content, children, placement = 'bottom', describe = tr
   useEffect(() => {
     if (!shown) setSide('end');
   }, [shown]);
+  // While shown, a viewport resize re-measures (the flip / shift is otherwise computed only
+  // when its inputs change).
+  const [resizeTick, setResizeTick] = useState(0);
+  useEffect(() => {
+    if (!shown) return;
+    const onResize = () => setResizeTick((n) => n + 1);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, [shown]);
   // Keep the tooltip inside the viewport: measure unshifted, then apply the correction.
   useLayoutEffect(() => {
     const tip = tipRef.current;
@@ -482,7 +491,7 @@ export function Tooltip({ content, children, placement = 'bottom', describe = tr
     tip.style.setProperty('--ui-tooltip-shift', '0px');
     const shift = computeTooltipShift(tip.getBoundingClientRect(), viewportWidth);
     tip.style.setProperty('--ui-tooltip-shift', `${shift}px`);
-  }, [shown, content, placement, side]);
+  }, [shown, content, placement, side, resizeTick]);
   // When the tooltip text just repeats the trigger's accessible name, do not also
   // expose it as the description (screen readers would announce it twice).
   const duplicatesName = labelledBy

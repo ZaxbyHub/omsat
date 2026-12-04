@@ -96,14 +96,24 @@ function onEscapeCapture(e: KeyboardEvent): void {
   const target = e.target instanceof Node ? e.target : null;
   // A panel already removed from the DOM (its cleanup has not run yet) is skipped.
   const live = Array.from(entries).filter((entry) => entry.panel.isConnected);
-  // A tooltip shown inside an open overlay's panel is dismissed first, and the key is
+  // A tooltip shown inside the topmost open overlay's panel is dismissed first, and the key is
   // consumed, so the overlay stays open (WCAG 1.4.13): the tooltip's own Escape handlers
   // never see this event, because it is stopped here or by the panel's onKeyDown. A
   // composition-ending Escape is left alone (it falls through to the overlay routing below).
   if (!e.isComposing) {
-    const inPanel = Array.from(tooltips).filter(
-      (tip) => tip.wrap.isConnected && live.some((entry) => entry.panel.contains(tip.wrap))
-    );
+    // Only the topmost claiming panel's tooltips count: one inside a covered lower dialog must
+    // not swallow the Escape that should close the dialog above it. "Topmost" uses the
+    // routing loop's own predicate (the first panel in stack order that is modal, dismissible
+    // or holds the target), so a non-modal, non-dismissible overlay on top does not hide the
+    // dialog beneath it from tooltip-first.
+    const byPanelEntry = new Map(live.map((entry) => [entry.panel, entry]));
+    const top = stackOrder(live.map((entry) => entry.panel)).find((panel) => {
+      const entry = byPanelEntry.get(panel) as OverlayEntry;
+      return (target !== null && panel.contains(target)) || entry.isModal() || entry.isDismissible();
+    });
+    const inPanel = top
+      ? Array.from(tooltips).filter((tip) => tip.wrap.isConnected && top.contains(tip.wrap))
+      : [];
     if (inPanel.length > 0) {
       e.stopImmediatePropagation();
       e.preventDefault();

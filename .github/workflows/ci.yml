@@ -90,6 +90,7 @@ jobs:
           name: visual-smoke-results
           path: radiology-electron/e2e/visual/.results/
           if-no-files-found: ignore
+          include-hidden-files: true
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@v4

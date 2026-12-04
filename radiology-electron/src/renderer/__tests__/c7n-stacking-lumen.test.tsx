@@ -69,11 +69,14 @@ describe('AC5 (issue #64): the Lumen z-contract', () => {
     expect(zOf(uiCss, '.ui-dialog__backdrop')).toBe(1000);
     expect(zOf(uiCss, '.ui-dialog__backdrop--boot')).toBe(1100);
     expect(zOf(toastCss, '.ui-toast-viewport')).toBe(1200);
-    // Between dialog and toast, so a tooltip or list inside a dialog shows over it.
-    expect(zOf(uiCss, '.ui-tooltip')).toBeGreaterThan(1000);
-    expect(zOf(uiCss, '.ui-tooltip')).toBeLessThan(1200);
-    expect(zOf(uiCss, '.ui-combobox__list')).toBeGreaterThan(1000);
-    expect(zOf(uiCss, '.ui-combobox__list')).toBeLessThan(1200);
+    // Above the dialog (1000) so a tooltip or list inside a dialog shows over it, below the
+    // boot layer (1100) and the toasts (1200); the documented values, pinned exactly.
+    expect(zOf(uiCss, '.ui-tooltip')).toBe(1090);
+    expect(zOf(uiCss, '.ui-combobox__list')).toBe(1050);
+    for (const sel of ['.ui-tooltip', '.ui-combobox__list']) {
+      expect(zOf(uiCss, sel)).toBeGreaterThan(1000);
+      expect(zOf(uiCss, sel)).toBeLessThan(1100);
+    }
   });
 
   it('the Tailwind z-scale bridges onto it: content < chrome < control < contained = the vendored 200', () => {

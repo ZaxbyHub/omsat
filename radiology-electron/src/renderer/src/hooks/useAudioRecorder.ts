@@ -173,10 +173,9 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
           onTranscription(result.text);
         } else if (result.error === 'BUSY_TRY_LATER') {
           if (attempt < MAX_BUSY_RETRIES && streamRef.current) {
-            setRecorderNotice({
-              kind: 'busy',
-              text: `AI engine busy — retrying chunk (${attempt}/${MAX_BUSY_RETRIES})`,
-            });
+            // Constant text so repeats merge onto one toast; the attempt count is logged.
+            console.warn(`[submitCommit] AI engine busy, retrying chunk (${attempt}/${MAX_BUSY_RETRIES})`);
+            setRecorderNotice({ kind: 'busy', text: 'AI engine busy — retrying chunk' });
             await new Promise((resolve) => setTimeout(resolve, BUSY_RETRY_DELAY_MS));
             return submit(attempt + 1);
           }

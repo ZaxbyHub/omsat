@@ -75,7 +75,10 @@ describe('App.tsx transcription error alert (F008)', () => {
       isRecording: false,
       audioLevel: 0,
       error: null,
-      clearError: vi.fn(),
+      // Like the real hook, clearing actually empties the error (the next render sees null).
+      clearError: vi.fn(() => {
+        mockHookReturn.error = null;
+      }),
     };
   });
   afterEach(() => {
@@ -105,10 +108,11 @@ describe('App.tsx transcription error alert (F008)', () => {
   it('the error persists until dismissed, and is handed off with one clearError call', () => {
     vi.useFakeTimers();
     mockHookReturn.error = 'Transcription failed: PATH_OUTSIDE_SANDBOX - ...';
-    render(<App />);
+    const { rerender } = render(<App />);
     const alert = screen.getByRole('alert');
     expect(alert.textContent).toContain('PATH_OUTSIDE_SANDBOX');
     expect(mockHookReturn.clearError).toHaveBeenCalledTimes(1);
+    expect(mockHookReturn.error).toBeNull();
 
     // Far past the auto-dismiss duration: an error is never timed out.
     act(() => {
@@ -122,5 +126,15 @@ describe('App.tsx transcription error alert (F008)', () => {
     });
     expect(alert.textContent).not.toContain('PATH_OUTSIDE_SANDBOX');
     expect(mockHookReturn.clearError).toHaveBeenCalledTimes(1);
+
+    // The same error recurring after a dismiss shows a second toast (the cleared error is
+    // observed as null first, then the identical text is emitted again).
+    rerender(<App />);
+    expect(screen.queryByRole('button', { name: /dismiss notification/i })).toBeNull();
+    mockHookReturn.error = 'Transcription failed: PATH_OUTSIDE_SANDBOX - ...';
+    rerender(<App />);
+    expect(screen.getByRole('alert').textContent).toContain('PATH_OUTSIDE_SANDBOX');
+    expect(screen.getByRole('button', { name: /dismiss notification/i })).toBeInTheDocument();
+    expect(mockHookReturn.clearError).toHaveBeenCalledTimes(2);
   });
 });

@@ -54,8 +54,8 @@ module.exports = {
         contained: '200'
       },
       boxShadow: {
-        'record-active': '0 0 24px rgba(229, 57, 53, 0.45)',
-        header: '0 4px 16px rgba(0, 0, 0, 0.35)'
+        'record-active': '0 0 24px color-mix(in srgb, var(--danger) 45%, transparent)',
+        header: 'var(--shadow-2)'
       }
     }
   },

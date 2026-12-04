@@ -6,6 +6,7 @@
  * route guard that fails the test if the page asks for anything off the loopback server.
  */
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import { isLocalUrl } from './origin';
 import { DEFAULT_SMOKE_CONFIG, installElectronApiStub, type SmokeConfig } from './electron-api-stub';
 
 const offOrigin: string[] = [];
@@ -15,7 +16,7 @@ async function open(page: Page, overrides: Partial<SmokeConfig> = {}): Promise<v
   const base = new URL(test.info().project.use.baseURL as string).origin;
   await page.route('**/*', (route) => {
     const url = route.request().url();
-    if (url.startsWith(base) || url.startsWith('data:') || url.startsWith('blob:')) return route.continue();
+    if (isLocalUrl(url, base)) return route.continue();
     offOrigin.push(url);
     return route.abort();
   });

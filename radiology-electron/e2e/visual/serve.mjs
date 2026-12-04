@@ -6,8 +6,6 @@ import { createReadStream, existsSync, statSync } from 'node:fs';
 import { extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const ROOT = resolve(fileURLToPath(new URL('.', import.meta.url)), '../../out/renderer');
-const PORT = Number(process.env.OMSAT_SMOKE_PORT || 4319);
 const TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -19,25 +17,45 @@ const TYPES = {
   '.md': 'text/markdown; charset=utf-8',
 };
 
-if (!existsSync(join(ROOT, 'index.html'))) {
-  console.error(`serve: ${ROOT}/index.html is missing - run "npm run build" first`);
-  process.exit(1);
+/** The request handler's server for `root` (not yet listening); exported for the unit test. */
+export function createStaticServer(ROOT) {
+  return createServer((req, res) => {
+    let path;
+    try {
+      path = decodeURIComponent(new URL(req.url ?? '/', 'http://127.0.0.1').pathname);
+    } catch {
+      res.writeHead(400).end(); // malformed percent-encoding
+      return;
+    }
+    if (path.includes('\0')) {
+      res.writeHead(400).end();
+      return;
+    }
+    const file = resolve(ROOT, '.' + (path === '/' ? '/index.html' : path));
+    // Never serve outside the build directory.
+    if (file !== ROOT && !file.startsWith(ROOT + sep)) {
+      res.writeHead(403).end();
+      return;
+    }
+    if (!existsSync(file) || !statSync(file).isFile()) {
+      res.writeHead(404).end();
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': TYPES[extname(file)] ?? 'application/octet-stream', 'Cache-Control': 'no-store' });
+    createReadStream(file).pipe(res);
+  });
 }
 
-createServer((req, res) => {
-  const path = decodeURIComponent(new URL(req.url ?? '/', 'http://127.0.0.1').pathname);
-  const file = resolve(ROOT, '.' + (path === '/' ? '/index.html' : path));
-  // Never serve outside the build directory.
-  if (file !== ROOT && !file.startsWith(ROOT + sep)) {
-    res.writeHead(403).end();
-    return;
+// Only when run as a script (the unit test imports createStaticServer and never gets here).
+const sameFile = (a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
+if (process.argv[1] && import.meta.url.startsWith('file:') && sameFile(resolve(process.argv[1]), fileURLToPath(import.meta.url))) {
+  const DEFAULT_ROOT = resolve(fileURLToPath(new URL('.', import.meta.url)), '../../out/renderer');
+  const PORT = Number(process.env.OMSAT_SMOKE_PORT || 4319);
+  if (!existsSync(join(DEFAULT_ROOT, 'index.html'))) {
+    console.error(`serve: ${DEFAULT_ROOT}/index.html is missing - run "npm run build" first`);
+    process.exit(1);
   }
-  if (!existsSync(file) || !statSync(file).isFile()) {
-    res.writeHead(404).end();
-    return;
-  }
-  res.writeHead(200, { 'Content-Type': TYPES[extname(file)] ?? 'application/octet-stream', 'Cache-Control': 'no-store' });
-  createReadStream(file).pipe(res);
-}).listen(PORT, '127.0.0.1', () => {
-  console.log(`serve: out/renderer on http://127.0.0.1:${PORT}`);
-});
+  createStaticServer(DEFAULT_ROOT).listen(PORT, '127.0.0.1', () => {
+    console.log(`serve: out/renderer on http://127.0.0.1:${PORT}`);
+  });
+}

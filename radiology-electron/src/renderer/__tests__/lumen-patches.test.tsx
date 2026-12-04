@@ -334,6 +334,47 @@ describe('#64 P1 Tooltip end placement flips to the start side when it does not 
     }
   });
 
+  it('re-flips when the window is resized while the tooltip is shown, and stops listening once hidden', () => {
+    const restore = mockRects(1400);
+    const setViewport = (value: number) =>
+      Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value });
+    try {
+      const addSpy = vi.spyOn(window, 'addEventListener');
+      const removeSpy = vi.spyOn(window, 'removeEventListener');
+      const { unmount } = render(
+        <Tooltip content="tip" placement="end">
+          <button type="button">trigger</button>
+        </Tooltip>
+      );
+      const trigger = screen.getByRole('button', { name: 'trigger' });
+      fireEvent.mouseEnter(trigger);
+      expect(screen.getByRole('tooltip')).not.toHaveClass('ui-tooltip--start');
+      const resizeAdds = () => addSpy.mock.calls.filter(([type]) => type === 'resize').length;
+      const resizeRemoves = () => removeSpy.mock.calls.filter(([type]) => type === 'resize').length;
+      expect(resizeAdds()).toBe(1);
+
+      setViewport(1024);
+      act(() => {
+        window.dispatchEvent(new Event('resize'));
+      });
+      expect(screen.getByRole('tooltip')).toHaveClass('ui-tooltip--start');
+
+      setViewport(1400);
+      act(() => {
+        window.dispatchEvent(new Event('resize'));
+      });
+      expect(screen.getByRole('tooltip')).not.toHaveClass('ui-tooltip--start');
+
+      fireEvent.mouseLeave(trigger);
+      expect(resizeRemoves()).toBe(1);
+      unmount();
+      addSpy.mockRestore();
+      removeSpy.mockRestore();
+    } finally {
+      restore();
+    }
+  });
+
   it('ui.css positions the flipped bubble on the start side', () => {
     expect(uiCss).toMatch(/\.ui-tooltip--end\.ui-tooltip--start\s*\{[^}]*right:\s*calc\(100% \+ var\(--space-2\)\)/);
   });
@@ -396,6 +437,72 @@ describe('#64 P3 Tooltip inside an open dialog: Escape dismisses the tooltip bef
       });
     }
   }
+
+  it('a tooltip inside a covered lower dialog does not swallow Escape: the top dialog closes in one press', () => {
+    function Nested({ onCloseTop }: { onCloseTop: () => void }): JSX.Element {
+      const [top, setTop] = useState(false);
+      return (
+        <>
+          <Dialog open title="Lower" onClose={noop}>
+            <Tooltip content="tip">
+              <button type="button" onClick={() => setTop(true)}>
+                opener
+              </button>
+            </Tooltip>
+          </Dialog>
+          <Dialog
+            open={top}
+            title="Upper"
+            onClose={() => {
+              setTop(false);
+              onCloseTop();
+            }}
+          >
+            <button type="button">inner</button>
+          </Dialog>
+        </>
+      );
+    }
+    const onCloseTop = vi.fn();
+    render(<Nested onCloseTop={onCloseTop} />);
+    const opener = screen.getByRole('button', { name: 'opener' });
+    fireEvent.mouseEnter(opener);
+    expect(screen.getByRole('tooltip')).toBeInTheDocument();
+    fireEvent.click(opener);
+    const inner = screen.getByRole('button', { name: 'inner' });
+    // Opening the upper dialog moved focus and hid the tooltip; the pointer is still over the
+    // trigger, so it shows again while covered.
+    fireEvent.mouseEnter(opener);
+    expect(screen.getByRole('tooltip'), 'the lower dialog tooltip is still shown').toBeInTheDocument();
+    inner.focus();
+    escapeAt(inner);
+    expect(onCloseTop).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('button', { name: 'inner' })).toBeNull();
+  });
+
+  it('a non-modal, non-dismissible overlay on top does not hide the dialog below from tooltip-first', () => {
+    const onClose = vi.fn();
+    render(
+      <>
+        <Dialog open title="Lower" onClose={onClose}>
+          <Tooltip content="tip">
+            <button type="button">trigger</button>
+          </Tooltip>
+        </Dialog>
+        <Dialog open modal={false} dismissible={false} title="Passive">
+          <span>info</span>
+        </Dialog>
+      </>
+    );
+    (document.activeElement as HTMLElement | null)?.blur();
+    fireEvent.mouseEnter(screen.getByRole('button', { name: 'trigger' }));
+    expect(screen.getByRole('tooltip')).toBeInTheDocument();
+    escapeAt(document.body);
+    expect(screen.queryByRole('tooltip'), 'the tooltip goes first').toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+    escapeAt(document.body);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 
   it('with no dialog open, the tooltip keeps its own Escape and the key still reaches the page', () => {
     render(
@@ -478,17 +585,76 @@ describe('#64 AC4 Toast persistent option', () => {
     expect(document.querySelectorAll('[data-toast-id]')).toHaveLength(MAX_TOASTS + 2);
   });
 
-  it('a persistent repeat of a showing plain toast makes it persistent (its timer stops)', () => {
+  // Issues toasts one act() at a time, so a running timer exists before the next call.
+  function renderShow(): (message: string, type: 'error' | 'info', persistent?: boolean) => void {
+    let show: ReturnType<typeof useToast>['showToast'] = () => undefined;
+    function Capture(): null {
+      show = useToast().showToast;
+      return null;
+    }
+    render(
+      <ToastProvider>
+        <Capture />
+      </ToastProvider>
+    );
+    return (message, type, persistent) =>
+      act(() => {
+        show(message, type, persistent === undefined ? undefined : { persistent });
+      });
+  }
+
+  it('a persistent repeat of a showing plain toast makes it persistent (its running timer is cancelled)', () => {
     vi.useFakeTimers();
-    fire([
-      ['same', 'error'],
-      ['same', 'error', true],
-    ]);
-    expect(document.querySelectorAll('[data-toast-id]')).toHaveLength(1);
+    const show = renderShow();
+    show('same', 'error');
     act(() => {
-      vi.advanceTimersByTime(TOAST_DURATION_MS * 5);
+      vi.advanceTimersByTime(TOAST_DURATION_MS / 2);
     });
     expect(viewportText()).toContain('same');
+    show('same', 'error', true);
+    expect(document.querySelectorAll('[data-toast-id]')).toHaveLength(1);
+    // Past the ORIGINAL timer's expiry and several whole durations.
+    act(() => {
+      vi.advanceTimersByTime(TOAST_DURATION_MS * 5 + TOAST_EXIT_MS);
+    });
+    expect(viewportText()).toContain('same');
+  });
+
+  describe('hover and focus never arm a timer on a persistent toast', () => {
+    const cycle = (): void => {
+      const item = document.querySelector('[data-toast-id]') as HTMLElement;
+      const dismiss = screen.getByRole('button', { name: /dismiss notification/i });
+      fireEvent.mouseEnter(item);
+      act(() => {
+        vi.advanceTimersByTime(TOAST_DURATION_MS / 2);
+      });
+      fireEvent.mouseLeave(item);
+      fireEvent.focus(dismiss);
+      act(() => {
+        vi.advanceTimersByTime(TOAST_DURATION_MS / 2);
+      });
+      fireEvent.blur(dismiss);
+    };
+
+    it('a persistent error toast survives hover and focus cycles', () => {
+      vi.useFakeTimers();
+      renderShow()('stays', 'error', true);
+      cycle();
+      act(() => {
+        vi.advanceTimersByTime(TOAST_DURATION_MS * 5 + TOAST_EXIT_MS);
+      });
+      expect(viewportText()).toContain('stays');
+    });
+
+    it('control: the same cycle on a plain toast still dismisses it', () => {
+      vi.useFakeTimers();
+      renderShow()('goes', 'info');
+      cycle();
+      act(() => {
+        vi.advanceTimersByTime(TOAST_DURATION_MS * 5 + TOAST_EXIT_MS);
+      });
+      expect(viewportText()).not.toContain('goes');
+    });
   });
 });
 
@@ -496,6 +662,10 @@ describe('#64 app CSS honours reduced motion', () => {
   it('the record pulse and the loading spinner stop under prefers-reduced-motion', () => {
     const css = readFileSync(join(RENDERER_SRC, 'components/RecordButton.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
     expect(css).toMatch(/\.omsat-record-pulse\s*\{[^}]*animation:[^;}]*infinite/);
+    // box-shadow only: a transform in the keyframes would override the button's hover / active scale.
+    const keyframes = css.match(/@keyframes omsat-record-pulse\s*\{[\s\S]*?\}\s*\}/)?.[0] ?? '';
+    expect(keyframes).toContain('box-shadow');
+    expect(keyframes).not.toMatch(/transform/);
     expect(css).toMatch(
       /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{\s*\.omsat-record-pulse\s*\{\s*animation:\s*none;?\s*\}/
     );
