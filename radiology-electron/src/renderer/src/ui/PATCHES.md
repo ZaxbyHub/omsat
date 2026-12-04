@@ -50,7 +50,7 @@ Upstream may want these fixes too; when re-vendoring, re-apply or drop an entry 
 - Review: C16, C17.
 
 ### `src/ui/Overlays.tsx`
-- What: `FOCUSABLE` excludes `input[type=hidden]`; the focus fallback after a dialog closes without a live opener picks `stackOrder(remaining)[0]`; a shown Tooltip also dismisses on Escape pressed anywhere in the document (when not already default-prevented).
+- What: `FOCUSABLE` excludes `input[type=hidden]` in every arm, including one carrying a `tabindex`; the focus fallback after a dialog closes without a live opener picks `stackOrder(remaining)[0]`; a shown Tooltip also dismisses on Escape pressed anywhere in the document (when not already default-prevented and not ending an IME composition). Not covered: a hover-only tooltip inside an open dialog, whose Escape the overlay stack consumes first; that is listed for #64, which adopts these primitives.
 - Why: a hidden input broke the Tab trap edge; the last dialog in DOM order is not the topmost (the boot layer outranks it); a hover-only tooltip could not be dismissed with focus outside it (WCAG 1.4.13).
 - Review: C12, C13, C14.
 

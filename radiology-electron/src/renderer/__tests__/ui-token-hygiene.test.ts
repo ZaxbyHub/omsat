@@ -237,11 +237,26 @@ describe('src/ui token hygiene', () => {
           if (owner !== f) missing.push(`${f}: ${name} (private to ${owner})`);
         } else {
           const owned = classesOf(owner);
-          const named = selector.match(/(?<![\w-])\.ui-[a-z][\w-]*/g)?.map((c) => c.slice(1)) ?? [];
-          if (!named.some((c) => owned.has(c))) missing.push(`${f}: ${name} used by "${selector.trim()}", not an owner class`);
+          if (!selectorOwned(selector, owned)) missing.push(`${f}: ${name} used by "${selector.trim()}", not an owner class`);
         }
       }
     }
     expect(missing).toEqual([]);
   });
+
+  it('ownership is judged per comma-separated selector', () => {
+    const owned = new Set(['ui-tooltip']);
+    expect(selectorOwned('.ui-tooltip', owned)).toBe(true);
+    expect(selectorOwned('.ui-tooltip--end, .ui-tooltip', new Set(['ui-tooltip', 'ui-tooltip--end']))).toBe(true);
+    expect(selectorOwned('.ui-tooltip, .ui-unrelated', owned)).toBe(false);
+    expect(selectorOwned('.ui-tooltip, body', owned)).toBe(false);
+  });
 });
+
+/** True only when every comma-separated selector in the group names a class the owner emits. */
+function selectorOwned(selector: string, owned: Set<string>): boolean {
+  return selector.split(',').every((part) => {
+    const named = part.match(/(?<![\w-])\.ui-[a-z][\w-]*/g)?.map((c) => c.slice(1)) ?? [];
+    return named.some((c) => owned.has(c));
+  });
+}

@@ -141,6 +141,21 @@ describe('C12 Tooltip: Escape dismisses a hover-only tooltip', () => {
     fireEvent.keyDown(document.activeElement as Element, { key: 'Escape' });
     expect(screen.queryByRole('tooltip')).toBeNull();
   });
+
+  it('stays shown when the Escape only ends an IME composition elsewhere', () => {
+    render(
+      <>
+        <button type="button">other</button>
+        <Tooltip content="tip">
+          <button type="button">trigger</button>
+        </Tooltip>
+      </>
+    );
+    screen.getByRole('button', { name: 'other' }).focus();
+    fireEvent.mouseEnter(screen.getByRole('button', { name: 'trigger' }));
+    fireEvent.keyDown(document.activeElement as Element, { key: 'Escape', isComposing: true });
+    expect(screen.getByRole('tooltip')).toBeInTheDocument();
+  });
 });
 
 describe('C13/C14 Dialog', () => {
@@ -185,6 +200,21 @@ describe('C13/C14 Dialog', () => {
     act(() => last.focus());
     const notPrevented = fireEvent.keyDown(last, { key: 'Tab' });
     expect(notPrevented).toBe(false);
+    expect(document.activeElement).toBe(first);
+  });
+
+  it('C14: a hidden input with an explicit tabindex is not a Tab stop either', () => {
+    render(
+      <Dialog open onClose={noop} title="T">
+        <button type="button">first</button>
+        <button type="button">last</button>
+        <input type="hidden" name="h" value="x" tabIndex={0} />
+      </Dialog>
+    );
+    const first = screen.getByRole('button', { name: 'first' });
+    const last = screen.getByRole('button', { name: 'last' });
+    act(() => last.focus());
+    fireEvent.keyDown(last, { key: 'Tab' });
     expect(document.activeElement).toBe(first);
   });
 });

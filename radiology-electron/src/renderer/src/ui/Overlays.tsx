@@ -18,7 +18,7 @@ import { registerOverlay, settleEscape, stackOrder } from './overlayStack';
 import { computeTooltipShift } from './tooltip-position';
 
 const FOCUSABLE =
-  'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+  'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"]):not(input[type="hidden"])';
 
 interface DialogBaseProps {
   open: boolean;
@@ -441,7 +441,7 @@ export function Tooltip({ content, children, placement = 'bottom', describe = tr
     // A hover-only tooltip while focus is elsewhere: Escape still dismisses it (WCAG 1.4.13).
     // Focus inside the wrapper is handled (and the key consumed) by the wrapper's onKeyDown.
     const onEscape = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !e.defaultPrevented) setShown(false);
+      if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing) setShown(false);
     };
     document.addEventListener('pointerdown', outside, true);
     document.addEventListener('focusin', outside, true);
