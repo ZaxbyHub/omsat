@@ -281,7 +281,7 @@ describe('IPC registry static contract (issue #14)', () => {
 
 		// --- ValidIpcNamespaces (index.ts today; ipc-registry.ts after extraction)
 		const { label: nsLabel, namespaces } = readValidIpcNamespaces();
-		expect(namespaces.length).toBeGreaterThanOrEqual(10); // sanity: the registry parsed
+		expect(namespaces.length).toBeGreaterThanOrEqual(9); // sanity: the registry parsed
 
 		// --- preload api object keys
 		const apiObject = findPreloadApiObject(strippedPreload);
@@ -306,12 +306,21 @@ describe('IPC registry static contract (issue #14)', () => {
 			}
 		}
 
-		// (b) getBackendStatus is exposed in preload AND declared in the d.ts.
-		if (!preloadKeys.has('getBackendStatus')) {
-			failures.push("'getBackendStatus' is not exposed in the preload api object (dead namespace entry; API.md documents it)");
+		// (b) the dead getBackendStatus / clearTranscript channels (issue #74) and
+		//     the contextBridge-broken off() are gone from every layer.
+		for (const removed of ['getBackendStatus', 'clearTranscript']) {
+			if (preloadKeys.has(removed)) {
+				failures.push(`'${removed}' is still exposed in the preload api object (removed in issue #74)`);
+			}
+			if (new RegExp(String.raw`\b${removed}\b`).test(dts)) {
+				failures.push(`'${removed}' is still declared in src/preload/electronAPI.d.ts (removed in issue #74)`);
+			}
+			if (namespaces.includes(`omsat:${removed}`)) {
+				failures.push(`'omsat:${removed}' is still in ValidIpcNamespaces (removed in issue #74)`);
+			}
 		}
-		if (!/getBackendStatus\s*\(/.test(dts)) {
-			failures.push("'getBackendStatus' is not declared in src/preload/electronAPI.d.ts");
+		if (preloadKeys.has('off') || /off\s*\(/.test(dts)) {
+			failures.push("preload/d.ts still expose off(): a renderer callback never matches across contextBridge (issue #74)");
 		}
 
 		// (c) the getAudioDevices stub is gone from BOTH layers.
@@ -441,7 +450,7 @@ describe('IPC registry static contract (issue #14)', () => {
 		} else if (/ArrayBuffer\.isView|Array\.isArray/.test(indexRaw)) {
 			failures.push('wide ArrayBuffer.isView/Array.isArray input gate re-introduced in index.ts (leaks in-flight slots on BigInt64Array/DataView)');
 		}
-		// (g) the 11-fold preamble is one registrar helper: no direct
+		// (g) the per-handler preamble is one registrar helper: no direct
 		//     per-handler ipcMain.handle registrations remain.
 		const directHandles = [...indexRaw.matchAll(/ipcMain\s*\.\s*handle\s*\(/g)].length;
 		if (directHandles > 1) {
@@ -457,9 +466,9 @@ describe('IPC registry static contract (issue #14)', () => {
 			}
 			return name.includes('regist') || (name.includes('ipc') && name.includes('handl')) || name.includes('registrar');
 		});
-		if (registrarCalls.length < 11) {
+		if (registrarCalls.length < 9) {
 			failures.push(
-				`expected >= 11 registrar-helper registrations receiving "omsat:*" channel literals, found ${registrarCalls.length} (the per-handler preamble must be one helper used by all 11 channels)`,
+				`expected >= 9 registrar-helper registrations receiving "omsat:*" channel literals, found ${registrarCalls.length} (the per-handler preamble must be one helper used by all 9 channels)`,
 			);
 		}
 		// (h) handleGetBackendInfo reports the real models.

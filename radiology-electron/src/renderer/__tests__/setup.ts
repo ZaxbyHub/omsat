@@ -33,6 +33,5 @@ if (typeof window !== 'undefined' && !(window as any).electronAPI) {
     stopRecording: async () => undefined,
     getBackendInfo: async () => ({ status: 'ready' }),
     on: () => () => undefined,
-    off: () => undefined,
   };
 }

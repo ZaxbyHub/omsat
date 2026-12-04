@@ -84,7 +84,6 @@ describe('C11 supplementary (issue #17): wiring, inertness, render rate, splice,
       message: 'Ready',
     }));
     api.electronAPI.on = vi.fn(() => () => undefined);
-    api.electronAPI.off = vi.fn();
     api.electronAPI.getVocabularyTerms = vi.fn(async () => ({ corrections: {} }));
     api.electronAPI.addVocabularyTerm = vi.fn(async () => undefined);
     api.electronAPI.deleteVocabularyTerm = vi.fn(async () => undefined);

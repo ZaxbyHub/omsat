@@ -263,10 +263,10 @@ if ($allPassed) {
 
 **Pilot Users Should Test:**
 1. Launch application
-2. Wait for "READY" status
+2. Wait for the status bar to show Ready
 3. Record 30-second test audio
 4. Verify transcription quality
-5. Check confidence scores >85%
+5. Check that the transcript matches what was dictated
 6. Export/save transcript
 7. Close application
 
@@ -325,7 +325,7 @@ and a `corrections` map from spoken term to replacement, for example:
 The main process reads this file from the user's profile and the worker
 applies its corrections during transcription. A missing or corrupt file
 falls back to an empty correction set, and edits made in the app
-(Settings → Vocabulary) are written atomically to the same file. To
+(Training Mode, enabled in Settings → Training & Vocabulary) are written atomically to the same file. To
 pre-provision a standard vocabulary for all users, deploy a prepared
 `user_vocab.json` before first launch:
 

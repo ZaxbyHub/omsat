@@ -83,15 +83,6 @@ export interface VocabularyData {
 }
 
 /**
- * Backend status response
- */
-export interface BackendStatus {
-  status: 'ready' | 'loading' | 'stopped'
-  ready: boolean
-  running: boolean
-}
-
-/**
  * Progress update event
  */
 export interface ProgressUpdate {
@@ -151,12 +142,6 @@ export interface ElectronAPI {
    */
   getBackendInfo(): Promise<BackendInfo>
 
-  /**
-   * Get current backend status
-   * @returns BackendStatus with status, ready, and running flags
-   */
-  getBackendStatus(): Promise<BackendStatus>
-
   // --- Transcription ---
 
   /**
@@ -213,17 +198,6 @@ export interface ElectronAPI {
    */
   getVocabularyTerms(): Promise<IpcResult<VocabularyData>>
 
-  /**
-   * Clear current transcription session
-   *
-   * @deprecated DEAD SURFACE (issue #18, F-076): the main-side handler is a
-   * no-op and no renderer code invokes this. The renderer clears the
-   * transcript locally (store `clearSession`). Removal from the preload
-   * bridge and the main handler registry is owned by the J workstream
-   * (shared-file rule for src/main/index.ts, tracker #26).
-   */
-  clearTranscript(): Promise<void>
-
   // --- Event Listeners ---
 
   /**
@@ -246,13 +220,6 @@ export interface ElectronAPI {
    * ```
    */
   on(channel: string, callback: (event: any, ...args: any[]) => void): () => void
-
-  /**
-   * Remove an event listener
-   * @param channel - Event channel name
-   * @param callback - Previously registered callback function
-   */
-  off(channel: string, callback: (event: any, ...args: any[]) => void): void
 }
 
 // Type definition for global window object

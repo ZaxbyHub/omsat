@@ -30,6 +30,11 @@ function App(): JSX.Element {
 
   const handleRecordToggle = useCallback(async () => {
     setRecordError(null);
+    // #74: Space reaches here too, so apply the button's start rules (engine
+    // ready, Training Mode off) from fresh state. Stopping an active
+    // recording is always allowed.
+    const fresh = useAppStore.getState();
+    if (!fresh.isRecording && (!fresh.backendReady || fresh.trainingModeEnabled)) return;
     // The store owns the transition: re-entrant toggles are rejected here and
     // the returned decision is the only branch selector (issue #18, F-056).
     const decision = requestRecordToggle();
@@ -92,10 +97,10 @@ function App(): JSX.Element {
       }
     };
 
-    window.electronAPI.on('backend-status', handleStatus);
+    const unsubscribe = window.electronAPI.on('backend-status', handleStatus);
     return () => {
       mounted = false;
-      window.electronAPI.off('backend-status', handleStatus);
+      unsubscribe();
     };
   }, []); // Empty dependency array - run once on mount
 
@@ -109,9 +114,9 @@ function App(): JSX.Element {
         message: typeof payload?.message === 'string' ? payload.message : '',
       });
     };
-    window.electronAPI.on('backend-progress', handleProgress);
+    const unsubscribe = window.electronAPI.on('backend-progress', handleProgress);
     return () => {
-      window.electronAPI.off('backend-progress', handleProgress);
+      unsubscribe();
     };
   }, []);
 

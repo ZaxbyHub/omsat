@@ -59,7 +59,6 @@ beforeEach(() => {
       runtime: 'R', device: 'CPU', model: 'M', ready: true, status: 'ready', message: 'Ready',
     })),
     on: vi.fn(() => () => undefined),
-    off: vi.fn(),
   };
   // Microphone open fails — the mic the FSM must not paper over.
   Object.defineProperty(navigator, 'mediaDevices', {

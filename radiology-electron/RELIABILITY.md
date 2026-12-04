@@ -41,7 +41,7 @@ The reliability features ensure stable operation in clinical environments by:
    - **POSIX:** SIGKILL to the process group (`-pid`) — valid because the worker is spawned `detached` on POSIX, so it leads its own group; the group signal is guarded by that spawn mode and can never fire for a non-detached child
 
 **When it's called:**
-- Manual restart via UI Retry button (awaited before respawn)
+- Manual restart via the UI Retry button or Settings → Engine → Restart engine (awaited before respawn)
 - Worker startup timeout exceeded (fire-and-forget)
 - Application quit (quit is held until the bounded escalation completes)
 
@@ -395,6 +395,14 @@ logger.info('Vocabulary cache and regex cache invalidated')
 )}
 ```
 
+### Restart engine (Settings)
+
+**Location:** Settings panel, Engine section
+
+**Trigger:** Available whenever no recording is in progress: while the app shows Ready, while the engine is loading, and after it failed (the Retry button above exists only on the loading screen's error state)
+
+**Function:** Calls the same `window.electronAPI.restartBackend()`. The button is disabled while a recording is active, starting or stopping, and while the restart request is being sent; it becomes available again when main has relaunched the engine, which can be before loading finishes. The click marks the engine not ready at once, so recording cannot start until the engine reports Ready again. The outcome is shown beneath the button; a failed restart leaves the loading screen in its error state with Retry, unless the engine still reports ready
+
 ### Manual Restart API
 
 **Function:** `restartBackend(): Promise<{ success: boolean }>`
@@ -510,7 +518,7 @@ Worker logs detailed system info at startup. Illustrative example (Python/OpenVI
 
 4. **Worker Restart:**
    - Trigger an error (e.g., invalid audio input)
-   - Click Retry button
+   - Click Retry (loading screen) or Restart engine (Settings → Engine)
    - Monitor process tree cleanup
    - Verify backend restarts
 
@@ -518,17 +526,35 @@ Worker logs detailed system info at startup. Illustrative example (Python/OpenVI
 
 ```typescript
 // Test worker restart API
-async function testRestartBackend() {
-  const status1 = await window.electronAPI.getBackendStatus();
-  console.log('Initial status:', status1);
+async function testRestartBackend(timeoutMs = 120_000) {
+  // Subscribe BEFORE restarting so an early "ready" cannot be missed
+  // (on() returns the unsubscribe function).
+  let unsubscribe = () => {};
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const ready = new Promise<void>((resolve, reject) => {
+    timer = setTimeout(() => {
+      unsubscribe();
+      reject(new Error('engine did not report ready after restart'));
+    }, timeoutMs);
+    unsubscribe = window.electronAPI.on('backend-status', (_event, status) => {
+      if (status.status === 'ready') {
+        clearTimeout(timer);
+        unsubscribe();
+        resolve();
+      }
+    });
+  });
 
-  await window.electronAPI.restartBackend();
-  await new Promise(resolve => setTimeout(resolve, 2000));
+  const result = await window.electronAPI.restartBackend();
+  if (!result || !('success' in result) || !result.success) {
+    clearTimeout(timer);
+    unsubscribe();
+    throw new Error(`restart failed: ${JSON.stringify(result)}`);
+  }
+  await ready;
 
-  const status2 = await window.electronAPI.getBackendStatus();
-  console.log('After restart:', status2);
-
-  expect(status2.running).toBe(true);
+  const info = await window.electronAPI.getBackendInfo();
+  if (!info.ready) throw new Error('getBackendInfo does not report ready');
 }
 ```
 

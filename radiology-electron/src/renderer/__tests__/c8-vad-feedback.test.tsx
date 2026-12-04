@@ -116,7 +116,6 @@ beforeEach(() => {
       runtime: 'R', device: 'CPU', model: 'M', ready: true, status: 'ready', message: 'Ready',
     })),
     on: vi.fn(() => () => undefined),
-    off: vi.fn(),
   };
 });
 

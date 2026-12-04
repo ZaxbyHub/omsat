@@ -71,7 +71,6 @@ describe('C1 (AC1): App wires getBackendInfo into the store so StatusBar shows r
     });
     (window as any).electronAPI.getBackendInfo = vi.fn(async () => ({ ...BACKEND_INFO }));
     (window as any).electronAPI.on = vi.fn(() => () => undefined);
-    (window as any).electronAPI.off = vi.fn();
   });
 
   it('StatusBar renders the runtime returned by getBackendInfo', async () => {

@@ -42,7 +42,6 @@ import { isTranscriptionErrorCode } from "../shared/error-codes";
 import { isValidTranscriptionResponse, type TranscriptionResponse } from "../shared/types";
 import {
 	BackendInfoResponseSchema,
-	BackendStatusResponseSchema,
 	ProtocolReader,
 	encodeAudioHeader,
 	encodeRequest,
@@ -631,12 +630,6 @@ interface BackendInfoResponse {
 	ready: boolean;
 	status: string;
 	message: string;
-}
-
-interface BackendStatusResponse {
-	status: "ready" | "loading" | "stopped";
-	ready: boolean;
-	running: boolean;
 }
 
 let mainWindow: BrowserWindow | null = null;
@@ -2112,14 +2105,6 @@ const handleGetBackendInfoWithErrorBoundary = withErrorBoundary(
 );
 
 /**
- * CRITICAL: Error boundary wrapper for backend status handler (S2-08)
- */
-const handleGetBackendStatusWithErrorBoundary = withErrorBoundary(
-	handleGetBackendStatus,
-	"getBackendStatus",
-);
-
-/**
  * CRITICAL: Error boundary wrapper for vocabulary handlers (S2-08)
  */
 const handleVocabularyWithErrorBoundary = withErrorBoundary(
@@ -2130,20 +2115,41 @@ const handleVocabularyWithErrorBoundary = withErrorBoundary(
 /**
  * CRITICAL: Error boundary wrapper for restart handler (S2-08)
  */
-const handleRestartBackendWithErrorBoundary = withErrorBoundary(async () => {
-	console.log("[Main] Manual backend restart requested via IPC");
-	stopWorkerHealthCheck();
-	await killWorkerTree();
-	restartAttempts = 0;
-	shouldRestartWorker = true;
-	backendReady = false;
-	// PRR-003: reseed before respawn so the pre-ready window reports the env
-	// request, not the previous worker's last state.
-	workerBackend = resolveBackend(process.env.INFERENCE_BACKEND);
-	await cleanupPreviousSession();
-	await spawnPythonWorker();
-	startWorkerHealthCheck();
-	return { success: true };
+// In-flight latch: overlapping invocations (LoadingScreen Retry + Settings, or
+// a double invoke) share one restart instead of interleaving killWorkerTree
+// and spawnPythonWorker.
+let restartBackendInFlight: Promise<{ success: true }> | null = null;
+
+const handleRestartBackendWithErrorBoundary = withErrorBoundary(() => {
+	if (restartBackendInFlight) return restartBackendInFlight;
+	const run = (async () => {
+		console.log("[Main] Manual backend restart requested via IPC");
+		stopWorkerHealthCheck();
+		await killWorkerTree();
+		restartAttempts = 0;
+		shouldRestartWorker = true;
+		backendReady = false;
+		// PRR-003: reseed before respawn so the pre-ready window reports the env
+		// request, not the previous worker's last state.
+		workerBackend = resolveBackend(process.env.INFERENCE_BACKEND);
+		await cleanupPreviousSession();
+		await spawnPythonWorker();
+		// Supervise whatever runs next, as boot does: a worker started later
+		// by a recording or a transcription must still have hang detection.
+		// With no session the health check does nothing.
+		startWorkerHealthCheck();
+		// The spawn routine can stop before launching (integrity failure, no
+		// Python, missing script). Report that as a failed restart so the
+		// renderer does not say the restart started.
+		if (!workerState.hasActiveSession()) {
+			throw new Error("The engine was stopped but a new one did not start");
+		}
+		return { success: true as const };
+	})().finally(() => {
+		restartBackendInFlight = null;
+	});
+	restartBackendInFlight = run;
+	return run;
 }, "restartBackend");
 
 /**
@@ -2369,22 +2375,6 @@ async function handleGetBackendInfo(): Promise<BackendInfoResponse> {
 	const parsed = BackendInfoResponseSchema.safeParse(response);
 	if (!parsed.success) {
 		console.warn("[Main] Backend info response drifted from its schema:", parsed.error.message);
-	}
-	return response;
-}
-
-async function handleGetBackendStatus(): Promise<BackendStatusResponse> {
-	// Return current backend state for UI
-	const isRunning = workerState.hasActiveSession();
-	const isReady = backendReady; // Use true startup readiness signal
-	const response: BackendStatusResponse = {
-		status: isReady ? "ready" : isRunning ? "loading" : "stopped",
-		ready: isReady,
-		running: isRunning,
-	};
-	const parsed = BackendStatusResponseSchema.safeParse(response);
-	if (!parsed.success) {
-		console.warn("[Main] Backend status response drifted from its schema:", parsed.error.message);
 	}
 	return response;
 }
@@ -2722,11 +2712,6 @@ app.whenReady().then(async () => {
 		handleGetBackendInfoWithErrorBoundary(event),
 	);
 
-	// Get backend status
-	registerIpcHandler("omsat:getBackendStatus", async (event) =>
-		handleGetBackendStatusWithErrorBoundary(event),
-	);
-
 	// Add vocabulary term - with input validation
 	registerIpcHandler("omsat:addVocabularyTerm", (event, spoken, correct) => {
 		// Input validation middleware
@@ -2755,9 +2740,6 @@ app.whenReady().then(async () => {
 	registerIpcHandler("omsat:getVocabularyTerms", (event) =>
 		handleVocabularyWithErrorBoundary(event, "get"),
 	);
-
-	// Clear transcript - no-op (frontend handles state)
-	registerIpcHandler("omsat:clearTranscript", () => ({ success: true }));
 
 	// Restart backend - with error boundary
 	registerIpcHandler("omsat:restartBackend", async (event) =>

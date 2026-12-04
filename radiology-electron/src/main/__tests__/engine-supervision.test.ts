@@ -345,12 +345,12 @@ async function boot(): Promise<void> {
 	await flush(10);
 }
 
-/** What the renderer sees through the backend-status IPC handler. */
-async function backendStatus(): Promise<{ status: string; ready: boolean; running: boolean }> {
-	const handler = h.ipcHandlers.get("omsat:getBackendStatus");
-	if (!handler) throw new Error("backend status handler not registered");
+/** What the renderer sees through the getBackendInfo IPC handler. */
+async function backendStatus(): Promise<{ status: string; ready: boolean }> {
+	const handler = h.ipcHandlers.get("omsat:getBackendInfo");
+	if (!handler) throw new Error("backend info handler not registered");
 	const event = { sender: { id: WINDOW_ID, isDestroyed: () => false } };
-	return (await handler(event)) as { status: string; ready: boolean; running: boolean };
+	return (await handler(event)) as { status: string; ready: boolean };
 }
 
 function wav(bytes = 2048): Uint8Array {
@@ -505,8 +505,86 @@ describe("engine supervision (issue #73)", { timeout: 120_000 }, () => {
 		expect(w0.exited).toBe(true);
 		const status = await backendStatus();
 		expect(status.ready).toBe(true);
-		expect(status.running).toBe(true);
 		expect(h.workers).toHaveLength(2); // and it did not trigger another restart
+		// The replacement is still the active session: main routes a
+		// transcription to it and the fake worker answers.
+		const next = track(transcribe());
+		await advance(1000);
+		expect(next.settled).toBe(true);
+		expect(next.value).toMatchObject({ text: "the lungs are clear" });
+		expect(worker(1).audioIds).toHaveLength(1); // routed to the replacement
+		expect(w0.audioIds).toHaveLength(0); // never to the superseded worker
+	});
+
+	it("overlapping restartBackend invocations share one restart and spawn one worker", async () => {
+		await boot();
+		const w0 = worker(0);
+		w0.ready();
+		await flush();
+		const restart = h.ipcHandlers.get("omsat:restartBackend");
+		if (!restart) throw new Error("restart handler not registered");
+		const event = { sender: { id: WINDOW_ID, isDestroyed: () => false } };
+		const restartLog = vi.spyOn(console, "log");
+		const first = track(restart(event) as Promise<unknown>);
+		const second = track(restart(event) as Promise<unknown>);
+		await advanceUntil(() => h.workers.length >= 2, RESTART_BOUND_MS);
+		await advanceUntil(() => first.settled && second.settled, RESTART_BOUND_MS);
+		expect(first.value).toEqual({ success: true });
+		expect(second.value).toEqual({ success: true });
+		// Settle any straggler spawn before counting.
+		await advance(RESTART_BOUND_MS);
+		expect(h.workers).toHaveLength(2);
+		// The second call joined the first instead of running its own
+		// kill/respawn sequence.
+		const runs = restartLog.mock.calls.filter((c) => /Manual backend restart requested/.test(String(c[0])));
+		restartLog.mockRestore();
+		expect(runs).toHaveLength(1);
+		// The latch clears: a later restart runs again.
+		const third = track(restart(event) as Promise<unknown>);
+		await advanceUntil(() => h.workers.length >= 3, RESTART_BOUND_MS);
+		await advanceUntil(() => third.settled, RESTART_BOUND_MS);
+		expect(third.value).toEqual({ success: true });
+		expect(h.workers).toHaveLength(3);
+	});
+
+	it("a restart whose new worker is refused reports failure, not success", async () => {
+		await boot();
+		worker(0).ready();
+		await flush();
+		const restart = h.ipcHandlers.get("omsat:restartBackend");
+		if (!restart) throw new Error("restart handler not registered");
+		const event = { sender: { id: WINDOW_ID, isDestroyed: () => false } };
+		const pinned = h.workerSnapshot;
+		h.workerSnapshot = Buffer.from("# tampered worker\n");
+		try {
+			const refused = track(restart(event) as Promise<unknown>);
+			await advanceUntil(() => refused.settled, RESTART_BOUND_MS);
+			// The old worker was stopped and the integrity check refused the new
+			// one: the renderer must hear a failure, not "restart started".
+			expect(refused.value).toMatchObject({ code: "INTERNAL_ERROR" });
+			expect(h.workers).toHaveLength(1);
+			expect((await backendStatus()).ready).toBe(false);
+			expect(h.statuses.some((s) => s.status === "error")).toBe(true);
+		} finally {
+			h.workerSnapshot = pinned;
+		}
+		// The health check still runs: a worker started later by a
+		// transcription is supervised and killed when it hangs.
+		const pending = track(transcribe());
+		await advanceUntil(() => h.workers.length >= 2, RESTART_BOUND_MS);
+		const w1 = worker(1);
+		w1.ready();
+		await advanceUntil(() => pending.settled, RESTART_BOUND_MS);
+		await advance(HEALTH_PING_INTERVAL_MS + 1000); // one answered ping ends warm-up
+		w1.answerPings = false;
+		await advance(HEALTH_PING_INTERVAL_MS * (MISSED_PONGS_BEFORE_HUNG + 1) + HEALTH_PING_TIMEOUT_MS);
+		expect(w1.signals.length).toBeGreaterThan(0);
+		// The latch cleared and nothing was left disabled: Retry restarts.
+		const before = h.workers.length;
+		const retried = track(restart(event) as Promise<unknown>);
+		await advanceUntil(() => h.workers.length > before, RESTART_BOUND_MS);
+		await advanceUntil(() => retried.settled, RESTART_BOUND_MS);
+		expect(retried.value).toEqual({ success: true });
 	});
 
 	describe("a superseded worker's late error or close leaves the live replacement's state", () => {

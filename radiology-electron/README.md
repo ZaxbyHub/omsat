@@ -514,9 +514,7 @@ These optimizations and reliability features work together to provide a stable, 
 
 ### Vocabulary Management
 
-Access the **Settings Panel** to:
-- Add custom medical terms and corrections
-- Import/export vocabulary files (JSON format)
+Open Settings (gear button, or `Ctrl+,`) and go to Settings → Training & Vocabulary (turn on Training Mode there, or press `F2`). With Training Mode on, correct words in the transcript; corrections are saved to `user_vocab.json` and applied to later transcriptions.
 
 ### Keyboard Shortcuts
 
@@ -568,22 +566,11 @@ All Electron APIs are exposed via `window.electronAPI` with namespaced `omsat:` 
 
 **`getBackendInfo()`**
 - **Returns:** `Promise<BackendInfo>`
-- **Returns:** Object with `runtime`, `device`, `model`, `ready` fields
+- **Returns:** Object with `runtime`, `device`, `model`, `ready`, `status`, `message` fields
 - **Example:**
   ```typescript
   const info = await window.electronAPI.getBackendInfo();
   console.log(`Ready: ${info.ready}, Model: ${info.model}`);
-  ```
-
-**`getBackendStatus()`**
-- **Returns:** `Promise<BackendStatus>`
-- **Returns:** Object with `status` ('ready' | 'loading' | 'stopped'), `ready`, `running` fields
-- **Example:**
-  ```typescript
-  const status = await window.electronAPI.getBackendStatus();
-  if (status.status === 'ready') {
-    // Backend is ready for transcription
-  }
   ```
 
 #### Transcription
@@ -595,7 +582,7 @@ All Electron APIs are exposed via `window.electronAPI` with namespaced `omsat:` 
   ```typescript
   const result = await window.electronAPI.transcribeAudio(audioBuffer, { keepFromS: 0, keepToS: null });
   if (result.text) {
-    console.log(`Transcribed: ${result.text} (confidence: ${result.confidence})`);
+    console.log(`Transcribed: ${result.text}`);
   }
   ```
 
@@ -612,11 +599,9 @@ All Electron APIs are exposed via `window.electronAPI` with namespaced `omsat:` 
 **`getVocabularyTerms(): Promise<IpcResult<VocabularyData>>`**
 - **Returns:** Object with `version` and `corrections` dictionary, or an IpcFailure envelope / a payload carrying `error` — check before trusting `corrections` (issue #18)
 
-**`clearTranscript(): Promise<void>`** — DEPRECATED dead surface (issue #18, F-076): the main-side handler is a no-op and no renderer code calls it; the renderer clears via the store's `clearSession`.
-
 ### Event Listeners
 
-**`on(event: string, callback: (event, ...args) => void)`**
+**`on(event: string, callback: (event, ...args) => void): () => void`**
 
 Valid event channels (the only ones the main process emits; audio levels are computed renderer-side from WebAudio):
 - `backend-status` - Backend status updates
@@ -624,9 +609,11 @@ Valid event channels (the only ones the main process emits; audio levels are com
 
 **Example:**
 ```typescript
-window.electronAPI.on('backend-progress', (event, data) => {
+const unsubscribe = window.electronAPI.on('backend-progress', (event, data) => {
   console.log(`Progress: ${data.percent}% - ${data.message}`);
 });
+// ...later, stop listening (there is no off(): the returned function is the only way)
+unsubscribe();
 ```
 
 ## Troubleshooting
@@ -680,8 +667,9 @@ cat userData/worker.log
 Verify microphone permissions in your OS settings. The app requires microphone access for audio capture. Windows is the supported platform.
 
 **Windows:**
-- Settings → Privacy → Microphone
-- Ensure "Allow apps to access your microphone" is ON
+- Windows 11: Windows Settings → Privacy & security → Microphone
+- Windows 10: Windows Settings → Privacy → Microphone
+- Ensure the microphone access setting for apps is ON
 
 ### Model Loading Errors
 

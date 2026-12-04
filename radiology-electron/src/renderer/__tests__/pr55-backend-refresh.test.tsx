@@ -85,7 +85,6 @@ describe('PRR-008: a ready backend-status re-fetches getBackendInfo so the UI tr
       if (channel === 'backend-status') statusHandler = handler;
       return () => undefined;
     });
-    (window as any).electronAPI.off = vi.fn();
   });
 
   it('re-fetches backend info on ready and renders the flipped model string', async () => {

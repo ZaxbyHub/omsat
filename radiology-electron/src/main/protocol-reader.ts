@@ -73,14 +73,6 @@ export const BackendInfoResponseSchema = z
 	})
 	.strict();
 
-export const BackendStatusResponseSchema = z
-	.object({
-		status: z.string(),
-		ready: z.boolean(),
-		running: z.boolean(),
-	})
-	.strict();
-
 export interface ReaderHandlers {
 	/** A `result` envelope settled its pending request. Payload pre-validated. */
 	onResult?: (id: string, payload: Record<string, unknown>) => void;

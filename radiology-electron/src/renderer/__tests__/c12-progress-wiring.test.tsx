@@ -48,7 +48,6 @@ function installElectronAPI(overrides: Record<string, any> = {}): InstalledApi {
         delete listeners[channel];
       };
     }),
-    off: vi.fn(),
     setAlwaysOnTop: vi.fn(async () => undefined),
     restartBackend: vi.fn(async () => undefined),
     ...overrides,
