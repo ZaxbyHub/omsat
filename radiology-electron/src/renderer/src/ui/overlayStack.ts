@@ -2,6 +2,10 @@
 /**
  * Escape routing for open overlays (PRR-151-038).
  *
+ * Shown tooltips take part too (registerTooltip): while an overlay is open, an Escape with a
+ * tooltip shown inside an overlay's panel dismisses the tooltip and nothing else, wherever
+ * focus is (WCAG 1.4.13: the additional content is dismissed before the dialog).
+ *
  * Every open Dialog registers here. One document-level keydown listener in the CAPTURE
  * phase sees Escape before any bubble-phase listener and before every capture listener
  * registered after it on document or below (html, body, React's root and portal
@@ -60,7 +64,16 @@ export interface OverlayEntry {
   close(): void;
 }
 
+/** A shown Tooltip (ui/Overlays.tsx), registered for as long as it is shown. */
+export interface TooltipEntry {
+  /** The tooltip's wrapper (trigger + tooltip). */
+  readonly wrap: HTMLElement;
+  /** Hide the tooltip. */
+  dismiss(): void;
+}
+
 const entries = new Set<OverlayEntry>();
+const tooltips = new Set<TooltipEntry>();
 /** Escape events whose target was inside the topmost claiming panel, awaiting `settleEscape`. */
 const routed = new WeakMap<Event, OverlayEntry>();
 
@@ -83,6 +96,21 @@ function onEscapeCapture(e: KeyboardEvent): void {
   const target = e.target instanceof Node ? e.target : null;
   // A panel already removed from the DOM (its cleanup has not run yet) is skipped.
   const live = Array.from(entries).filter((entry) => entry.panel.isConnected);
+  // A tooltip shown inside an open overlay's panel is dismissed first, and the key is
+  // consumed, so the overlay stays open (WCAG 1.4.13): the tooltip's own Escape handlers
+  // never see this event, because it is stopped here or by the panel's onKeyDown. A
+  // composition-ending Escape is left alone (it falls through to the overlay routing below).
+  if (!e.isComposing) {
+    const inPanel = Array.from(tooltips).filter(
+      (tip) => tip.wrap.isConnected && live.some((entry) => entry.panel.contains(tip.wrap))
+    );
+    if (inPanel.length > 0) {
+      e.stopImmediatePropagation();
+      e.preventDefault();
+      for (const tip of inPanel) tip.dismiss();
+      return;
+    }
+  }
   const byPanel = new Map(live.map((entry) => [entry.panel, entry]));
   for (const panel of stackOrder(live.map((entry) => entry.panel))) {
     const entry = byPanel.get(panel) as OverlayEntry;
@@ -113,6 +141,19 @@ export function registerOverlay(entry: OverlayEntry): () => void {
   return () => {
     if (!entries.delete(entry)) return;
     if (entries.size === 0) document.removeEventListener('keydown', onEscapeCapture, true);
+  };
+}
+
+/**
+ * Register a shown Tooltip. Returns its unregister function (call it when the tooltip hides
+ * and on unmount). It only matters while an overlay is registered: the capture listener
+ * exists only then, and it acts only on a tooltip inside an open overlay's panel. With no
+ * overlay open, a tooltip keeps its own Escape handling and the key still reaches the page.
+ */
+export function registerTooltip(entry: TooltipEntry): () => void {
+  tooltips.add(entry);
+  return () => {
+    tooltips.delete(entry);
   };
 }
 

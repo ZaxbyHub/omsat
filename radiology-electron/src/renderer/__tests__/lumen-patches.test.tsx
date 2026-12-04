@@ -1,11 +1,15 @@
 /**
  * Regression tests for the patches made to the vendored Lumen files (see
  * src/renderer/src/ui/PATCHES.md). One test per behavioural fix; each fails if its patch is
- * reverted. Review refs (C#) are the cubic claims on PR #80.
+ * reverted. Review refs (C#) are the cubic claims on PR #80; the "#64" blocks pin the adoption
+ * prerequisites and the Toast `persistent` option added by issue #64.
  */
 import { useState } from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { IconButton } from '../src/ui/Button';
 import { Combobox } from '../src/ui/Combobox';
 import { Banner, ProgressBar } from '../src/ui/Feedback';
@@ -13,6 +17,11 @@ import { Field, PasswordInput } from '../src/ui/Forms';
 import { EmptyState, KeyValueList, PageHeader, Section } from '../src/ui/Layout';
 import { Dialog, Tooltip } from '../src/ui/Overlays';
 import { Tabs } from '../src/ui/Tabs';
+import { MAX_TOASTS, TOAST_DURATION_MS, TOAST_EXIT_MS, ToastProvider, useToast } from '../src/ui/Toast';
+import { computeTooltipSide } from '../src/ui/tooltip-position';
+
+const RENDERER_SRC = resolve(dirname(fileURLToPath(import.meta.url)), '../src');
+const uiCss = readFileSync(join(RENDERER_SRC, 'ui/ui.css'), 'utf8');
 
 const noop = (): void => undefined;
 
@@ -253,5 +262,245 @@ describe('C20 IconButton: title is consumed by the custom Tooltip', () => {
     expect(btn).not.toHaveAttribute('title');
     fireEvent.mouseEnter(btn);
     expect(screen.getByRole('tooltip')).toHaveTextContent('Open the file');
+  });
+});
+
+/* ------------------------------------------------------------------ #64 adoption prerequisites */
+
+describe('#64 P1 Tooltip end placement flips to the start side when it does not fit', () => {
+  it('computeTooltipSide: keeps end when it fits, flips when start overflows less, ties stay at end', () => {
+    // trigger 900-980, gap 8, tip 200 wide.
+    const trigger = { left: 900, right: 980 };
+    const atEnd = { left: 988, right: 1188 };
+    expect(computeTooltipSide(atEnd, trigger, 'end', 1400)).toBe('end');
+    expect(computeTooltipSide(atEnd, trigger, 'end', 1024)).toBe('start');
+    // Measured from the start side it rendered on, the answer is stable (no flip-flop).
+    const atStart = { left: 692, right: 892 };
+    expect(computeTooltipSide(atStart, trigger, 'start', 1024)).toBe('start');
+    expect(computeTooltipSide(atStart, trigger, 'start', 1400)).toBe('end');
+    // Neither side fits: the start side only wins when it overflows strictly less.
+    const narrowTrigger = { left: 100, right: 180 };
+    const wide = { left: 188, right: 488 };
+    // end overflows by 96, start by 216: stay at end.
+    expect(computeTooltipSide(wide, narrowTrigger, 'end', 400)).toBe('end');
+    // end overflows by 196, start by 16: flip.
+    expect(computeTooltipSide({ left: 388, right: 688 }, { left: 300, right: 380 }, 'end', 500)).toBe('start');
+    // A tie (216 each) stays at end.
+    expect(computeTooltipSide(wide, narrowTrigger, 'end', 280)).toBe('end');
+  });
+
+  function mockRects(viewportWidth: number): () => void {
+    const proto = HTMLElement.prototype;
+    const original = proto.getBoundingClientRect;
+    const width = Object.getOwnPropertyDescriptor(document.documentElement, 'clientWidth');
+    Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: viewportWidth });
+    proto.getBoundingClientRect = function (this: HTMLElement) {
+      const rect = (left: number, right: number) =>
+        ({ left, right, top: 0, bottom: 20, width: right - left, height: 20, x: left, y: 0, toJSON: () => ({}) }) as DOMRect;
+      if (this.getAttribute('role') === 'tooltip') {
+        // Where the CSS would place a 200px bubble 8px beside a 900-980 trigger.
+        return this.classList.contains('ui-tooltip--start') ? rect(692, 892) : rect(988, 1188);
+      }
+      if (this.querySelector('[role="tooltip"]')) return rect(900, 980);
+      return rect(0, 0);
+    };
+    return () => {
+      proto.getBoundingClientRect = original;
+      if (width) Object.defineProperty(document.documentElement, 'clientWidth', width);
+      else delete (document.documentElement as unknown as Record<string, unknown>).clientWidth;
+    };
+  }
+
+  it('renders on the start side near the right edge, and on the end side when it fits', () => {
+    for (const [viewport, flipped] of [
+      [1024, true],
+      [1400, false],
+    ] as const) {
+      const restore = mockRects(viewport);
+      try {
+        const { unmount } = render(
+          <Tooltip content="tip" placement="end">
+            <button type="button">trigger</button>
+          </Tooltip>
+        );
+        fireEvent.mouseEnter(screen.getByRole('button', { name: 'trigger' }));
+        const tip = screen.getByRole('tooltip');
+        expect(tip).toHaveClass('ui-tooltip--end');
+        expect(tip.classList.contains('ui-tooltip--start'), `viewport ${viewport}`).toBe(flipped);
+        unmount();
+      } finally {
+        restore();
+      }
+    }
+  });
+
+  it('ui.css positions the flipped bubble on the start side', () => {
+    expect(uiCss).toMatch(/\.ui-tooltip--end\.ui-tooltip--start\s*\{[^}]*right:\s*calc\(100% \+ var\(--space-2\)\)/);
+  });
+});
+
+describe('#64 P3 Tooltip inside an open dialog: Escape dismisses the tooltip before the dialog', () => {
+  function Harness({ dismissible, onClose }: { dismissible: boolean; onClose: () => void }): JSX.Element {
+    const body = (
+      <>
+        <button type="button">other</button>
+        <Tooltip content="tip">
+          <button type="button">trigger</button>
+        </Tooltip>
+      </>
+    );
+    return dismissible ? (
+      <Dialog open title="Dlg" onClose={onClose}>
+        {body}
+      </Dialog>
+    ) : (
+      <Dialog open dismissible={false} title="Dlg">
+        {body}
+      </Dialog>
+    );
+  }
+  const escapeAt = (target: Element): KeyboardEvent => {
+    const e = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    act(() => {
+      target.dispatchEvent(e);
+    });
+    return e;
+  };
+
+  for (const dismissible of [true, false]) {
+    for (const focusAt of ['body', 'panel'] as const) {
+      it(`${dismissible ? 'dismissible' : 'non-dismissible'} dialog, focus on ${focusAt}: first Escape hides the hover-only tooltip only`, () => {
+        const onClose = vi.fn();
+        render(<Harness dismissible={dismissible} onClose={onClose} />);
+        const pageEscape = vi.fn();
+        window.addEventListener('keydown', pageEscape);
+        try {
+          if (focusAt === 'body') (document.activeElement as HTMLElement | null)?.blur();
+          else screen.getByRole('button', { name: 'other' }).focus();
+          fireEvent.mouseEnter(screen.getByRole('button', { name: 'trigger' }));
+          expect(screen.getByRole('tooltip')).toBeInTheDocument();
+
+          const first = escapeAt(document.activeElement ?? document.body);
+          expect(screen.queryByRole('tooltip'), 'the tooltip is dismissed first').toBeNull();
+          expect(screen.getByRole('dialog')).toBeInTheDocument();
+          expect(onClose).not.toHaveBeenCalled();
+          expect(first.defaultPrevented).toBe(true);
+
+          escapeAt(document.activeElement ?? document.body);
+          expect(onClose).toHaveBeenCalledTimes(dismissible ? 1 : 0);
+          // Neither Escape reaches the page behind the dialog.
+          expect(pageEscape).not.toHaveBeenCalled();
+        } finally {
+          window.removeEventListener('keydown', pageEscape);
+        }
+      });
+    }
+  }
+
+  it('with no dialog open, the tooltip keeps its own Escape and the key still reaches the page', () => {
+    render(
+      <>
+        <button type="button">other</button>
+        <Tooltip content="tip">
+          <button type="button">trigger</button>
+        </Tooltip>
+      </>
+    );
+    const pageEscape = vi.fn();
+    window.addEventListener('keydown', pageEscape);
+    try {
+      screen.getByRole('button', { name: 'other' }).focus();
+      fireEvent.mouseEnter(screen.getByRole('button', { name: 'trigger' }));
+      escapeAt(document.activeElement as Element);
+      expect(screen.queryByRole('tooltip')).toBeNull();
+      expect(pageEscape).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener('keydown', pageEscape);
+    }
+  });
+});
+
+describe('#64 P4 ui.css carries no dead app-shell rules', () => {
+  it('has no .ui-shell selector left', () => {
+    expect(uiCss).not.toMatch(/\.ui-shell/);
+  });
+});
+
+describe('#64 AC4 Toast persistent option', () => {
+  function Shooter({ calls }: { calls: Array<[string, 'error' | 'info', boolean?]> }): JSX.Element {
+    const { showToast } = useToast();
+    return (
+      <button
+        type="button"
+        onClick={() => calls.forEach(([m, t, p]) => showToast(m, t, p === undefined ? undefined : { persistent: p }))}
+      >
+        fire
+      </button>
+    );
+  }
+  const fire = (calls: Array<[string, 'error' | 'info', boolean?]>) => {
+    render(
+      <ToastProvider>
+        <Shooter calls={calls} />
+      </ToastProvider>
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'fire' }));
+  };
+  const viewportText = () => document.querySelector('.ui-toast-viewport')?.textContent ?? '';
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('a persistent toast outlives the duration; a plain one is removed', () => {
+    vi.useFakeTimers();
+    fire([
+      ['kept', 'error', true],
+      ['gone', 'info'],
+    ]);
+    act(() => {
+      vi.advanceTimersByTime(TOAST_DURATION_MS * 5 + TOAST_EXIT_MS);
+    });
+    expect(viewportText()).toContain('kept');
+    expect(viewportText()).not.toContain('gone');
+  });
+
+  it('the MAX_TOASTS cap drops the oldest plain toast, never a persistent one', () => {
+    const plain = Array.from({ length: MAX_TOASTS + 2 }, (_, i) => [`plain ${i}`, 'info'] as [string, 'info']);
+    fire([['kept', 'error', true], ...plain]);
+    expect(viewportText()).toContain('kept');
+    expect(document.querySelectorAll('[data-toast-id]')).toHaveLength(MAX_TOASTS);
+    expect(viewportText()).not.toContain('plain 0');
+    expect(viewportText()).toContain(`plain ${MAX_TOASTS + 1}`);
+  });
+
+  it('with only persistent toasts the list exceeds the cap rather than drop one', () => {
+    fire(Array.from({ length: MAX_TOASTS + 2 }, (_, i) => [`err ${i}`, 'error', true] as [string, 'error', boolean]));
+    expect(document.querySelectorAll('[data-toast-id]')).toHaveLength(MAX_TOASTS + 2);
+  });
+
+  it('a persistent repeat of a showing plain toast makes it persistent (its timer stops)', () => {
+    vi.useFakeTimers();
+    fire([
+      ['same', 'error'],
+      ['same', 'error', true],
+    ]);
+    expect(document.querySelectorAll('[data-toast-id]')).toHaveLength(1);
+    act(() => {
+      vi.advanceTimersByTime(TOAST_DURATION_MS * 5);
+    });
+    expect(viewportText()).toContain('same');
+  });
+});
+
+describe('#64 app CSS honours reduced motion', () => {
+  it('the record pulse and the loading spinner stop under prefers-reduced-motion', () => {
+    const css = readFileSync(join(RENDERER_SRC, 'components/RecordButton.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+    expect(css).toMatch(/\.omsat-record-pulse\s*\{[^}]*animation:[^;}]*infinite/);
+    expect(css).toMatch(
+      /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{\s*\.omsat-record-pulse\s*\{\s*animation:\s*none;?\s*\}/
+    );
+    expect(readFileSync(join(RENDERER_SRC, 'components/LoadingScreen.tsx'), 'utf8')).toMatch(
+      /animate-spin motion-reduce:animate-none/
+    );
   });
 });

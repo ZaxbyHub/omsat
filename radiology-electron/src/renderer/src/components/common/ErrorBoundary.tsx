@@ -1,5 +1,5 @@
 import { Component, ErrorInfo, ReactNode } from 'react';
-import { Button } from './Button';
+import { Button } from '../../ui';
 
 interface Props {
   children: ReactNode;
@@ -38,14 +38,14 @@ export class ErrorBoundary extends Component<Props, State> {
     if (this.state.hasError) {
       return (
         <div className="flex flex-col items-center justify-center h-screen bg-background text-text-primary p-8">
-          <div className="bg-surface p-8 rounded-xl border border-border-color shadow-lg max-w-lg w-full text-center">
-            <h1 className="text-2xl font-bold mb-4 text-red-500">Something went wrong</h1>
+          <div className="bg-raised p-8 rounded-overlay border border-border-color max-w-lg w-full text-center">
+            <h1 className="text-2xl font-bold mb-4 text-error">Something went wrong</h1>
             <p className="text-text-secondary mb-6">
               The application encountered an unexpected error.
             </p>
             
-            <div className="bg-background p-4 rounded-md border border-border-color mb-6 text-left overflow-auto max-h-40">
-              <code className="text-xs text-red-400 font-mono">
+            <div className="bg-sunken p-4 rounded-control border border-border-color mb-6 text-left overflow-auto max-h-40">
+              <code className="text-xs text-error font-mono">
                 {this.state.error?.toString() || 'Unknown error'}
               </code>
             </div>

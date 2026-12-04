@@ -1,7 +1,7 @@
 /**
- * Lumen vendor inventory (issue #63, AC1). The vendored design foundation must exist, be
- * attributed, and stay inert: no existing component or App.tsx may reference a Lumen `ui-`
- * class or a Lumen CSS variable until a later PR adopts them deliberately.
+ * Lumen vendor inventory (issue #63, AC1). The vendored design foundation must exist and be
+ * attributed, and every patch to it is listed in PATCHES.md. Issue #64 adopted it: the #63
+ * inertness pin is replaced by the adoption contract at the end of this file.
  */
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
@@ -108,7 +108,11 @@ describe('lumen vendor inventory', () => {
     expect(readFileSync(join(SRC, 'main.tsx'), 'utf8')).toMatch(/^import\s+['"]\.\/styles\/lumen-tokens\.css['"]/m);
   });
 
-  describe('additive inertness: existing renderer code does not adopt Lumen', () => {
+  // Issue #64 adopts Lumen, so the #63 inertness pin ("no component imports the ui barrel or the
+  // token sheet") is replaced by the adoption contract: the token sheet is imported exactly once,
+  // in main.tsx; app code reaches the primitives only through the ui barrel; and every Lumen
+  // variable that app CSS reads is defined by the token sheet.
+  describe('adoption contract (issue #64): one token-sheet import, barrel-only ui imports', () => {
     const tokenNames = [
       ...new Set(
         [...readFileSync(TOKENS, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/(--[\w-]+)\s*:/g)].map(
@@ -116,57 +120,69 @@ describe('lumen vendor inventory', () => {
         )
       ),
     ];
-    const existing = [...walk(join(SRC, 'components')), join(SRC, 'App.tsx')].filter((f) =>
-      /\.(tsx?|css)$/.test(f)
-    );
-    // A `ui-` class token: not preceded by a word char or hyphen (so `build-ui-x`, `menu-item`
-    // and `--ui-tooltip-shift` do not false-match), followed by a class-name character.
-    const UI_CLASS = /(?<![\w-])ui-[a-z]/;
-    const tokenRe = new RegExp(
-      `(?<![\\w-])(?:${tokenNames.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})(?![\\w-])`
+    // Every renderer source file that is not part of the vendored foundation itself.
+    const appFiles = walk(SRC).filter(
+      (f) => /\.(tsx?|css)$/.test(f) && !f.startsWith(UI_DIR) && f !== TOKENS
     );
 
-    it('parsed the Lumen variable list and found existing files to scan', () => {
+    // Module specifiers (ES import/export-from, dynamic import, require, CSS @import).
+    const SPEC = /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*|@import\s+(?:url\()?\s*)['"]([^'"]+)['"]/g;
+    const specifiers = (text: string): string[] => [...text.matchAll(SPEC)].map((m) => m[1]);
+    const isTokenSheet = (s: string): boolean => /(?:^|\/)lumen-tokens(?:\.css)?$/.test(s);
+    const reachesUi = (s: string): boolean => s.split('/').includes('ui');
+    /** The barrel itself: `./ui`, `../ui`, `../../ui` (optionally `/index`) or `@renderer/ui`. */
+    const isBarrel = (s: string): boolean => /^(?:(?:\.\.?\/)+|@renderer\/)ui(?:\/index)?$/.test(s);
+
+    it('parsed the Lumen variable list and found app files to scan', () => {
       expect(tokenNames.length).toBeGreaterThan(50);
       expect(tokenNames).toContain('--accent');
       expect(tokenNames).toContain('--bg-canvas');
-      expect(existing.length).toBeGreaterThan(5);
-      expect(existing.some((f) => f.endsWith('App.tsx'))).toBe(true);
+      expect(appFiles.length).toBeGreaterThan(10);
+      expect(appFiles.some((f) => f.endsWith('main.tsx'))).toBe(true);
+      expect(appFiles.some((f) => f.endsWith('App.tsx'))).toBe(true);
+      expect(appFiles.some((f) => f.endsWith('.css'))).toBe(true);
     });
 
     it('the matchers detect what they police', () => {
-      expect(UI_CLASS.test('<div className="ui-btn ui-btn--primary">')).toBe(true);
-      expect(UI_CLASS.test('className="build-ui-x menu-item --ui-tooltip-shift"')).toBe(false);
-      expect(tokenRe.test('color: var(--accent);')).toBe(true);
-      expect(tokenRe.test('var(--accent-extra-unknown)')).toBe(false);
+      expect(specifiers(`import { Button } from '../ui';`)).toEqual(['../ui']);
+      expect(specifiers(`const m = await import('../../ui/index');`)).toEqual(['../../ui/index']);
+      expect(specifiers(`@import "./lumen-tokens.css";`)).toEqual(['./lumen-tokens.css']);
+      expect(isTokenSheet('./styles/lumen-tokens.css')).toBe(true);
+      expect(isTokenSheet('./styles/lumen-tokens-extra.css')).toBe(false);
+      expect(reachesUi('../ui/Toast')).toBe(true);
+      expect(reachesUi('./build-ui')).toBe(false);
+      for (const ok of ['./ui', '../ui', '../../ui', '../ui/index', '@renderer/ui']) expect(isBarrel(ok), ok).toBe(true);
+      for (const deep of ['../ui/Toast', '../ui/overlayStack', '@renderer/ui/Tabs', '../ui/ui.css']) {
+        expect(isBarrel(deep), deep).toBe(false);
+      }
     });
 
-    // Module specifiers (ES import/export-from, dynamic import, require, CSS @import) that reach the
-    // ui/ barrel or a file under it (also via the @renderer alias), or the token sheet.
-    const SPEC = /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*|@import\s+(?:url\()?\s*)['"]([^'"]+)['"]/g;
-    const adoptedSpecifier = (text: string): string | undefined =>
-      [...text.matchAll(SPEC)]
-        .map((m) => m[1])
-        .find((s) => s.split('/').includes('ui') || /(?:^|\/)lumen-tokens(?:\.css)?$/.test(s));
-
-    it('the import matcher detects what it polices', () => {
-      expect(adoptedSpecifier(`import { Button } from '../ui';`)).toBe('../ui');
-      expect(adoptedSpecifier(`import { Tabs } from "@renderer/ui/Tabs";`)).toBe('@renderer/ui/Tabs');
-      expect(adoptedSpecifier(`const m = await import('../../ui/index');`)).toBe('../../ui/index');
-      expect(adoptedSpecifier(`import '../styles/lumen-tokens.css';`)).toBe('../styles/lumen-tokens.css');
-      expect(adoptedSpecifier(`@import "./lumen-tokens.css";`)).toBe('./lumen-tokens.css');
-      expect(adoptedSpecifier(`import { x } from './build-ui';\nimport y from '../guide/ui-kit';`)).toBeUndefined();
+    it('the token sheet is imported exactly once, by main.tsx', () => {
+      const importers = appFiles.flatMap((f) => specifiers(readFileSync(f, 'utf8')).filter(isTokenSheet).map(() => rel(f)));
+      expect(importers).toEqual(['main.tsx']);
     });
 
-    for (const file of existing) {
-      it(`${rel(file)} references no ui- class or Lumen CSS variable`, () => {
-        const text = readFileSync(file, 'utf8');
-        expect(text.match(UI_CLASS)?.[0]).toBeUndefined();
-        expect(text.match(tokenRe)?.[0]).toBeUndefined();
-      });
-      it(`${rel(file)} does not import the ui barrel or the token sheet`, () => {
-        expect(adoptedSpecifier(readFileSync(file, 'utf8'))).toBeUndefined();
-      });
-    }
+    it('app code imports the ui primitives only through the barrel (never a file under ui/)', () => {
+      const deep = appFiles.flatMap((f) =>
+        specifiers(readFileSync(f, 'utf8'))
+          .filter((s) => reachesUi(s) && !isBarrel(s))
+          .map((s) => `${rel(f)} -> ${s}`)
+      );
+      expect(deep).toEqual([]);
+      // The re-skin did adopt the barrel (guards against this check passing vacuously).
+      expect(appFiles.filter((f) => specifiers(readFileSync(f, 'utf8')).some(isBarrel)).length).toBeGreaterThan(5);
+    });
+
+    it('every CSS variable that app CSS reads is defined by the token sheet', () => {
+      const undefinedVars = appFiles
+        .filter((f) => f.endsWith('.css'))
+        .flatMap((f) =>
+          [...readFileSync(f, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/var\(\s*(--[\w-]+)/g)]
+            .map((m) => m[1])
+            .filter((v) => !tokenNames.includes(v))
+            .map((v) => `${rel(f)}: ${v}`)
+        );
+      expect(undefinedVars).toEqual([]);
+    });
   });
 });

@@ -1,14 +1,18 @@
 /**
  * Acceptance check C7 (AC7) — class DISCRIMINATING (RED at base 94d0576).
  *
- * (1) fs-scan App.tsx (and LoadingScreen.tsx): LoadingScreen at z-[60];
+ * (1) fs-scan App.tsx (and LoadingScreen.tsx): LoadingScreen on the Lumen
+ *     `contained` layer (z-contained) and the record-button wrapper on the
+ *     in-page `control` tier (z-control), with the resolved Tailwind z-scale
+ *     putting contained strictly above control (issue #64 replaced the
+ *     z-[60] / z-50 pair with the Lumen z-contract);
  *     record-button wrapper combines trainingModeEnabled with
  *     pointer-events-none + opacity-50; the visualizer strip uses bottom-24
  *     and the literal bottom-[88px] is gone.
  * (2) fs-scan AudioVisualizer.tsx: mentions ResizeObserver; does NOT contain
  *     preserveAspectRatio="none".
  * (3) Render the REAL LoadingScreen and assert its fixed overlay className
- *     contains z-[60].
+ *     carries z-contained.
  * Every expect() failure message starts with the unique prefix `C7:`.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -16,7 +20,11 @@ import { render } from '@testing-library/react';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
+import { createRequire } from 'node:module';
 import { LoadingScreen } from '../src/components/LoadingScreen';
+
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const zIndex: Record<string, string> = createRequire(import.meta.url)('../../../tailwind.config.js').theme.extend.zIndex;
 
 // jsdom overrides the global URL (base http://localhost:3000), so resolve
 // through node:url/node:path instead of `new URL(rel, import.meta.url)`.
@@ -32,10 +40,18 @@ describe('C7 (AC7): overlay stacking + visualizer geometry', () => {
     (window as any).electronAPI.restartBackend = vi.fn(async () => undefined);
   });
 
-  it('(1) App.tsx source: LoadingScreen z-[60], inert record wrapper, bottom-24 strip', () => {
+  it('(1) App.tsx source: LoadingScreen above the record button, inert record wrapper, bottom-24 strip', () => {
     expect(
-      appSrc.includes('z-[60]') || loadingSrc.includes('z-[60]'),
-      'C7: LoadingScreen must render at z-[60] so it paints above the z-50 record button (base: both sit at z-50 and DOM order favors the button)'
+      /\bz-contained\b/.test(loadingSrc),
+      'C7: LoadingScreen must render on the Lumen contained layer (z-contained) so it paints above the record button'
+    ).toBe(true);
+    expect(
+      /\bz-control\b/.test(appSrc),
+      'C7: the record-button wrapper in App.tsx must sit on the in-page control tier (z-control)'
+    ).toBe(true);
+    expect(
+      Number(zIndex.contained) > Number(zIndex.control),
+      `C7: the resolved z-scale must put the LoadingScreen (contained=${zIndex.contained}) strictly above the record button (control=${zIndex.control}); equal values let DOM order favor the button`
     ).toBe(true);
     expect(
       appSrc.includes('trainingModeEnabled') &&
@@ -64,7 +80,7 @@ describe('C7 (AC7): overlay stacking + visualizer geometry', () => {
     ).toBe(true);
   });
 
-  it('(3) rendered LoadingScreen overlay carries z-[60]', () => {
+  it('(3) rendered LoadingScreen overlay carries z-contained', () => {
     render(<LoadingScreen status="loading" message="x" />);
     const overlay = document.querySelector('.fixed.inset-0');
     expect(
@@ -72,8 +88,8 @@ describe('C7 (AC7): overlay stacking + visualizer geometry', () => {
       'C7: LoadingScreen must render a fixed inset-0 overlay element'
     ).toBe(true);
     expect(
-      (overlay as HTMLElement).className.includes('z-[60]'),
-      'C7: the rendered LoadingScreen overlay className must contain z-[60]'
+      (overlay as HTMLElement).classList.contains('z-contained'),
+      'C7: the rendered LoadingScreen overlay className must contain z-contained'
     ).toBe(true);
   });
 });

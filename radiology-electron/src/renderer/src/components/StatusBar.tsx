@@ -1,4 +1,5 @@
 import { useAppStore } from '../stores/appStore';
+import { StatusPill } from '../ui';
 
 export function StatusBar() {
   // Use selective subscription to prevent re-renders on unrelated store changes
@@ -14,12 +15,10 @@ export function StatusBar() {
         <span className="text-text-secondary">{backendInfo?.runtime || 'Unknown Runtime'}</span>
         <span className="text-text-secondary">{backendInfo?.model || 'Unknown Model'}</span>
       </div>
-      <div className="flex items-center gap-2">
-        <div className={`w-2 h-2 rounded-full ${backendReady ? 'bg-accent-success' : 'bg-accent-record animate-pulse'}`} />
-        <span className={backendReady ? 'text-accent-success' : 'text-accent-record'}>
-          {backendReady ? 'Ready' : 'Initializing...'}
-        </span>
-      </div>
+      {/* Lumen StatusPill: an icon and text, so the state never relies on color alone. */}
+      <StatusPill status={backendReady ? 'success' : 'info'}>
+        {backendReady ? 'Ready' : 'Initializing...'}
+      </StatusPill>
     </div>
   );
 }

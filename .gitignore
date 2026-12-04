@@ -117,3 +117,6 @@ radiology-electron/test-results/
 radiology-electron/.pytest-tmp-ci/
 # TypeScript build-info (tsc -b emits these next to the tsconfigs)
 *.tsbuildinfo
+
+# Playwright visual smoke output (issue #64)
+radiology-electron/e2e/visual/.results/

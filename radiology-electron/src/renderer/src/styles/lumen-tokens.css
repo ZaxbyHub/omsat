@@ -1,4 +1,4 @@
-/* VENDORED-FROM trainingapp@ce6b7c6 */
+/* VENDORED-FROM trainingapp@ce6b7c6 (patched: see PATCHES.md) */
 /* Lumen design tokens (docs/design/design-language.md section 3).
    These are the ONLY design tokens: the legacy --color-* / --spacing-* /
    --radius-* / --font-family / --font-size-* / --line-height-* / --shadow-sm|md|lg
@@ -79,9 +79,9 @@
   --danger-subtle: #fee2e2;
   --info-subtle: #e0f2fe;
   --success-border: rgba(21, 126, 60, 0.75); /* was 21,128,61 @ .4; edge >= 3:1 */
-  --warning-border: rgba(156, 95, 7, 0.75);
-  --danger-border: rgba(185, 28, 28, 0.6);
-  --info-border: rgba(3, 105, 161, 0.7);
+  --warning-border: rgba(156, 95, 7, 0.8); /* was .75: edge >= 3:1 against its own subtle fill too */
+  --danger-border: rgba(185, 28, 28, 0.65); /* was .6 */
+  --info-border: rgba(3, 105, 161, 0.75); /* was .7 */
   --success-fg-on-fill: #ffffff;
   --warning-fg-on-fill: #ffffff;
   --danger-fg-on-fill: #ffffff;
@@ -181,10 +181,10 @@
   --warning-subtle: rgba(251, 191, 36, 0.12);
   --danger-subtle: rgba(248, 113, 113, 0.12);
   --info-subtle: rgba(56, 189, 248, 0.12);
-  --success-border: rgba(74, 222, 128, 0.45);
-  --warning-border: rgba(251, 191, 36, 0.45);
-  --danger-border: rgba(248, 115, 115, 0.6);
-  --info-border: rgba(56, 189, 248, 0.55);
+  --success-border: rgba(74, 222, 128, 0.55); /* was .45: edge >= 3:1 against its own subtle fill too */
+  --warning-border: rgba(251, 191, 36, 0.55); /* was .45 */
+  --danger-border: rgba(248, 115, 115, 0.75); /* was .6 */
+  --info-border: rgba(56, 189, 248, 0.65); /* was .55 */
   --success-fg-on-fill: var(--slate-950);
   --warning-fg-on-fill: var(--slate-950);
   --danger-fg-on-fill: var(--slate-950);

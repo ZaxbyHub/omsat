@@ -1,0 +1,13 @@
+/* Injected into every visual-smoke screenshot (playwright.visual.config.ts, stylePath).
+   Pins the font stacks to faces that ship with Windows (windows-latest included): the
+   Lumen stacks start with Inter / Cascadia Code, which are installed on some machines and
+   not others, and a fallback that differs per machine would make every baseline flaky. */
+html {
+  --font-sans: "Segoe UI", sans-serif !important;
+  --font-mono: Consolas, monospace !important;
+}
+/* Belt and braces with animations: 'disabled' and caret: 'hide'. */
+*, *::before, *::after {
+  transition: none !important;
+  caret-color: transparent !important;
+}

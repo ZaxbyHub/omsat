@@ -180,7 +180,7 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
             await new Promise((resolve) => setTimeout(resolve, BUSY_RETRY_DELAY_MS));
             return submit(attempt + 1);
           }
-          setRecorderNotice({ kind: 'busy', text: 'Chunk dropped — backend stayed busy' });
+          setRecorderNotice({ kind: 'dropped', text: 'Chunk dropped — backend stayed busy' });
         } else if (result.error) {
           console.error('[submitCommit] Backend error:', result.error);
           setError(

@@ -111,7 +111,7 @@ Transcribed text appears in the main display area:
 - **Live updates:** Final text is appended about every 18 seconds; the grey draft under the transcript previews the words in between
 - **Editable transcript:** The transcript is a text field — fix typos directly at any time. Deleting *all* of the text while recording counts as a New Session: speech not yet added to the transcript, including the grey draft, is discarded, so the new session starts clean. That is typically up to about 18 seconds of speech, but more if decoding is running behind (a slow computer, or the engine reporting busy)
 - **Counts:** Word and character counts are shown at the bottom of the transcript panel
-- **Notices:** Recording errors and lifecycle messages appear as inline text below the transcript
+- **Notices:** Messages appear as notifications in the bottom-right corner. Errors (a failed transcription, a recording that could not start, a dropped audio chunk, a disconnected microphone) stay until you dismiss them with their close (**X**) button; informational messages (no speech detected, the engine is busy and the chunk is being retried) disappear after about 5 seconds. Screen readers announce errors immediately and other messages politely
 
 ### Copying Transcripts
 
@@ -339,7 +339,7 @@ The following standard Chromium text-editing keys work inside text fields such a
 
 - **Keyboard Help:** Click the **?** button in the header (or press `?`) for the shortcut reference
 - **Tooltips:** Hover over buttons for descriptions
-- **Status Messages:** Read the status bar and the inline notices below the transcript
+- **Status Messages:** Read the status bar and the notifications in the bottom-right corner (errors stay until dismissed)
 
 ### Documentation
 

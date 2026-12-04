@@ -5,7 +5,8 @@
 @layer base {
   body {
     @apply bg-background text-text-primary;
-    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    /* Lumen --font-sans ("Inter", "Segoe UI", system-ui, ...): the same stack, from the token sheet. */
+    font-family: var(--font-sans);
   }
 }
 

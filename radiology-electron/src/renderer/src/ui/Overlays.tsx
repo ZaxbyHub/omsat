@@ -14,8 +14,8 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { cx, mergeIds } from './cx';
-import { registerOverlay, settleEscape, stackOrder } from './overlayStack';
-import { computeTooltipShift } from './tooltip-position';
+import { registerOverlay, registerTooltip, settleEscape, stackOrder } from './overlayStack';
+import { computeTooltipShift, computeTooltipSide } from './tooltip-position';
 
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"]):not(input[type="hidden"])';
@@ -374,7 +374,8 @@ export interface TooltipProps {
   /**
    * 'bottom' (default): centred below the trigger, shifted to stay in the viewport.
    * 'end': beside the trigger on its inline-end side (e.g. the shell's icon rail,
-   * where a tooltip below would cover the next item).
+   * where a tooltip below would cover the next item). Flips to the inline-start side when it
+   * does not fit at the end (computeTooltipSide).
    * 'top': centred above the trigger, with the same horizontal viewport shift as
    * 'bottom' (for bottom-anchored controls such as the chat composer).
    */
@@ -446,6 +447,10 @@ export function Tooltip({ content, children, placement = 'bottom', describe = tr
     document.addEventListener('pointerdown', outside, true);
     document.addEventListener('focusin', outside, true);
     document.addEventListener('keydown', onEscape);
+    // Inside an open dialog the overlay stack sees Escape first (capture phase), so the
+    // listener above would never run there: take part in the stack, which dismisses this
+    // tooltip before the dialog (ui/overlayStack.ts).
+    const unregister = wrap ? registerTooltip({ wrap, dismiss: () => setShown(false) }) : undefined;
     const observer = new MutationObserver(triggerGone);
     if (wrap) observer.observe(wrap, { attributes: true, attributeFilter: ['disabled'], subtree: true, childList: true });
     triggerGone();
@@ -453,17 +458,31 @@ export function Tooltip({ content, children, placement = 'bottom', describe = tr
       document.removeEventListener('pointerdown', outside, true);
       document.removeEventListener('focusin', outside, true);
       document.removeEventListener('keydown', onEscape);
+      unregister?.();
       observer.disconnect();
     };
+  }, [shown]);
+  // 'end' flips to the start side when it does not fit; each show starts at 'end'.
+  const [side, setSide] = useState<'end' | 'start'>('end');
+  useEffect(() => {
+    if (!shown) setSide('end');
   }, [shown]);
   // Keep the tooltip inside the viewport: measure unshifted, then apply the correction.
   useLayoutEffect(() => {
     const tip = tipRef.current;
-    if (!shown || !tip || placement === 'end') return;
+    if (!shown || !tip) return;
+    const viewportWidth = document.documentElement.clientWidth;
+    if (placement === 'end') {
+      const wrap = wrapRef.current;
+      if (!wrap) return;
+      const next = computeTooltipSide(tip.getBoundingClientRect(), wrap.getBoundingClientRect(), side, viewportWidth);
+      if (next !== side) setSide(next);
+      return;
+    }
     tip.style.setProperty('--ui-tooltip-shift', '0px');
-    const shift = computeTooltipShift(tip.getBoundingClientRect(), document.documentElement.clientWidth);
+    const shift = computeTooltipShift(tip.getBoundingClientRect(), viewportWidth);
     tip.style.setProperty('--ui-tooltip-shift', `${shift}px`);
-  }, [shown, content, placement]);
+  }, [shown, content, placement, side]);
   // When the tooltip text just repeats the trigger's accessible name, do not also
   // expose it as the description (screen readers would announce it twice).
   const duplicatesName = labelledBy
@@ -487,7 +506,17 @@ export function Tooltip({ content, children, placement = 'bottom', describe = tr
     >
       {cloneElement(children, { 'aria-describedby': mergeIds(describe && shown && !duplicatesName ? id : undefined, children.props['aria-describedby']) })}
       {shown ? (
-        <span ref={tipRef} role="tooltip" id={id} className={cx('ui-tooltip', placement === 'end' && 'ui-tooltip--end', placement === 'top' && 'ui-tooltip--top')}>
+        <span
+          ref={tipRef}
+          role="tooltip"
+          id={id}
+          className={cx(
+            'ui-tooltip',
+            placement === 'end' && 'ui-tooltip--end',
+            placement === 'end' && side === 'start' && 'ui-tooltip--start',
+            placement === 'top' && 'ui-tooltip--top'
+          )}
+        >
           {content}
         </span>
       ) : null}

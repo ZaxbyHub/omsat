@@ -1,5 +1,7 @@
 import { useRef, useState, useEffect } from 'react';
 import { isIpcFailure } from '../lib/ipcResult';
+import { Button, ProgressBar } from '../ui';
+import './LoadingScreen.css';
 
 interface LoadingScreenProps {
   status: string;
@@ -9,6 +11,12 @@ interface LoadingScreenProps {
   progress?: { percent: number | null; message: string } | null;
 }
 
+/**
+ * The engine gate. It sits at the Lumen `contained` layer (z-contained, 200): above the
+ * page, below the dialogs (1000) so Settings, which holds the restart-engine recovery
+ * control, stays usable over it, and below the toasts (1200) so an error raised while the
+ * engine loads is still seen (issue #64; c7n-stacking-lumen.test.tsx).
+ */
 export function LoadingScreen({ status, message, progress }: LoadingScreenProps) {
   const [dots, setDots] = useState('');
   const [restarting, setRestarting] = useState(false);
@@ -43,19 +51,19 @@ export function LoadingScreen({ status, message, progress }: LoadingScreenProps)
   };
 
   return (
-    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-background/80 backdrop-blur-sm">
-      <div className="bg-surface border border-border-color rounded-xl shadow-2xl p-8 max-w-sm w-full mx-4 flex flex-col items-center">
+    <div className="omsat-loading-scrim fixed inset-0 z-contained flex items-center justify-center">
+      <div className="bg-raised border border-border-color rounded-overlay p-8 max-w-sm w-full mx-4 flex flex-col items-center">
 
         {/* Icon: spinner or error cross */}
         <div className="relative w-14 h-14 mb-6">
           {isError ? (
-            <div className="w-14 h-14 rounded-full bg-accent-record/10 border-2 border-accent-record flex items-center justify-center">
-              <span className="text-accent-record text-2xl font-bold select-none">✕</span>
+            <div className="w-14 h-14 rounded-full bg-danger-subtle border-2 border-accent-record flex items-center justify-center">
+              <span className="text-accent-record text-2xl font-bold select-none" aria-hidden="true">✕</span>
             </div>
           ) : (
             <>
-              <div className="absolute inset-0 border-4 border-primary/20 rounded-full" />
-              <div className="absolute inset-0 border-4 border-primary border-t-transparent rounded-full animate-spin" />
+              <div className="absolute inset-0 border-4 border-selected rounded-full" />
+              <div className="absolute inset-0 border-4 border-primary border-t-transparent rounded-full animate-spin motion-reduce:animate-none" />
             </>
           )}
         </div>
@@ -72,33 +80,21 @@ export function LoadingScreen({ status, message, progress }: LoadingScreenProps)
             text AND exposed via aria-valuenow for assistive tech. */}
         {progress && typeof progress.percent === 'number' && (
           <div className="w-full mt-4">
-            <div
-              role="progressbar"
-              aria-label="Backend load progress"
-              aria-valuenow={progress.percent}
-              aria-valuemin={0}
-              aria-valuemax={100}
-              className="w-full h-2 bg-secondary rounded-full overflow-hidden"
-            >
-              <div
-                className="h-full bg-primary"
-                style={{ width: `${Math.min(100, Math.max(0, progress.percent))}%` }}
-              />
-            </div>
+            <ProgressBar label="Backend load progress" value={progress.percent} />
             <p className="text-xs text-text-secondary text-center mt-1">{progress.percent}%</p>
           </div>
         )}
 
         {isError && (
-          <button
-            type="button"
+          <Button
+            variant="primary"
             onClick={handleRetry}
             disabled={restarting}
-            className="mt-5 px-5 py-2 bg-accent-record text-white rounded-lg text-sm font-medium hover:opacity-80 transition-opacity disabled:opacity-50 disabled:cursor-not-allowed"
+            className="mt-5 disabled:opacity-50 disabled:cursor-not-allowed"
             aria-label="Retry starting backend service"
           >
             {restarting ? 'Restarting…' : 'Retry'}
-          </button>
+          </Button>
         )}
       </div>
     </div>

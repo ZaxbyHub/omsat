@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
 import { useAppStore } from '../stores/appStore';
+import { Button } from '../ui';
 
 export function TranscriptionPanel() {
-  const { transcript, draftText, setTranscript, isProcessingChunk, clearArmed, requestClear, recorderNotice } = useAppStore();
+  const { transcript, draftText, setTranscript, isProcessingChunk, clearArmed, requestClear } = useAppStore();
   const [copied, setCopied] = useState(false);
 
   // The clear arm is fresh-mount-scoped UI state (issue #18 plan, critic
@@ -62,16 +63,18 @@ export function TranscriptionPanel() {
   return (
     <div className="h-full flex flex-col min-h-0 p-6">
       {/* Transcription Panel Container */}
-      <div className="flex-1 flex flex-col bg-surface rounded-lg shadow-sm border border-border-color p-6 relative min-h-0">
+      <div className="flex-1 flex flex-col bg-surface rounded-card border border-border-color p-6 relative min-h-0">
 
         {/* Floating Copy Button */}
-        <button
+        <Button
+          variant="secondary"
+          size="sm"
           onClick={handleCopy}
           disabled={!transcript}
-          className="absolute top-4 right-4 px-3 py-1.5 bg-surface hover:bg-border-color text-text-primary text-sm rounded border border-border-color disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+          className="absolute top-4 right-4 disabled:opacity-50 disabled:cursor-not-allowed"
         >
           {copied ? 'Copied!' : 'Copy'}
-        </button>
+        </Button>
 
         {/* Editable transcript area */}
         <div className="flex-1 overflow-auto mt-8 min-h-0">
@@ -81,7 +84,7 @@ export function TranscriptionPanel() {
           <textarea
             id="transcript-textarea"
             aria-label="Transcript"
-            className="w-full h-full bg-transparent resize-none outline-none font-mono text-base text-text-primary leading-relaxed placeholder-text-secondary"
+            className="w-full h-full bg-transparent resize-none outline-none font-mono text-base text-text-primary leading-relaxed placeholder:text-text-tertiary"
             value={transcript}
             onChange={(e) => setTranscript(e.target.value)}
             placeholder="Ready to transcribe..."
@@ -89,16 +92,16 @@ export function TranscriptionPanel() {
           />
         </div>
 
-        {/* Live draft of the audio since the last committed window: greyed,
-            outside the editable transcript, and replaced as each window
-            commits (about every 18 s). */}
+        {/* Live draft of the audio since the last committed window: muted
+            (tertiary text, italic, behind a rule), outside the editable
+            transcript, and replaced as each window commits (about every 18 s). */}
         {/* A polite live region that stays mounted, so screen readers hear
             each new draft; the "Draft" label is part of the announced text. */}
         <div role="status" aria-live="polite" aria-atomic="true">
           {draftText && (
             <p
               data-testid="draft-text"
-              className="mt-2 text-sm italic text-text-secondary whitespace-pre-wrap font-mono"
+              className="mt-2 pl-3 border-l-2 border-border-control text-sm italic text-text-tertiary whitespace-pre-wrap font-mono"
             >
               <span className="sr-only">Draft, not yet final: </span>
               {draftText}
@@ -118,23 +121,13 @@ export function TranscriptionPanel() {
           </div>
           {isProcessingChunk && (
             <span className="flex items-center gap-1.5 text-xs text-text-secondary">
-              <span className="w-2 h-2 rounded-full bg-primary animate-pulse" />
+              <span className="w-2 h-2 rounded-full bg-primary animate-pulse motion-reduce:animate-none" />
               Processing...
             </span>
           )}
         </div>
-
-        {/* Recorder feedback (issue #18, F-058/F-059/F-072): chunk drops and
-            lifecycle events announce here instead of vanishing silently. */}
-        {recorderNotice && (
-          <p
-            role="status"
-            aria-live="polite"
-            className="mt-3 text-xs text-text-secondary"
-          >
-            {recorderNotice.text}
-          </p>
-        )}
+        {/* Recorder notices (issue #18, F-058/F-059/F-072) render as toasts
+            (App.tsx, issue #64): errors stay until dismissed. */}
       </div>
 
       {/* New Session button */}
@@ -146,17 +139,14 @@ export function TranscriptionPanel() {
             Press New Session again to confirm clearing the transcript.
           </p>
         )}
-        <button
+        <Button
+          variant={clearArmed ? 'danger' : 'secondary'}
           onClick={handleClear}
           disabled={!transcript}
-          className={`px-4 py-2 text-sm rounded border transition-colors disabled:opacity-40 disabled:cursor-not-allowed
-            ${clearArmed
-              ? 'bg-accent-record/10 border-accent-record text-accent-record hover:bg-accent-record/20'
-              : 'bg-surface hover:bg-border-color text-text-primary border-border-color'
-            }`}
+          className="disabled:opacity-50 disabled:cursor-not-allowed"
         >
           {clearArmed ? 'Confirm clear?' : 'New Session'}
-        </button>
+        </Button>
       </div>
     </div>
   );

@@ -12,7 +12,9 @@ interface BackendInfo {
 export type RecordingStatus = 'idle' | 'starting' | 'recording' | 'stopping';
 
 export interface RecorderNotice {
-  kind: 'busy' | 'silence' | 'disconnected' | 'info';
+  // 'dropped': a window's audio was given up (backend stayed busy), so dictated
+  // speech is missing from the transcript (issue #64: shown as an error).
+  kind: 'busy' | 'dropped' | 'silence' | 'disconnected' | 'info';
   text: string;
 }
 
