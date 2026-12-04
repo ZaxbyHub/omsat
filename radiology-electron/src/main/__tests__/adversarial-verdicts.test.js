@@ -230,6 +230,26 @@ describe('adversarial asset suite verdicts (issue #75)', () => {
       const ret = src.indexOf('return;', start);
       return src.slice(0, ret) + '// return;' + src.slice(ret + 'return;'.length);
     }],
+    ['the verify call is commented out', (src) =>
+      src.replace(
+        'const isScriptValid = await verifyWorkerScriptIntegrity(scriptPath);',
+        'const isScriptValid = true; // const isScriptValid = await verifyWorkerScriptIntegrity(scriptPath);',
+      )],
+    ['the abort only runs inside if (false) { }', (src) => {
+      const start = src.indexOf('if (!isScriptValid) {');
+      const ret = src.indexOf('return;', start);
+      return src.slice(0, ret) + 'if (false) { return; }' + src.slice(ret + 'return;'.length);
+    }],
+    ['the abort is guarded by an unbraced if (false)', (src) => {
+      const start = src.indexOf('if (!isScriptValid) {');
+      const ret = src.indexOf('return;', start);
+      return src.slice(0, ret) + 'if (false) return;' + src.slice(ret + 'return;'.length);
+    }],
+    ['the mismatch return only runs inside if (false) { }', (src) => {
+      const start = src.indexOf('if (hash !== EXPECTED_PYTHON_WORKER_HASH) {');
+      const ret = src.indexOf('return false;', start);
+      return src.slice(0, ret) + 'if (false) { return false; }' + src.slice(ret + 'return false;'.length);
+    }],
     ['the hash comparison is removed', (src) =>
       src.replace('if (hash !== EXPECTED_PYTHON_WORKER_HASH) {', 'if (false) {')],
     ['a hash mismatch is accepted', (src) => {

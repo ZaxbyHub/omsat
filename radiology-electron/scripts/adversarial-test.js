@@ -205,42 +205,66 @@ function workerContentHash(buffer) {
   return createHash('sha256').update(normalized).digest('hex');
 }
 
-// The body of the balanced-brace block that opens with `opener`, with
-// comments removed (a commented-out statement does not run), or null when
-// the opener is absent or unbalanced.
-function blockBody(source, opener) {
+// Source with comments removed: a commented-out statement does not run.
+// (Strings are not lexed; a `//` inside a string drops the rest of that
+// line, which can only make the check below fail, never pass.)
+function stripComments(source) {
+  return source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+}
+
+// The balanced-brace block that opens with `opener`: `all` is its whole
+// body, `top` its direct statements with nested blocks collapsed to `{}`
+// (a statement inside an inner `if` is not a statement of this block).
+// Null when the opener is absent or unbalanced.
+function blockStatements(source, opener) {
   const start = source.indexOf(opener);
   if (start < 0) return null;
+  const open = start + opener.length - 1;
   let depth = 0;
-  for (let end = start; end < source.length; end++) {
-    if (source[end] === '{') depth++;
-    else if (source[end] === '}') {
+  let top = '';
+  for (let i = open; i < source.length; i++) {
+    const ch = source[i];
+    if (ch === '{') {
+      depth++;
+      if (depth === 2) top += '{';
+    } else if (ch === '}') {
       depth--;
-      if (depth === 0) {
-        return source.slice(start + opener.length, end)
-          .replace(/\/\*[\s\S]*?\*\//g, '')
-          .replace(/\/\/[^\n]*/g, '');
-      }
+      if (depth === 0) return { top, all: source.slice(open + 1, i) };
+      if (depth === 1) top += '}';
+    } else if (depth === 1) {
+      top += ch;
     }
   }
   return null;
+}
+
+// True when `statement` is a direct statement of the block: it starts the
+// block or follows `;`, `{` or `}`, so no unbraced `if (...)` guards it.
+function hasDirectStatement(statements, statement) {
+  const escaped = statement.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(^|[;{}])\\s*${escaped}`).test(statements);
 }
 
 // What main must do for the worker pin to refuse a replaced worker
 // (src/main/index.ts): the spawn routine verifies the script it resolved,
 // a hash mismatch makes the check return false, and an invalid script
 // aborts the spawn. Returns the missing pieces (empty when all hold).
-function missingPinEnforcement(source) {
+// This reads source text. It is a fast signal, not proof: the behavioral
+// proof is src/main/__tests__/engine-supervision.test.ts ("a restart whose
+// new worker is refused"), which boots main with a tampered worker and
+// asserts that no worker spawns.
+function missingPinEnforcement(rawSource) {
+  const source = stripComments(rawSource);
   const missing = [];
   if (!source.includes('const isScriptValid = await verifyWorkerScriptIntegrity(scriptPath);')) {
     missing.push('spawn verifies the worker');
   }
-  const mismatch = blockBody(source, 'if (hash !== EXPECTED_PYTHON_WORKER_HASH) {');
-  if (mismatch === null || !mismatch.includes('return false;') || /return\s+true/.test(mismatch)) {
+  const mismatch = blockStatements(source, 'if (hash !== EXPECTED_PYTHON_WORKER_HASH) {');
+  if (mismatch === null || !hasDirectStatement(mismatch.top, 'return false;') || /return\s+true/.test(mismatch.all)) {
     missing.push('a hash mismatch returns false');
   }
-  const invalid = blockBody(source, 'if (!isScriptValid) {');
-  if (invalid === null || !/\breturn;/.test(invalid)) {
+  const invalid = blockStatements(source, 'if (!isScriptValid) {');
+  if (invalid === null || !hasDirectStatement(invalid.top, 'return;')) {
     missing.push('an invalid worker aborts the spawn');
   }
   return missing;
