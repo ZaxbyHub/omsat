@@ -1,4 +1,4 @@
-/* VENDORED-FROM trainingapp@ce6b7c6 */
+/* VENDORED-FROM trainingapp@ce6b7c6 (patched: see PATCHES.md) */
 import { useId, useRef, type KeyboardEvent, type ReactNode } from 'react';
 import { cx } from './cx';
 
@@ -30,7 +30,8 @@ export function Tabs({ label, items, value, onChange, className }: TabsProps) {
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (enabled.length === 0) return;
-    const idx = enabled.findIndex((i) => i.id === value);
+    // No enabled tab selected: start from the roving tab stop (the first enabled tab).
+    const idx = Math.max(0, enabled.findIndex((i) => i.id === value));
     let next: number | null = null;
     if (e.key === 'ArrowRight') next = (idx + 1) % enabled.length;
     else if (e.key === 'ArrowLeft') next = (idx - 1 + enabled.length) % enabled.length;

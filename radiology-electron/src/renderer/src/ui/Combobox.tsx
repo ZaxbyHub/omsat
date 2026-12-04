@@ -1,4 +1,4 @@
-/* VENDORED-FROM trainingapp@ce6b7c6 */
+/* VENDORED-FROM trainingapp@ce6b7c6 (patched: see PATCHES.md) */
 import {
   useEffect,
   useId,
@@ -53,6 +53,8 @@ export function Combobox({
   }, [value, options]);
   const expanded = open && !disabled && (shown.length > 0 || emptyText !== undefined);
   const optionId = (i: number) => `${listId}-opt-${i}`;
+  // Duplicate names: only the first match is the selected option (single-select listbox).
+  const selectedIndex = shown.indexOf(value);
   // The suggestions changed (typing, a new list): a highlight past the end is dropped.
   useEffect(() => {
     setActive((a) => (a >= shown.length ? -1 : a));
@@ -114,7 +116,9 @@ export function Combobox({
           setOpen(true);
           setActive(-1);
         }}
-        onClick={() => (expanded ? close() : openList(shown.indexOf(value)))}
+        onClick={() => {
+          if (!expanded) openList(shown.indexOf(value));
+        }}
         onKeyDown={handleKeyDown}
         onBlur={(e) => {
           close();
@@ -134,7 +138,7 @@ export function Combobox({
               key={i}
               id={optionId(i)}
               role="option"
-              aria-selected={o === value}
+              aria-selected={i === selectedIndex}
               className={cx('ui-combobox__option', i === active && 'ui-combobox__option--active')}
               // mousedown, not click: keep focus in the input (no blur/commit mid-pick).
               onMouseDown={(e) => {

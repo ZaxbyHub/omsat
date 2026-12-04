@@ -1,4 +1,4 @@
-/* VENDORED-FROM trainingapp@ce6b7c6 */
+/* VENDORED-FROM trainingapp@ce6b7c6 (patched: see PATCHES.md) */
 /**
  * Escape routing for open overlays (PRR-151-038).
  *
@@ -93,7 +93,8 @@ function onEscapeCapture(e: KeyboardEvent): void {
     if (!entry.isModal() && !entry.isDismissible()) continue;
     e.stopImmediatePropagation();
     if (!entry.isDismissible()) {
-      e.preventDefault();
+      // An Escape that cancels an IME composition keeps its default action.
+      if (!e.isComposing) e.preventDefault();
       return;
     }
     if (!e.isComposing) entry.close();

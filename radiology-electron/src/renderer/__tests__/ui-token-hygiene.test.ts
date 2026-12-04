@@ -1,4 +1,4 @@
-/* VENDORED-FROM trainingapp@ce6b7c6 (adapted: retired-tokens/color-literals inlined, ui dir path, gallery css comment) */
+/* VENDORED-FROM trainingapp@ce6b7c6 (patched: see PATCHES.md) */
 /**
  * Phase-2 guardrail: src/renderer/src/ui/ components use ONLY the Lumen tokens. Any
  * reference to a legacy token family, any hard-coded color literal, or any
@@ -82,6 +82,55 @@ const RETIRED_TOKENS: readonly string[] = [
 const RETIRED_TOKEN_RE = new RegExp(`(${RETIRED_TOKENS.join('|')})(?![\\w-])`);
 const COLOR_LITERAL_RE = /#[0-9a-fA-F]{3,8}\b|\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\(/;
 
+/**
+ * CSS named colors (CSS Color 4). `transparent`, `currentColor`, `inherit`, `initial`, `unset` and the
+ * system colors (CanvasText, ...) are deliberately NOT listed: they carry no hard-coded hue.
+ */
+const NAMED_COLORS =
+  ('aliceblue antiquewhite aqua aquamarine azure beige bisque black blanchedalmond blue blueviolet brown ' +
+    'burlywood cadetblue chartreuse chocolate coral cornflowerblue cornsilk crimson cyan darkblue darkcyan ' +
+    'darkgoldenrod darkgray darkgreen darkgrey darkkhaki darkmagenta darkolivegreen darkorange darkorchid ' +
+    'darkred darksalmon darkseagreen darkslateblue darkslategray darkslategrey darkturquoise darkviolet ' +
+    'deeppink deepskyblue dimgray dimgrey dodgerblue firebrick floralwhite forestgreen fuchsia gainsboro ' +
+    'ghostwhite gold goldenrod gray green greenyellow grey honeydew hotpink indianred indigo ivory khaki ' +
+    'lavender lavenderblush lawngreen lemonchiffon lightblue lightcoral lightcyan lightgoldenrodyellow ' +
+    'lightgray lightgreen lightgrey lightpink lightsalmon lightseagreen lightskyblue lightslategray ' +
+    'lightslategrey lightsteelblue lightyellow lime limegreen linen magenta maroon mediumaquamarine ' +
+    'mediumblue mediumorchid mediumpurple mediumseagreen mediumslateblue mediumspringgreen mediumturquoise ' +
+    'mediumvioletred midnightblue mintcream mistyrose moccasin navajowhite navy oldlace olive olivedrab ' +
+    'orange orangered orchid palegoldenrod palegreen paleturquoise palevioletred papayawhip peachpuff peru ' +
+    'pink plum powderblue purple rebeccapurple red rosybrown royalblue saddlebrown salmon sandybrown ' +
+    'seagreen seashell sienna silver skyblue slateblue slategray slategrey snow springgreen steelblue tan ' +
+    'teal thistle tomato turquoise violet wheat white whitesmoke yellow yellowgreen').split(' ');
+const NAMED_COLOR_WORD = new RegExp(`(?<![\\w-])(?:${NAMED_COLORS.join('|')})(?![\\w-])`, 'i');
+
+/** First named color used as a VALUE in a stylesheet (property names such as `white-space` are not values). */
+function namedColorInCss(css: string): string | undefined {
+  for (const body of css.matchAll(/\{([^{}]*)\}/g)) {
+    for (const decl of body[1].split(';')) {
+      const colon = decl.indexOf(':');
+      if (colon < 0) continue;
+      // Quoted strings (font names, `content`) and custom-property names are not color keywords.
+      const value = decl
+        .slice(colon + 1)
+        .replace(/(['"])(?:(?!\1).)*\1/g, '')
+        .replace(/--[\w-]+/g, '');
+      const hit = NAMED_COLOR_WORD.exec(value);
+      if (hit) return hit[0];
+    }
+  }
+  return undefined;
+}
+
+/** First named color assigned to a color-ish property or SVG attribute as a string literal in TS/TSX. */
+function namedColorInTsx(text: string): string | undefined {
+  const re = new RegExp(
+    `(?:[Cc]olor|fill|stroke|background\\w*|border\\w*|outline\\w*|[sS]hadow)\\s*[:=]\\s*\\{?\\s*['"\`][^'"\`\\n]*?(?<![\\w-])(${NAMED_COLORS.join('|')})(?![\\w-])`,
+    'i'
+  );
+  return re.exec(text)?.[1];
+}
+
 const UI_DIR = resolve(__dirname, '../src/ui');
 
 function walk(dir: string): string[] {
@@ -123,8 +172,26 @@ describe('src/ui token hygiene', () => {
       expect(text.match(LEGACY)?.[0]).toBeUndefined();
       expect(text.match(COLOR_LITERAL)?.[0]).toBeUndefined();
       expect(text.match(ESCAPE_HATCH)?.[0]).toBeUndefined();
+      expect(file.endsWith('.css') ? namedColorInCss(text) : namedColorInTsx(text)).toBeUndefined();
     });
   }
+
+  it('the named-color matchers reject hues and keep keyword values legal', () => {
+    expect(namedColorInCss('.a { color: red; }')).toBe('red');
+    expect(namedColorInCss('.a { border: 1px solid Tomato; }')).toBe('Tomato');
+    expect(namedColorInCss('.a { background: var(--x, white); }')).toBe('white');
+    for (const ok of [
+      '.a { color: transparent; }',
+      '.a { color: currentColor; background: inherit; border-color: initial; outline-color: unset; }',
+      '.a { white-space: nowrap; font-family: "Red Hat Display", sans-serif; content: "red"; }',
+      '.a { color: var(--red-text); border-color: CanvasText; animation: ui-green 1s; }',
+    ]) {
+      expect(namedColorInCss(ok), ok).toBeUndefined();
+    }
+    expect(namedColorInTsx('<span style={{ color: "red" }} />')).toBe('red');
+    expect(namedColorInTsx('<path fill="white" />')).toBe('white');
+    expect(namedColorInTsx('<path stroke="currentColor" fill="none" />')).toBeUndefined();
+  });
 
   it('uses the frozen retired token list (includes --font-family, excludes Lumen names)', () => {
     expect(LEGACY_NAMES).toContain('--font-family');
@@ -138,19 +205,41 @@ describe('src/ui token hygiene', () => {
     const scanned = sources.filter((f) => /\.(css|tsx)$/.test(f));
     expect(scanned.filter((f) => f.endsWith('.css')).length).toBeGreaterThanOrEqual(2); // ui.css + toast.css (gallery/ is not vendored)
     expect(scanned.some((f) => f.endsWith('.tsx'))).toBe(true);
-    // Component-private runtime properties (--ui-*) are allowed when the component itself
-    // sets them (e.g. Tooltip's --ui-tooltip-shift via style.setProperty); they are not tokens.
-    const privateSet = new Set<string>();
-    for (const f of scanned) {
+    // Component-private runtime properties (--ui-*) are not tokens. They are allowed only for the component
+    // that owns them: the TSX file that sets one (style.setProperty) may use it, and a stylesheet rule may
+    // use it only when its selector names a `ui-` class that the owning file emits (Tooltip's
+    // --ui-tooltip-shift is read by the .ui-tooltip rules, and by nothing else).
+    const owners = new Map<string, string>(); // private var -> owning tsx file
+    for (const f of scanned.filter((p) => p.endsWith('.tsx'))) {
       for (const m of stripComments(readFileSync(f, 'utf8')).matchAll(/setProperty\(\s*['"`](--ui-[\w-]+)/g)) {
-        privateSet.add(m[1]);
+        owners.set(m[1], f);
       }
     }
+    const classesOf = (f: string): Set<string> =>
+      new Set(stripComments(readFileSync(f, 'utf8')).match(/(?<![\w-])ui-[a-z][\w-]*/g) ?? []);
     const missing: string[] = [];
     for (const f of scanned) {
       const text = stripComments(readFileSync(f, 'utf8'));
-      for (const m of text.matchAll(/var\(\s*(--[\w-]+)/g)) {
-        if (!LUMEN_DECLARED.has(m[1]) && !privateSet.has(m[1])) missing.push(`${f}: ${m[1]}`);
+      const uses: Array<{ name: string; selector?: string }> = [];
+      if (f.endsWith('.css')) {
+        for (const rule of text.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+          for (const m of rule[2].matchAll(/var\(\s*(--[\w-]+)/g)) uses.push({ name: m[1], selector: rule[1] });
+        }
+      } else {
+        for (const m of text.matchAll(/var\(\s*(--[\w-]+)/g)) uses.push({ name: m[1] });
+      }
+      for (const { name, selector } of uses) {
+        if (LUMEN_DECLARED.has(name)) continue;
+        const owner = owners.get(name);
+        if (owner === undefined) {
+          missing.push(`${f}: ${name} (undeclared)`);
+        } else if (selector === undefined) {
+          if (owner !== f) missing.push(`${f}: ${name} (private to ${owner})`);
+        } else {
+          const owned = classesOf(owner);
+          const named = selector.match(/(?<![\w-])\.ui-[a-z][\w-]*/g)?.map((c) => c.slice(1)) ?? [];
+          if (!named.some((c) => owned.has(c))) missing.push(`${f}: ${name} used by "${selector.trim()}", not an owner class`);
+        }
       }
     }
     expect(missing).toEqual([]);

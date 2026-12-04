@@ -1,4 +1,4 @@
-/* VENDORED-FROM trainingapp@ce6b7c6 (adapted: token-remap import inlined, css path) */
+/* VENDORED-FROM trainingapp@ce6b7c6 (patched: see PATCHES.md) */
 /**
  * Lumen token contrast guard (docs/design/design-language.md section 2 principle 5 and
  * section 6 phase 1). Parses the SHIPPED lumen-tokens.css (no duplicated
@@ -189,10 +189,16 @@ describe('lumen token contrast (WCAG 2.x relative luminance)', () => {
         check(theme, `--${s}-fg-on-fill on solid --${s} fill >= 4.5`, () => {
           expect(contrast(theme, `--${s}-fg-on-fill`, `--${s}`)).toBeGreaterThanOrEqual(4.5);
         });
-        // Banner edge is a boundary: >= 3:1 against the surface it sits on.
-        check(theme, `--${s}-border edge vs --bg-surface >= 3`, () => {
-          expect(contrast(theme, `--${s}-border`, '--bg-surface')).toBeGreaterThanOrEqual(3);
-        });
+        // Banner edge is a boundary: >= 3:1 against the surface outside it. A banner paints its
+        // background under its border (border-box clip) and the border is translucent, so the edge
+        // pixel is the border composited over --{s}-subtle over the page surface (not over the bare surface).
+        for (const base of ['--bg-surface', '--bg-canvas', '--bg-raised']) {
+          check(theme, `--${s}-border edge (over --${s}-subtle over ${base}) vs ${base} >= 3`, () => {
+            const fill = color(theme, `--${s}-subtle`, base);
+            const edge = blend(parseColor(resolveValue(theme, `--${s}-border`)), fill);
+            expect(ratio(edge, color(theme, base))).toBeGreaterThanOrEqual(3);
+          });
+        }
       }
 
       // 1.4.11 non-text contrast: control boundaries and state indicators.

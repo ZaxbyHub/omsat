@@ -1,4 +1,4 @@
-/* VENDORED-FROM trainingapp@ce6b7c6 */
+/* VENDORED-FROM trainingapp@ce6b7c6 (patched: see PATCHES.md) */
 import { forwardRef, type ButtonHTMLAttributes, type MouseEvent } from 'react';
 import { Icon, type IconName } from './icons';
 import { cx } from './cx';
@@ -69,11 +69,11 @@ export interface IconButtonProps
 
 /** Forwards its ref to the native <button> (e.g. a Dialog `initialFocus` ref, focus restore). */
 export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(function IconButton(
-  { icon, className, size = 'md', variant = 'ghost', tooltipPlacement, iconSize, ...rest },
+  { icon, className, size = 'md', variant = 'ghost', tooltipPlacement, iconSize, title, ...rest },
   ref
 ) {
   return (
-    <Tooltip content={rest.title ?? rest['aria-label']} placement={tooltipPlacement}>
+    <Tooltip content={title ?? rest['aria-label']} placement={tooltipPlacement}>
       <Button ref={ref} {...rest} size={size} variant={variant} className={cx('ui-icon-button', className)}>
         <Icon name={icon} size={iconSize} />
       </Button>

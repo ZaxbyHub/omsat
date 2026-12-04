@@ -1,4 +1,4 @@
-/* VENDORED-FROM trainingapp@ce6b7c6 (adapted: css path) */
+/* VENDORED-FROM trainingapp@ce6b7c6 (patched: see PATCHES.md) */
 /**
  * Disabled-cursor guard (docs/design/design-language.md section 3.6). jsdom does
  * not resolve the cascade, so this parses the shipped ui.css and resolves, for
@@ -22,7 +22,8 @@ interface El {
 }
 interface Rule {
   selector: string;
-  cursor: string;
+  prop: 'cursor' | 'color';
+  value: string;
   order: number;
 }
 
@@ -32,10 +33,13 @@ const rules: Rule[] = [];
   const flat = css.replace(/@[a-z-]+[^{]*\{(?:[^{}]*\{[^{}]*\})*\s*\}/g, '');
   let order = 0;
   for (const m of flat.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
-    const c = /(?:^|;|\s)cursor:\s*([a-z-]+)/.exec(m[2]);
     order += 1;
-    if (!c) continue;
-    for (const sel of m[1].split(',')) rules.push({ selector: sel.trim(), cursor: c[1], order });
+    // (?:^|;|\s) keeps `background-color` / `border-color` from counting as `color`.
+    for (const prop of ['cursor', 'color'] as const) {
+      const d = new RegExp(`(?:^|;|\\s)${prop}:\\s*([^;}]+)`).exec(m[2]);
+      if (!d) continue;
+      for (const sel of m[1].split(',')) rules.push({ selector: sel.trim(), prop, value: d[1].trim(), order });
+    }
   }
 }
 
@@ -66,17 +70,20 @@ function matches(selector: string, chain: El[]): { ok: boolean; spec: number } {
   return { ok: ci < 0, spec };
 }
 
-function winningCursor(chain: El[]): string | undefined {
-  let best: { spec: number; order: number; cursor: string } | undefined;
+function winning(chain: El[], prop: Rule['prop']): string | undefined {
+  let best: { spec: number; order: number; value: string } | undefined;
   for (const r of rules) {
+    if (r.prop !== prop) continue;
     const m = matches(r.selector, chain);
     if (!m.ok) continue;
     if (!best || m.spec > best.spec || (m.spec === best.spec && r.order > best.order)) {
-      best = { spec: m.spec, order: r.order, cursor: r.cursor };
+      best = { spec: m.spec, order: r.order, value: r.value };
     }
   }
-  return best?.cursor;
+  return best?.value;
 }
+
+const winningCursor = (chain: El[]): string | undefined => winning(chain, 'cursor');
 
 const el = (tag: string, ...classes: string[]): El => ({ tag, classes });
 
@@ -111,7 +118,12 @@ describe('ui.css disabled cursor resolves to not-allowed', () => {
     });
   }
 
-  it('a disabled+selected segmented item uses the disabled text color', () => {
-    expect(css).toMatch(/\.ui-segmented__item\.ui-disabled\.ui-segmented-on\s*\{[^}]*color:\s*var\(--text-disabled\)/);
+  it('a disabled+selected segmented item resolves to the disabled text color (the winning declaration, not mere existence)', () => {
+    // Controls: the resolver sees the selected and the plain-disabled colors, so the check is not vacuous.
+    expect(winning([el('label', 'ui-segmented__item', 'ui-segmented-on')], 'color')).toBe('var(--text-primary)');
+    expect(winning([el('label', 'ui-segmented__item', 'ui-disabled')], 'color')).toBe('var(--text-disabled)');
+    expect(winning([el('label', 'ui-segmented__item', 'ui-segmented-on', 'ui-disabled')], 'color')).toBe(
+      'var(--text-disabled)'
+    );
   });
 });

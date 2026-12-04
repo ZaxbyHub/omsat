@@ -1,4 +1,4 @@
-/* VENDORED-FROM trainingapp@ce6b7c6 */
+/* VENDORED-FROM trainingapp@ce6b7c6 (patched: see PATCHES.md) */
 import {
   useId,
   useState,
@@ -7,7 +7,7 @@ import {
   type SelectHTMLAttributes,
 } from 'react';
 import { IconButton } from './Button';
-import { cx, mergeIds } from './cx';
+import { cx, mergeIds, present } from './cx';
 
 /* ------------------------------------------------------------------ Field */
 
@@ -32,7 +32,7 @@ export function Field({ label, help, error, children, className }: FieldProps) {
   const id = useId();
   const helpId = `${id}-help`;
   const errorId = `${id}-error`;
-  const describedBy = [help ? helpId : null, error ? errorId : null].filter(Boolean).join(' ');
+  const describedBy = [present(help) ? helpId : null, present(error) ? errorId : null].filter(Boolean).join(' ');
   return (
     <div className={cx('ui-field', className)}>
       <label className="ui-field__label" htmlFor={id}>
@@ -41,14 +41,14 @@ export function Field({ label, help, error, children, className }: FieldProps) {
       {children({
         id,
         'aria-describedby': describedBy || undefined,
-        'aria-invalid': error ? true : undefined,
+        'aria-invalid': present(error) ? true : undefined,
       })}
-      {help ? (
+      {present(help) ? (
         <p id={helpId} className="ui-field__help">
           {help}
         </p>
       ) : null}
-      {error ? (
+      {present(error) ? (
         <p id={errorId} className="ui-field__error">
           {error}
         </p>
@@ -84,6 +84,7 @@ export function PasswordInput({ className, revealLabel = 'Show password', ...res
         aria-label={revealLabel}
         aria-pressed={shown}
         size="sm"
+        disabled={rest.disabled}
         onClick={() => setShown((s) => !s)}
         className="ui-password__toggle"
       />

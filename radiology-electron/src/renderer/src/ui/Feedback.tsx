@@ -1,7 +1,7 @@
-/* VENDORED-FROM trainingapp@ce6b7c6 */
+/* VENDORED-FROM trainingapp@ce6b7c6 (patched: see PATCHES.md) */
 import type { HTMLAttributes, ReactNode } from 'react';
 import { Icon, type IconName } from './icons';
-import { cx } from './cx';
+import { cx, present } from './cx';
 
 export type Tone = 'neutral' | 'accent' | 'success' | 'warning' | 'danger' | 'info';
 
@@ -59,8 +59,8 @@ export function Banner({ tone = 'info', title, children, action, className, live
     <div role={role} className={cx('ui-banner', `ui-banner--${tone}`, className)}>
       <Icon name={STATUS_ICON[tone]} className="ui-banner__icon" />
       <div className="ui-banner__body">
-        {title ? <p className="ui-banner__title">{title}</p> : null}
-        {children ? <div className="ui-banner__text">{children}</div> : null}
+        {present(title) ? <p className="ui-banner__title">{title}</p> : null}
+        {present(children) ? <div className="ui-banner__text">{children}</div> : null}
       </div>
       {action ? <div className="ui-banner__action">{action}</div> : null}
     </div>
@@ -88,14 +88,16 @@ export interface ProgressBarProps {
 
 export function ProgressBar({ label, value, max = 100, className }: ProgressBarProps) {
   const determinate = value !== undefined;
-  const pct = determinate ? Math.min(100, Math.max(0, (value / max) * 100)) : undefined;
+  // One clamped value drives both the announced aria-valuenow and the painted fill.
+  const now = determinate ? Math.min(max, Math.max(0, value)) : undefined;
+  const pct = now !== undefined ? (now / max) * 100 : undefined;
   return (
     <div
       role="progressbar"
       aria-label={label}
       aria-valuemin={0}
       aria-valuemax={max}
-      aria-valuenow={determinate ? value : undefined}
+      aria-valuenow={now}
       className={cx('ui-progress', !determinate && 'ui-progress--indeterminate', className)}
     >
       <div className="ui-progress__fill" style={determinate ? { width: `${pct}%` } : undefined} />

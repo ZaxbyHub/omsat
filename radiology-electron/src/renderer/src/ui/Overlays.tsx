@@ -1,4 +1,4 @@
-/* VENDORED-FROM trainingapp@ce6b7c6 */
+/* VENDORED-FROM trainingapp@ce6b7c6 (patched: see PATCHES.md) */
 import {
   cloneElement,
   useCallback,
@@ -18,7 +18,7 @@ import { registerOverlay, settleEscape, stackOrder } from './overlayStack';
 import { computeTooltipShift } from './tooltip-position';
 
 const FOCUSABLE =
-  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+  'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 interface DialogBaseProps {
   open: boolean;
@@ -270,7 +270,7 @@ export function Dialog<D extends boolean = true>(props: DialogProps<D>) {
       // No live opener (its row was removed): hand focus to the topmost dialog still open
       // rather than leave it on <body>, outside every dialog's key handling.
       const remaining = Array.from(document.querySelectorAll<HTMLElement>('.ui-dialog')).filter((el) => el !== panel);
-      remaining[remaining.length - 1]?.focus();
+      stackOrder(remaining)[0]?.focus();
     };
   }, [open]);
 
@@ -438,14 +438,21 @@ export function Tooltip({ content, children, placement = 'bottom', describe = tr
       if (disabled && !wasDisabled) setShown(false);
       wasDisabled = disabled;
     };
+    // A hover-only tooltip while focus is elsewhere: Escape still dismisses it (WCAG 1.4.13).
+    // Focus inside the wrapper is handled (and the key consumed) by the wrapper's onKeyDown.
+    const onEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented) setShown(false);
+    };
     document.addEventListener('pointerdown', outside, true);
     document.addEventListener('focusin', outside, true);
+    document.addEventListener('keydown', onEscape);
     const observer = new MutationObserver(triggerGone);
     if (wrap) observer.observe(wrap, { attributes: true, attributeFilter: ['disabled'], subtree: true, childList: true });
     triggerGone();
     return () => {
       document.removeEventListener('pointerdown', outside, true);
       document.removeEventListener('focusin', outside, true);
+      document.removeEventListener('keydown', onEscape);
       observer.disconnect();
     };
   }, [shown]);
