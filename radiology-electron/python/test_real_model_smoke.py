@@ -192,14 +192,44 @@ def worker_env(parent, user_data: Path) -> dict:
             continue
         if upper in allowed or upper.startswith("OMSAT_"):
             env[key] = value
+    threads = str(_derived_threads(parent))
     env.update({
         "ELECTRON_USER_DATA_PATH": str(user_data),
         "HF_HUB_OFFLINE": "1",
         "TRANSFORMERS_OFFLINE": "1",
         "PYTHONUNBUFFERED": "1",
         "PYTHONUTF8": "1",
+        "OMP_NUM_THREADS": threads,
+        "MKL_NUM_THREADS": threads,
+        "TBB_NUM_THREADS": threads,
+        "OPENBLAS_NUM_THREADS": threads,
+        "INTRA_OP_NUM_THREADS": threads,
+        "INTER_OP_NUM_THREADS": "1",
+        # main sends resolveBackend(INFERENCE_BACKEND); the smoke pins the
+        # shipped default.
+        "INFERENCE_BACKEND": "sherpa",
+        "OMSAT_NUM_THREADS": threads,
+        # An explicit SHERPA_NUM_THREADS still wins (index.ts, F-087).
+        "SHERPA_NUM_THREADS": _get(parent, "SHERPA_NUM_THREADS") or threads,
     })
     return env
+
+
+def _get(parent, name):
+    """Case-insensitive lookup, as a Windows environment is."""
+    for key, value in parent.items():
+        if key.upper() == name:
+            return value
+    return None
+
+
+def _derived_threads(parent) -> int:
+    """main's deriveThreadCount (src/main/index.ts): a strict positive-integer
+    OMSAT_NUM_THREADS wins, else max(2, min(logical CPUs, 8))."""
+    raw = _get(parent, "OMSAT_NUM_THREADS")
+    if raw is not None and re.fullmatch(r"[1-9][0-9]*", raw.strip()):
+        return int(raw.strip())
+    return max(2, min(os.cpu_count() or 2, 8))
 
 
 def test_worker_env_mirrors_main():
@@ -212,18 +242,26 @@ def test_worker_env_mirrors_main():
     assert env["PATH"] == "p" and env["SystemRoot"] == "s" and env["OMSAT_TRACE"] == "1"
     assert "SECRET_TOKEN" not in env
     assert env["HF_HUB_OFFLINE"] == "1"
-    for name in ("INFERENCE_BACKEND", "OMSAT_SPELL_CORRECT", "OMSAT_REQUIRE_REAL_MODEL"):
+    assert env["INFERENCE_BACKEND"] == "sherpa"
+    for name in ("OMSAT_SPELL_CORRECT", "OMSAT_REQUIRE_REAL_MODEL"):
         assert name not in env
+    # main's thread budget: derived, and an explicit SHERPA_NUM_THREADS wins.
+    expected = str(max(2, min(os.cpu_count() or 2, 8)))
+    assert env["OMP_NUM_THREADS"] == env["OMSAT_NUM_THREADS"] == env["SHERPA_NUM_THREADS"] == expected
+    assert env["INTER_OP_NUM_THREADS"] == "1"
+    pinned = worker_env({"OMSAT_NUM_THREADS": "3", "SHERPA_NUM_THREADS": "1"}, Path("ud"))
+    assert pinned["OMP_NUM_THREADS"] == "3" and pinned["SHERPA_NUM_THREADS"] == "1"
+    assert worker_env({"OMSAT_NUM_THREADS": "3.7"}, Path("ud"))["OMP_NUM_THREADS"] == expected
 
 
 class _Worker:
     """The real worker over its v1 wire protocol (newline-delimited JSON
     envelopes; an audio header announces a binary frame of `bytes` length)."""
 
-    def __init__(self, user_data: Path):
+    def __init__(self, user_data: Path, script: Path = WORKER):
         env = worker_env(os.environ, user_data)
         self.proc = subprocess.Popen(
-            [sys.executable, "-u", str(WORKER)],
+            [sys.executable, "-u", str(script)],
             cwd=str(HERE),
             env=env,
             stdin=subprocess.PIPE,
@@ -300,6 +338,52 @@ class _Worker:
             if self.proc.poll() is None:
                 self.proc.kill()
                 self.proc.wait(timeout=30)
+
+
+_FAKE_WORKER = """
+import json, os, sys
+events = json.loads(os.environ.get("OMSAT_FAKE_EVENTS", "[]"))
+for kind in events:
+    payload = {"kind": kind}
+    if kind == "env":
+        payload["env"] = sorted(os.environ)
+    print(json.dumps({"id": "w", "type": "event", "payload": payload, "v": 1}), flush=True)
+sys.stdin.read()
+"""
+
+
+def _fake_worker(tmp_path, monkeypatch, events) -> Path:
+    """A stand-in worker that emits the given event kinds ("env" reports its
+    environment's names). The event list travels as an OMSAT_* variable,
+    which main's allow-list forwards."""
+    script = tmp_path / "fake_worker.py"
+    script.write_text(_FAKE_WORKER, encoding="utf-8")
+    monkeypatch.setenv("OMSAT_FAKE_EVENTS", json.dumps(events))
+    return script
+
+
+def test_worker_gets_main_env_not_the_parent_env(tmp_path, monkeypatch):
+    monkeypatch.setenv("SECRET_TOKEN", "do-not-forward")
+    script = _fake_worker(tmp_path, monkeypatch, ["env"])
+    worker = _Worker(tmp_path / "ud", script=script)
+    try:
+        envelope = worker.next_envelope(time.monotonic() + 60)
+    finally:
+        worker.close()
+    names = {name.upper() for name in envelope["payload"]["env"]}
+    assert "SECRET_TOKEN" not in names
+    assert "HF_HUB_OFFLINE" in names and "OMP_NUM_THREADS" in names
+
+
+@pytest.mark.parametrize("kind", ["status", "backend-status", "backend-changed"])
+def test_wait_ready_fails_fast_on_a_bad_start(tmp_path, monkeypatch, kind):
+    script = _fake_worker(tmp_path, monkeypatch, [kind, "ready"])
+    worker = _Worker(tmp_path / "ud", script=script)
+    try:
+        with pytest.raises(AssertionError, match="did not start cleanly"):
+            worker.wait_ready()
+    finally:
+        worker.close()
 
 
 def transcribe_recording(audio: Path, user_data: Path):

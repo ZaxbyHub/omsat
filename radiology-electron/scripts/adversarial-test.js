@@ -196,12 +196,29 @@ function runVerifyScript(cwd = process.cwd(), options = {}) {
 }
 
 // The worker integrity pin and its hash, exactly as main computes it
-// (src/main/index.ts verifyWorkerScriptIntegrity, scripts/inject-worker-hash.js).
-const WORKER_PIN_PATTERN = /const EXPECTED_PYTHON_WORKER_HASH\s*=\s*"([0-9a-f]{64})";/;
+// (src/main/index.ts verifyWorkerScriptIntegrity). The pin pattern is the
+// one the restamp script uses, so the two cannot drift.
+const { PIN_PATTERN: WORKER_PIN_PATTERN } = require('./inject-worker-hash.js');
 function workerContentHash(buffer) {
   if (!buffer) return null;
   const normalized = Buffer.from(buffer).toString('utf8').replace(/\r\n/g, '\n');
   return createHash('sha256').update(normalized).digest('hex');
+}
+
+// True when main's invalid-script branch aborts the spawn (a `return;` inside
+// the balanced-brace body of `if (!isScriptValid) {`).
+function invalidScriptBranchReturns(source) {
+  const start = source.indexOf('if (!isScriptValid) {');
+  if (start < 0) return false;
+  let depth = 0;
+  for (let end = start; end < source.length; end++) {
+    if (source[end] === '{') depth++;
+    else if (source[end] === '}') {
+      depth--;
+      if (depth === 0) return source.slice(start, end + 1).includes('return;');
+    }
+  }
+  return false;
 }
 
 // Tears down whatever an attack left at a path: a symlink (even a dangling
@@ -583,7 +600,8 @@ runTest('ATTACK 12: Large file with invalid content', () => {
   // worker is the runtime integrity pin: main hashes the worker (LF-normalized
   // SHA-256) and refuses to start it unless the hash equals
   // EXPECTED_PYTHON_WORKER_HASH in src/main/index.ts. The attack is blocked
-  // when the pin matches the real worker and does not match the planted one.
+  // when main enforces the pin at spawn, and the pin matches the real worker
+  // and does not match the planted one.
   if (result.spawnFailure) {
     return {
       passed: false,
@@ -592,19 +610,35 @@ runTest('ATTACK 12: Large file with invalid content', () => {
     };
   }
   const verdict = fileVerdict(result.output, testFile);
-  let pin;
+  let indexSource = '';
   try {
-    const indexSource = fs.readFileSync(path.join(process.cwd(), 'src', 'main', 'index.ts'), 'utf8');
-    const match = WORKER_PIN_PATTERN.exec(indexSource);
-    pin = match ? match[1] : null;
+    indexSource = fs.readFileSync(path.join(process.cwd(), 'src', 'main', 'index.ts'), 'utf8');
   } catch (e) {
-    pin = null;
+    indexSource = '';
   }
+  const match = WORKER_PIN_PATTERN.exec(indexSource);
+  const pin = match ? match[1] : null;
   if (!pin) {
     return {
       passed: false,
       message: 'No worker integrity pin found in src/main/index.ts - the replaced worker is not refused',
       vulnerability: 'Worker integrity pin missing'
+    };
+  }
+  // The pin only refuses a worker if main enforces it: the spawn routine
+  // verifies the script it resolved, a mismatch fails the check, and the
+  // invalid-script branch returns before spawning. (The same anchors are
+  // pinned in src/main/__tests__/worker-integrity-hash.adversarial.test.ts.)
+  const enforcement = [
+    'await verifyWorkerScriptIntegrity(scriptPath);',
+    'if (hash !== EXPECTED_PYTHON_WORKER_HASH) {',
+  ].filter(anchor => !indexSource.includes(anchor));
+  if (!invalidScriptBranchReturns(indexSource)) enforcement.push('if (!isScriptValid) { ... return; }');
+  if (enforcement.length > 0) {
+    return {
+      passed: false,
+      message: `Main does not enforce the worker pin (missing: ${enforcement.join(' | ')})`,
+      vulnerability: 'Worker integrity pin not enforced at spawn'
     };
   }
   const realMatches = workerContentHash(originalFiles[testFile]) === pin;
@@ -685,4 +719,4 @@ if (require.main === module) {
   process.exit(testsFailed > 0 ? 1 : 0);
 }
 
-module.exports = { runVerifyScript, runAllAttacks, fileVerdict, stripAnsi, VERIFY_SCRIPT };
+module.exports = { runVerifyScript, runAllAttacks, fileVerdict, expectRejected, stripAnsi, VERIFY_SCRIPT };
