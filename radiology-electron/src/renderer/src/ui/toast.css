@@ -1,0 +1,56 @@
+/* VENDORED-FROM trainingapp@ce6b7c6 */
+/* Toasts (Lumen phase 7, docs/design/design-language.md section 4). Lumen tokens only
+   (enforced by ui-token-hygiene.test.ts); the toast body is a ui Banner, so tone colours
+   and its forced-colors border come from ui.css. Kept out of ui.css so this stylesheet
+   carries its own reduced-motion / forced-colors rules (parsed by toast-css.test.ts). */
+
+/* Click-through viewport; only the toasts themselves take pointer events. Both live
+   regions are always mounted, and while empty they stay in the accessibility tree with
+   zero height (never display:none / visibility:hidden: a region that only becomes
+   visible together with its first message is not reliably announced). */
+.ui-toast-viewport {
+  position: fixed;
+  inset-inline-end: var(--space-6);
+  inset-block-end: var(--space-6);
+  z-index: 1200;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  width: min(360px, calc(100vw - 2 * var(--space-4)));
+  pointer-events: none;
+  /* A burst never grows past the viewport: it scrolls, so every dismiss stays reachable. */
+  max-block-size: calc(100vh - 2 * var(--space-6));
+  overflow-y: auto;
+}
+@supports (height: 100dvh) {
+  .ui-toast-viewport { max-block-size: calc(100dvh - 2 * var(--space-6)); }
+}
+.ui-toast-region { display: flex; flex-direction: column; gap: var(--space-3); margin: 0; padding: 0; }
+
+.ui-toast {
+  pointer-events: auto;
+  background: var(--bg-raised);
+  border-radius: var(--r-card);
+  box-shadow: var(--shadow-3);
+  animation: ui-toast-in var(--dur-base) var(--ease-standard);
+}
+.ui-toast--leaving {
+  opacity: 0;
+  transform: translateY(var(--space-2));
+  transition: opacity var(--dur-base) var(--ease-standard), transform var(--dur-base) var(--ease-standard);
+}
+.ui-toast__message { overflow-wrap: anywhere; }
+
+@keyframes ui-toast-in {
+  from { opacity: 0; transform: translateY(var(--space-3)); }
+  to { opacity: 1; transform: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-toast { animation: none; }
+  .ui-toast--leaving { transition: none; }
+}
+
+@media (forced-colors: active) {
+  .ui-toast { border: 1px solid CanvasText; box-shadow: none; }
+}
