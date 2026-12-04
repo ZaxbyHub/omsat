@@ -525,8 +525,16 @@ describe('reproducible offline build gates (issue #20)', () => {
       expect(statusAfter.status).toBe(0);
       expect(statusAfter.stdout).toBe(statusBefore.stdout);
     } finally {
-      // Hard safety net: never leave the tracked file deleted on failure.
-      if (!fs.existsSync(target)) fs.writeFileSync(target, before);
+      // Hard safety net: never leave the tracked file deleted, or replaced by
+      // a link or directory (ATTACK 4 plants a symlink, ATTACK 5 a
+      // directory), on failure. lstat so a dangling link is seen, not
+      // followed and written through.
+      let stat = null;
+      try { stat = fs.lstatSync(target); } catch { stat = null; }
+      if (!stat || !stat.isFile()) {
+        if (stat) fs.rmSync(target, { recursive: true, force: true });
+        fs.writeFileSync(target, before);
+      }
     }
   });
 });

@@ -213,3 +213,34 @@ describe('draft ownership boundary', () => {
     expect(s.draft()!.keep).toEqual({ keepFromS: 0, keepToS: null });
   });
 });
+
+// python/test_real_model_smoke.py replays a recording to the real worker in
+// the windows this scheduler produces, from a hand-written mirror of it
+// (schedule_windows). Both sides pin the same tuples for the same recording
+// lengths, so a change to the windowing here fails this test until the
+// smoke's mirror is updated with it.
+describe('WindowScheduler matches the real-model smoke mirror', () => {
+  /** (startSample, endSample, keepFromS, keepToS) for each commit window. */
+  function schedule(totalSamples: number): Array<[number, number, number, number | null]> {
+    const s = new WindowScheduler();
+    const requests: WindowRequest[] = [...s.push(ramp(0, totalSamples))];
+    const last = s.finish();
+    if (last) requests.push(last);
+    return requests.map((r) => {
+      const start = r.samples[0];
+      return [start, start + r.samples.length, r.keep.keepFromS, r.keep.keepToS];
+    });
+  }
+
+  it('the 43.8 s smoke recording is three windows', () => {
+    expect(schedule(700800)).toEqual([
+      [0, 320000, 0, 19],
+      [288000, 608000, 1, 19],
+      [576000, 700800, 1, null],
+    ]);
+  });
+
+  it('a recording shorter than one window is one final window', () => {
+    expect(schedule(80000)).toEqual([[0, 80000, 0, null]]);
+  });
+});
