@@ -6,7 +6,7 @@
  * This script ensures all required backend assets are present and valid before building.
  * It validates:
  * - Python worker script and dependencies
- * - Model artifacts (OpenVINO .bin/.xml files)
+ * - Model artifacts (sherpa-onnx model required; OpenVINO .bin optional, .xml)
  * - Vocabulary files
  * - File size constraints (rejects empty/truncated files)
  * - JSON structure validity
@@ -147,7 +147,16 @@ const ASSET_CATEGORIES = {
   models_critical: {
     name: 'OpenVINO Model Artifacts (fallback backend)',
     patterns: [
-      { path: 'data/models/medasr-openvino/openvino_model.bin', type: 'model_bin' },
+      {
+        path: 'data/models/medasr-openvino/openvino_model.bin',
+        type: 'model_bin',
+        // Release builds ship the sherpa-onnx engine only: these weights have
+        // no public non-gated source and are not bundled. Absent is a
+        // warning; present must still match its manifest SHA-256 (and the
+        // size floor), so a wrong or truncated file stays CRITICAL.
+        optionalIfMissing: true,
+        missingWarning: 'OpenVINO weights not bundled - the OpenVINO fallback engine is unavailable in this build (sherpa-onnx is the only engine)'
+      },
       { path: 'data/models/medasr-openvino/openvino_model.xml', type: 'model_xml' }
     ],
     critical: true
@@ -387,6 +396,17 @@ function verifyFile(fileSpec, category) {
 
   // Step 1: Check if it's a regular file (not symlink, not directory)
   const fileCheck = isRegularFile(filePath);
+  if (!fileCheck.valid && fileSpec.optionalIfMissing && fileCheck.error === 'File not found') {
+    // Only true absence downgrades; a symlink, directory or unreadable
+    // path for an optional asset is still a critical failure.
+    return {
+      success: false,
+      path: filePath,
+      category: category.name,
+      critical: false,
+      error: fileSpec.missingWarning || 'File not found'
+    };
+  }
   if (!fileCheck.valid) {
     return {
       success: false,
@@ -578,5 +598,6 @@ module.exports = {
   verifyFile,
   verifyFileSha256,
   pythonRuntimePath,
+  ASSET_CATEGORIES,
   KNOWN_MODEL_HASHES
 };

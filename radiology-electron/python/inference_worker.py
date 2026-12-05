@@ -3689,6 +3689,21 @@ def warmup() -> None:
         logger.info("Warmup complete")
 
 
+def _openvino_weights_available() -> bool:
+    """True when the optional OpenVINO weights (openvino_model.bin) are bundled.
+
+    Release builds ship the sherpa-onnx engine only; the OpenVINO weights have
+    no public non-gated source and are not bundled, so the OpenVINO engine
+    (the explicit INFERENCE_BACKEND=openvino choice and the sherpa import
+    fallback) is unavailable without them.
+    """
+    bin_path = MODEL_DIR / "openvino_model.bin"
+    try:
+        return bin_path.is_file() and bin_path.stat().st_size > 0
+    except OSError:
+        return False
+
+
 def _check_dependencies() -> List[Tuple[str, str]]:
     """Verify all required ML dependencies are importable.
     Attempts to import each critical dependency and records any failures.
@@ -4226,6 +4241,18 @@ def main() -> None:
     # while the model bundle is being deployed.
     if dep_failures and INFERENCE_BACKEND == "sherpa":
         failed_names = {n for n, _ in dep_failures}
+        if failed_names == {"sherpa_onnx"} and not _openvino_weights_available():
+            # Falling back would only trade this clear cause for a misleading
+            # OpenVINO dependency/model-load failure: say what is actually wrong.
+            sherpa_err = next((e for n, e in dep_failures if n == "sherpa_onnx"), "")
+            error_msg = (
+                f"The sherpa-onnx speech engine failed to load ({sherpa_err}) and the "
+                f"OpenVINO fallback engine is not available in this build "
+                f"(openvino_model.bin is not bundled). Reinstall the application."
+            )
+            logger.critical(error_msg)
+            _emit_backend_status("error", error_msg, error="IMPORT_FAILED")
+            sys.exit(1)
         if failed_names == {"sherpa_onnx"}:
             logger.warning(
                 "sherpa_onnx not installed — automatically falling back to openvino "
@@ -4237,6 +4264,18 @@ def main() -> None:
             # process forwards this to the renderer over backend-status.
             _emit_backend_changed("sherpa", "openvino", "sherpa_onnx import failed")
             dep_failures = _check_dependencies()  # re-check with openvino deps
+    if INFERENCE_BACKEND == "openvino" and not _openvino_weights_available():
+        # Explicit INFERENCE_BACKEND=openvino on a sherpa-only build: fail with
+        # the real cause before the OpenVINO dependency check or model load.
+        error_msg = (
+            "INFERENCE_BACKEND=openvino was requested but the OpenVINO engine is "
+            "not available in this build (openvino_model.bin is not bundled; "
+            "release builds ship the sherpa-onnx engine only). Unset "
+            "INFERENCE_BACKEND to use sherpa-onnx."
+        )
+        logger.critical(error_msg)
+        _emit_backend_status("error", error_msg, error="IMPORT_FAILED")
+        sys.exit(1)
     if dep_failures:
         error_msg = "Missing required dependencies:\n"
         for name, err in dep_failures:

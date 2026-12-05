@@ -6,7 +6,7 @@ This guide covers deploying OMSAT-C in air-gapped (offline) clinical environment
 
 OMSAT-C is designed for air-gapped deployment. The installer bundles all required components:
 - Python 3.11 runtime
-- OpenVINO inference engine
+- sherpa-onnx inference engine (the only engine in release builds; the OpenVINO fallback weights are optional and not shipped, as they have no public source)
 - MedASR medical speech model assets
 - Vocabulary files and post-processing data
 - Electron application
@@ -134,8 +134,10 @@ uninstaller leg whenever an earlier test failed).
 
 The first launch will:
 1. Initialize the Python runtime
-2. Compile the OpenVINO model (5-10 minutes on first run)
-3. Cache the compiled model for future runs
+2. Load the sherpa-onnx MedASR model (the first run can take several minutes)
+3. Reuse the warmed-up state on later runs
+
+Release builds bundle the sherpa-onnx engine only. If sherpa-onnx cannot load, the status bar shows an error naming that cause; there is no OpenVINO fallback because its weights are not shipped.
 
 **Subsequent launches:** <60 seconds until the status bar shows **Ready**
 

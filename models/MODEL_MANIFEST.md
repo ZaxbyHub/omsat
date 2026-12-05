@@ -4,9 +4,17 @@ This document describes the model files included in RadiologyApp and provides ve
 
 ## Model Information
 
-### MedASR-CTC Model (medasr-openvino)
+**Release builds bundle the sherpa-onnx engine only** (`medasr-onnx`, below).
+The OpenVINO weights (`openvino_model.bin`) have no public non-gated source,
+so they are optional and are not shipped: without them the OpenVINO fallback
+engine is unavailable, and the worker reports a clear error if sherpa-onnx
+cannot load or if `INFERENCE_BACKEND=openvino` is requested. The asset gate
+(`npm run verify-assets`) warns when the file is absent and still verifies its
+SHA-256 when it is present.
 
-**Purpose**: Medical ASR model optimized for OpenVINO runtime
+### MedASR-CTC Model (medasr-openvino) - optional, not shipped in release builds
+
+**Purpose**: Medical ASR model optimized for OpenVINO runtime (fallback engine; unavailable in release builds)
 
 **Files Required**:
 - `openvino_model.xml` - OpenVINO IR model definition
@@ -85,12 +93,14 @@ SHA256 verification against the rows above:
   repository at revision `780221e413159bd82fcbd728632213cdf1b2bc81` and
   installs the model this way (see `radiology-electron/RELIABILITY.md`,
   "What CI Checks With the Real Engine").
-- `data/models/medasr-openvino/openvino_model.bin` — no public mirror
-  is known: the MedASR upstream on Hugging Face is access-gated and ships no
-  OpenVINO artifacts. The golden hash pins the maintainer-side optimum
-  export; provision it air-gapped from the build machine's provisioned
-  directory (plain `--from` installs both binaries at once; `--only
-  openvino_model.bin` installs this asset alone).
+- `data/models/medasr-openvino/openvino_model.bin` — optional and not
+  bundled in release builds: no public non-gated source exists (the MedASR
+  upstream on Hugging Face is access-gated and ships no OpenVINO artifacts),
+  so the release ships the sherpa-onnx engine only. The golden hash pins a
+  maintainer-side optimum export; a build machine that has the file in a
+  provisioned directory may install it (`--only openvino_model.bin`) and
+  `npm run verify-assets` then enforces that hash, but releases do not
+  depend on it.
 
 The installed application is offline by construction and provisions nothing:
 these sources are for build machines only.

@@ -171,7 +171,7 @@ OMSAT-C-1.0.23-setup.exe /S
 
 1. **Initial Startup** (5-10 minutes on first run)
    - Application initializes Python runtime
-   - The default sherpa-onnx MedASR backend loads (with `INFERENCE_BACKEND=openvino`, the OpenVINO fallback model compiles instead)
+   - The sherpa-onnx MedASR backend loads. Release builds bundle the sherpa-onnx engine only: the OpenVINO fallback weights are optional and not shipped (no public source), so `INFERENCE_BACKEND=openvino` reports an error instead of loading a model
    - Progress shown in status bar
    - Wait for the status bar to show Ready
 
@@ -197,7 +197,7 @@ Test-Path "$env:LOCALAPPDATA\Programs\OMSAT-C\OMSAT-C.exe"
 Test-Path "$env:LOCALAPPDATA\Programs\OMSAT-C\resources\python-runtime\Scripts\python.exe"
 
 # Check AI model
-Test-Path "$env:LOCALAPPDATA\Programs\OMSAT-C\resources\data\models\medasr-openvino\openvino_model.xml"
+Test-Path "$env:LOCALAPPDATA\Programs\OMSAT-C\resources\data\models\medasr-onnx\model.int8.onnx"
 
 # Check vocabulary
 Test-Path "$env:LOCALAPPDATA\Programs\OMSAT-C\resources\data\vocabulary\radlex-core.json"
