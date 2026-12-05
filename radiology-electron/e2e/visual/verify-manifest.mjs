@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 // Checks the committed visual sweep baselines against e2e/visual/manifest.json (issue #65, AC6).
 // Run from anywhere:  node e2e/visual/verify-manifest.mjs
 //

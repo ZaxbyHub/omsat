@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 // Generates the reviewer gallery of the visual baselines (issue #65, AC11):
 //   node e2e/visual/generate-gallery.mjs     writes e2e/visual/gallery/README.md
 // One section per manifest state, both themes side by side, each image linked from the
