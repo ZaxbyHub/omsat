@@ -13,7 +13,7 @@
  */
 import { Profiler, useState } from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, act } from '@testing-library/react';
+import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
@@ -109,7 +109,12 @@ describe('C11 supplementary (issue #17): wiring, inertness, render rate, splice,
 
   it('(2) record-button wrapper is click-inert exactly while !backendReady or training mode is open', () => {
     const { container } = render(<App />);
-    const inertSelector = '.z-50.pointer-events-none.opacity-50';
+    // The wrapper's tier class is z-control since issue #64 (Lumen z-contract; was z-50).
+    const inertSelector = '.z-control.pointer-events-none.opacity-50';
+    expect(
+      container.querySelector('.z-control'),
+      'C11: the record-button wrapper (z-control) must render, so the inert checks below cannot pass vacuously'
+    ).not.toBeNull();
     // backendReady=true, trainingModeEnabled=false (beforeEach): interactive.
     expect(
       container.querySelector(inertSelector),
@@ -350,17 +355,22 @@ describe('C11 supplementary (issue #17): wiring, inertness, render rate, splice,
     }
   });
 
-  it('(10) recording-toggle failures render the inline recordError banner', async () => {
+  it('(10) recording-toggle failures render in the assertive error toast', async () => {
     mockRecorder.startRecording = vi.fn(async () => {
       throw new Error('microphone busy');
     });
     render(<App />);
+    // Since issue #64 the failure is a persistent error toast. Its role=alert region is
+    // always mounted (empty), so wait on the region's TEXT, not on the role appearing.
+    const region = screen.getByRole('alert');
+    expect(region.textContent, 'C11: the alert region must start empty').toBe('');
     fireEvent.click(screen.getByRole('button', { name: 'Start Recording' }));
-    const banner = await screen.findByRole('alert');
-    expect(
-      banner.textContent,
-      'C11: a recording-toggle failure must render the inline recordError banner (removing the alert() without this banner would leave failures invisible)'
-    ).toContain('Recording failed: microphone busy');
+    await waitFor(() => {
+      expect(
+        region.textContent,
+        'C11: a recording-toggle failure must render in the assertive error toast (removing the alert() without it would leave failures invisible)'
+      ).toContain('Recording failed: microphone busy');
+    });
   });
 
   it('(11) transcript mutation during the vocabulary await cannot mis-splice', async () => {

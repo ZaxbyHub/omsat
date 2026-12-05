@@ -1,0 +1,8 @@
+/* Loading-gate scrim (issue #64): the page canvas at 80%, with the blur that kept the app
+   behind it legible but out of focus. Replaces the alpha-modifier utility bg-background/80,
+   which a plain var() color bridge cannot generate. */
+.omsat-loading-scrim {
+  background: var(--bg-canvas);
+  background: color-mix(in srgb, var(--bg-canvas) 80%, transparent);
+  backdrop-filter: blur(4px);
+}

@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import './RecordButton.css';
 
 interface RecordButtonProps {
   recording: boolean;
@@ -17,13 +18,13 @@ export function RecordButton({ recording, onClick, disabled }: RecordButtonProps
 
   useEffect(() => {
     let interval: NodeJS.Timeout | null = null;
-    
+
     if (recording) {
       interval = setInterval(() => setElapsed((prev) => prev + 1), 1000);
     } else {
       setElapsed(0);
     }
-    
+
     return () => {
       if (interval) {
         clearInterval(interval);
@@ -31,6 +32,9 @@ export function RecordButton({ recording, onClick, disabled }: RecordButtonProps
     };
   }, [recording]);
 
+  // Lumen colors: the idle button is the accent fill, recording is the danger fill,
+  // each with its on-fill foreground (>= 4.5:1, lumen-tokens.contrast.test.ts). The
+  // recording pulse is component-scoped (RecordButton.css) and off under reduced motion.
   return (
     <div className="flex flex-col items-center gap-1">
       <button
@@ -40,23 +44,25 @@ export function RecordButton({ recording, onClick, disabled }: RecordButtonProps
           ? (recording ? 'Stopping recording…' : 'AI engine is still loading...')
           : recording ? 'Stop Recording' : 'Start Recording'}
         className={`
+          omsat-record-button ui-focusable
           w-16 h-16 rounded-full flex items-center justify-center
           transition-all duration-300 ease-out
-          border-2 border-white/20 z-50
+          border-2 border-border-color
           ${disabled
-            ? 'bg-gray-500 cursor-not-allowed opacity-50'
+            ? 'bg-raised text-text-secondary cursor-not-allowed opacity-50'
             : recording
-              ? 'bg-accent-record animate-pulse-record shadow-record-active hover:scale-105 active:scale-95'
-              : 'bg-primary text-white hover:bg-secondary hover:scale-105 active:scale-95'
+              ? 'bg-accent-record text-on-record omsat-record-pulse shadow-record-active hover:scale-105 active:scale-95'
+              : 'bg-primary text-on-primary hover:bg-primary-hover hover:scale-105 active:scale-95'
           }
         `}
         aria-label={recording ? 'Stop Recording' : 'Start Recording'}
       >
         <svg
-          className="w-8 h-8 text-white"
+          className="w-8 h-8"
           fill="none"
           stroke="currentColor"
           viewBox="0 0 24 24"
+          aria-hidden="true"
         >
           {recording ? (
             <rect x="6" y="6" width="12" height="12" strokeWidth={3} />

@@ -1,16 +1,20 @@
 /**
  * Regression test for issue #11 (F008): the renderer must surface transcription
- * backend errors (incl. PATH_OUTSIDE_SANDBOX) in an accessible alert with a
- * dismiss control wired to clearError().
+ * backend errors (incl. PATH_OUTSIDE_SANDBOX) in an accessible alert that stays
+ * until the user dismisses it.
  *
  * Mounts App.tsx with the heavy store/components/electronAPI surface mocked.
- * Verifies:
- *   - When the hook reports an error, a role="alert" aria-live="assertive"
- *     banner appears containing the error text.
- *   - Clicking the dismiss button clears the error (banner disappears).
+ * Since issue #64 the error is a persistent Lumen error toast, announced through
+ * the always-mounted role="alert" aria-live="assertive" region. Verifies:
+ *   - With no error, the assertive region announces nothing.
+ *   - When the hook reports an error, the assertive region carries the error text.
+ *   - The hook error is handed to the toast and cleared (clearError, once), so a
+ *     recurrence shows again; the toast survives well past the auto-dismiss
+ *     duration and leaves only through its dismiss control.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { act, render, screen, fireEvent } from '@testing-library/react';
+import { TOAST_DURATION_MS, TOAST_EXIT_MS } from '../src/ui/Toast';
 
 // Mock the heavy deps BEFORE importing App.tsx.
 vi.mock('../src/stores/appStore', () => ({
@@ -71,13 +75,25 @@ describe('App.tsx transcription error alert (F008)', () => {
       isRecording: false,
       audioLevel: 0,
       error: null,
-      clearError: vi.fn(),
+      // Like the real hook, clearing actually empties the error (the next render sees null).
+      clearError: vi.fn(() => {
+        mockHookReturn.error = null;
+      }),
     };
   });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
 
-  it('renders no alert when the hook has no error', () => {
+  it('announces nothing assertive when the hook has no error', () => {
     render(<App />);
-    expect(screen.queryByRole('alert')).toBeNull();
+    // The toast's assertive region is always mounted (so the first message is announced);
+    // with no error it must stay empty and nothing is dismissible.
+    const alerts = screen.getAllByRole('alert');
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0].textContent).toBe('');
+    expect(screen.queryByRole('button', { name: /dismiss/i })).toBeNull();
+    expect(mockHookReturn.clearError).not.toHaveBeenCalled();
   });
 
   it('renders an accessible alert when the hook reports an error', () => {
@@ -89,14 +105,36 @@ describe('App.tsx transcription error alert (F008)', () => {
     expect(alert.textContent).toContain('PATH_OUTSIDE_SANDBOX');
   });
 
-  it('dismiss button calls clearError', async () => {
+  it('the error persists until dismissed, and is handed off with one clearError call', () => {
+    vi.useFakeTimers();
     mockHookReturn.error = 'Transcription failed: PATH_OUTSIDE_SANDBOX - ...';
-    render(<App />);
-    expect(screen.getByRole('alert')).toBeInTheDocument();
-    const dismiss = screen.getByRole('button', { name: /dismiss transcription error/i });
-    fireEvent.click(dismiss);
-    await waitFor(() => {
-      expect(mockHookReturn.clearError).toHaveBeenCalledTimes(1);
+    const { rerender } = render(<App />);
+    const alert = screen.getByRole('alert');
+    expect(alert.textContent).toContain('PATH_OUTSIDE_SANDBOX');
+    expect(mockHookReturn.clearError).toHaveBeenCalledTimes(1);
+    expect(mockHookReturn.error).toBeNull();
+
+    // Far past the auto-dismiss duration: an error is never timed out.
+    act(() => {
+      vi.advanceTimersByTime(TOAST_DURATION_MS * 4);
     });
+    expect(alert.textContent).toContain('PATH_OUTSIDE_SANDBOX');
+
+    fireEvent.click(screen.getByRole('button', { name: /dismiss notification/i }));
+    act(() => {
+      vi.advanceTimersByTime(TOAST_EXIT_MS + 50);
+    });
+    expect(alert.textContent).not.toContain('PATH_OUTSIDE_SANDBOX');
+    expect(mockHookReturn.clearError).toHaveBeenCalledTimes(1);
+
+    // The same error recurring after a dismiss shows a second toast (the cleared error is
+    // observed as null first, then the identical text is emitted again).
+    rerender(<App />);
+    expect(screen.queryByRole('button', { name: /dismiss notification/i })).toBeNull();
+    mockHookReturn.error = 'Transcription failed: PATH_OUTSIDE_SANDBOX - ...';
+    rerender(<App />);
+    expect(screen.getByRole('alert').textContent).toContain('PATH_OUTSIDE_SANDBOX');
+    expect(screen.getByRole('button', { name: /dismiss notification/i })).toBeInTheDocument();
+    expect(mockHookReturn.clearError).toHaveBeenCalledTimes(2);
   });
 });

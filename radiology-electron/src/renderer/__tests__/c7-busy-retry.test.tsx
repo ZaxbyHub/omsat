@@ -26,7 +26,10 @@
 import { test, expect, vi, beforeEach, afterEach, type Mock } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import { useAudioRecorder } from '../src/hooks/useAudioRecorder';
+import { useEffect, type ReactNode } from 'react';
 import { useAppStore } from '../src/stores/appStore';
+import { ToastProvider, useToast } from '../src/ui/Toast';
+import { noticeTone } from '../src/lib/noticeTone';
 import { feedFirstWindow, fullWindowCalls } from './windowFeed';
 
 function makeFakeTrack() {
@@ -201,4 +204,63 @@ test('the BUSY retry is BOUNDED: an always-busy backend terminates with a visibl
     /stayed busy|dropped/i.test(surfaces),
     'C7: after the retry bound is exhausted the chunk drop must be visibly surfaced (terminal notice)'
   ).toBe(true);
+});
+
+test('successive BUSY retries merge onto ONE visible busy toast (constant notice text)', async () => {
+  // Review FB-13: the retry notice used to carry the attempt number, so every retry was a
+  // new text and stacked a new toast. Every attempt here is BUSY.
+  commitResponse.mockImplementation(async () => ({ error: 'BUSY_TRY_LATER' }));
+
+  // Mirrors App.tsx's recorderNotice -> toast effect exactly (App.tsx:59-61): the tone comes
+  // from noticeTone, and an error tone is persistent.
+  function NoticeToasts(): null {
+    const notice = useAppStore((st) => st.recorderNotice);
+    const { showToast } = useToast();
+    useEffect(() => {
+      if (!notice) return;
+      const tone = noticeTone(notice);
+      showToast(notice.text, tone, { persistent: tone === 'error' });
+    }, [notice, showToast]);
+    return null;
+  }
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <ToastProvider>
+      <NoticeToasts />
+      {children}
+    </ToastProvider>
+  );
+  const busyTexts: string[] = [];
+  const unsubscribe = useAppStore.subscribe((st, prev) => {
+    if (st.recorderNotice !== prev.recorderNotice && st.recorderNotice?.kind === 'busy') {
+      busyTexts.push(st.recorderNotice.text);
+    }
+  });
+
+  const { result } = renderHook(() => useAudioRecorder({}), { wrapper });
+  await act(async () => {
+    await result.current.startRecording();
+  });
+  act(() => {
+    feedFirstWindow(FakeAudioContext.instances[0].scriptProcessors[0]);
+  });
+  await act(async () => { await drainMicrotasks(); });
+
+  const busyToastIds = new Set<string>();
+  const busyToasts = () =>
+    Array.from(document.querySelectorAll('[data-toast-id]')).filter((el) => /retrying chunk/i.test(el.textContent ?? ''));
+  // Step through the retry schedule one BUSY_RETRY_DELAY_MS (1000 ms, useAudioRecorder.ts)
+  // at a time, watching the viewport. Each step is well inside TOAST_DURATION_MS (5000 ms),
+  // so a merged toast cannot expire between retries and legitimately reappear with a new id.
+  // If either constant changes, revisit this step.
+  for (let i = 0; i < 4; i++) {
+    busyToasts().forEach((el) => busyToastIds.add(el.getAttribute('data-toast-id') as string));
+    expect(busyToasts().length).toBeLessThanOrEqual(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  }
+  unsubscribe();
+
+  expect(busyTexts.length, 'the retry path issued several busy notices').toBeGreaterThanOrEqual(2);
+  expect(new Set(busyTexts).size, `one constant busy text, got ${JSON.stringify(busyTexts)}`).toBe(1);
+  expect(noticeTone({ kind: 'busy', text: busyTexts[0] } as Parameters<typeof noticeTone>[0]), 'busy is an info notice').toBe('info');
+  expect(busyToastIds.size, 'repeats merge onto one toast').toBe(1);
 });

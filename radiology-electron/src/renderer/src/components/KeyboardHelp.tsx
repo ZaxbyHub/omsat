@@ -1,5 +1,6 @@
+import { useRef } from 'react';
 import { useAppStore } from '../stores/appStore';
-import { useModalA11y } from '../hooks/useModalA11y';
+import { Button, Dialog, Kbd } from '../ui';
 
 const SHORTCUTS = [
   { keys: 'Space',    action: 'Start / Stop recording' },
@@ -9,55 +10,45 @@ const SHORTCUTS = [
   { keys: '?',        action: 'Show / Hide this help' },
 ];
 
+/**
+ * A ui/Dialog (issue #64), adopted together with SettingsPanel: the overlay stack owns
+ * Escape while it is open (capture phase), so the key closes this dialog and never
+ * reaches the app's clear-arm shortcut (c10n-dialog-escape.test.tsx). Focus opens on the
+ * Close button (as the old header close did) and returns to the opener on close.
+ */
 export function KeyboardHelp() {
   const { helpOpen, setHelpOpen } = useAppStore();
-  const dialogRef = useModalA11y(helpOpen, () => setHelpOpen(false));
-
-  if (!helpOpen) return null;
+  const closeRef = useRef<HTMLButtonElement>(null);
+  const close = () => setHelpOpen(false);
 
   return (
-    <div
-      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/50 backdrop-blur-sm"
-      onClick={() => setHelpOpen(false)}
+    <Dialog
+      open={helpOpen}
+      onClose={close}
+      title="Keyboard Shortcuts"
+      initialFocus={closeRef}
+      footer={
+        <Button ref={closeRef} variant="secondary" onClick={close} aria-label="Close keyboard shortcuts">
+          Close
+        </Button>
+      }
     >
-      <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-label="Keyboard shortcuts"
-        className="bg-surface border border-border-color rounded-xl shadow-2xl p-6 max-w-sm w-full mx-4"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center justify-between mb-4">
-          <h2 className="text-base font-semibold text-text-primary">Keyboard Shortcuts</h2>
-          <button
-            onClick={() => setHelpOpen(false)}
-            className="text-text-secondary hover:text-text-primary transition-colors text-lg leading-none"
-            aria-label="Close keyboard shortcuts"
-          >
-            ✕
-          </button>
-        </div>
+      <table className="w-full text-sm">
+        <tbody>
+          {SHORTCUTS.map(({ keys, action }) => (
+            <tr key={keys} className="border-t border-border-color first:border-t-0">
+              <td className="py-2.5 pr-4 align-top">
+                <Kbd className="whitespace-nowrap">{keys}</Kbd>
+              </td>
+              <td className="py-2.5 text-text-secondary align-top">{action}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
 
-        <table className="w-full text-sm">
-          <tbody>
-            {SHORTCUTS.map(({ keys, action }) => (
-              <tr key={keys} className="border-t border-border-color first:border-t-0">
-                <td className="py-2.5 pr-4 align-top">
-                  <kbd className="inline-block px-1.5 py-0.5 bg-background border border-border-color rounded text-xs font-mono text-text-primary whitespace-nowrap">
-                    {keys}
-                  </kbd>
-                </td>
-                <td className="py-2.5 text-text-secondary align-top">{action}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-
-        <p className="mt-4 text-xs text-text-secondary text-center">
-          Shortcuts are disabled while typing in text fields
-        </p>
-      </div>
-    </div>
+      <p className="mt-4 text-xs text-text-tertiary text-center">
+        Shortcuts are disabled while typing in text fields
+      </p>
+    </Dialog>
   );
 }

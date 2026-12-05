@@ -5,7 +5,8 @@ A file changed after vendoring says `/* VENDORED-FROM trainingapp@ce6b7c6 (patch
 instead and has exactly one entry below (`lumen-vendor-inventory.test.ts` pins both directions). Each
 behavioural patch has a regression test in `__tests__/lumen-patches.test.tsx`.
 Paths are relative to `src/renderer/`. "Review" refs are the review comments on ZaxbyHub/omsat#80
-(issue #63): C# are the cubic findings, TF# the test-review findings.
+(issue #63): C# are the cubic findings, TF# the test-review findings. "#64 P#" refs are the adoption
+prerequisites carried into issue #64 (the re-skin that adopts these primitives) from that review.
 
 Upstream may want these fixes too; when re-vendoring, re-apply or drop an entry deliberately.
 
@@ -35,9 +36,9 @@ Upstream may want these fixes too; when re-vendoring, re-apply or drop an entry 
 - Review: C20.
 
 ### `src/ui/overlayStack.ts`
-- What: a non-dismissible overlay no longer calls `preventDefault()` on an Escape that has `isComposing` set.
-- Why: the Escape that cancels an IME composition must keep its default action; propagation is still stopped.
-- Review: C5.
+- What: a non-dismissible overlay no longer calls `preventDefault()` on an Escape that has `isComposing` set. Tooltips join the stack (`registerTooltip`): while an overlay is registered, an Escape (not ending an IME composition) with a shown tooltip inside the TOPMOST live overlay panel (the first panel in stack order that is modal, dismissible or holds the target, the routing loop's own predicate) dismisses that tooltip and is consumed; a tooltip inside a covered lower dialog does not swallow the Escape, so the top dialog closes in one press; the next Escape reaches the overlay as before. Registering a tooltip does not install the listener, so with no overlay open the Tooltip's own document listener still handles Escape.
+- Why: the Escape that cancels an IME composition must keep its default action; propagation is still stopped. The stack's capture-phase listener consumed Escape before a hover-only tooltip inside a dialog could see it, so closing the dialog was the only way to dismiss the tooltip (WCAG 1.4.13 dismiss-first).
+- Review: C5; #64 P3.
 
 ### `src/ui/Forms.tsx`
 - What: Field treats a 0 help/error as present (text, `aria-describedby`, `aria-invalid`); PasswordInput passes `disabled` to its reveal toggle.
@@ -50,9 +51,29 @@ Upstream may want these fixes too; when re-vendoring, re-apply or drop an entry 
 - Review: C16, C17.
 
 ### `src/ui/Overlays.tsx`
-- What: `FOCUSABLE` excludes `input[type=hidden]` in every arm, including one carrying a `tabindex`; the focus fallback after a dialog closes without a live opener picks `stackOrder(remaining)[0]`; a shown Tooltip also dismisses on Escape pressed anywhere in the document (when not already default-prevented and not ending an IME composition). Not covered: a hover-only tooltip inside an open dialog, whose Escape the overlay stack consumes first; that is listed for #64, which adopts these primitives.
-- Why: a hidden input broke the Tab trap edge; the last dialog in DOM order is not the topmost (the boot layer outranks it); a hover-only tooltip could not be dismissed with focus outside it (WCAG 1.4.13).
-- Review: C12, C13, C14.
+- What: `FOCUSABLE` excludes `input[type=hidden]` in every arm, including one carrying a `tabindex`; the focus fallback after a dialog closes without a live opener picks `stackOrder(remaining)[0]`; a shown Tooltip also dismisses on Escape pressed anywhere in the document (when not already default-prevented and not ending an IME composition). A shown Tooltip registers with the overlay stack (`registerTooltip`), so inside an open dialog its Escape dismisses it before the dialog. The `end` placement flips to the trigger's start side when the bubble would overflow the viewport's right edge and the start side overflows less (`computeTooltipSide`, class `ui-tooltip--start`); while shown, a window `resize` re-measures the flip / shift (listener removed on hide / unmount). In the overlay stack only tooltips inside the topmost live panel are dismissed first, so a tooltip in a covered lower dialog does not swallow the Escape that closes the dialog above it.
+- Why: a hidden input broke the Tab trap edge; the last dialog in DOM order is not the topmost (the boot layer outranks it); a hover-only tooltip could not be dismissed with focus outside it, or at all inside a dialog (WCAG 1.4.13); an `end` tooltip on a control near the right edge was clipped off-screen.
+- Review: C12, C13, C14; #64 P1, P3.
+
+### `src/ui/tooltip-position.ts`
+- What: added `computeTooltipSide(tip, trigger, side, viewportWidth, margin)`, which keeps `end` when the bubble fits and returns `start` only when the start side overflows strictly less.
+- Why: the `end` placement had no collision handling, unlike `top`/`bottom` (which shift). Kept pure so it is unit-tested without layout.
+- Review: #64 P1.
+
+### `src/ui/Toast.tsx`
+- What: `showToast(message, type, options?)` accepts `{ persistent: true }`: such a toast starts no auto-dismiss timer, is never dropped by the MAX_TOASTS cap (nor is the toast just added), and an identical repeat makes a showing toast persistent.
+- Why: clinical errors must stay until the user dismisses them (issue #64 AC4); the vendored toast always auto-dismissed after 5 s and the cap could evict an unread error.
+- Review: #64 AC4.
+
+### `src/ui/ui.css`
+- What: removed the unused AppShell rules (`.ui-shell*` and their forced-colors lines; the page header keeps its forced-colors border); added `.ui-tooltip--end.ui-tooltip--start`, the flipped `end` placement and its hover bridge.
+- Why: the app shell is the app's own grid layout, so the shell CSS was dead weight in the shipped sheet; the flip needs its position rule.
+- Review: #64 P1, P4.
+
+### `src/styles/lumen-tokens.css`
+- What: raised the `--{s}-border` alphas so a banner border is at least 3:1 against its own `--{s}-subtle` fill as well as against the page outside: light warning 0.75 to 0.8, danger 0.6 to 0.65, info 0.7 to 0.75; dark success and warning 0.45 to 0.55, danger 0.6 to 0.75, info 0.55 to 0.65. Each changed line keeps the old value in a comment.
+- Why: the inner edge measured 2.56:1 (dark success on raised) and 2.80:1 (light danger), below WCAG 1.4.11. Minimums are now 3.03:1 inside and 3.13:1 outside.
+- Review: #64 P2.
 
 ### `__tests__/ui-disabled.test.ts`
 - What: the disabled+selected segmented colour is resolved through the same specificity/source-order cascade as the cursor checks, with controls for the selected and plain-disabled cases.
@@ -67,7 +88,9 @@ Upstream may want these fixes too; when re-vendoring, re-apply or drop an entry 
 ### `__tests__/lumen-tokens.contrast.test.ts`
 - What: the status-border boundary check composites the translucent border over `--{s}-subtle` over the page surface and compares it with the surface outside the banner, for surface, canvas and raised.
 - Why: it composited the border over the bare surface, but a banner paints its fill under the border. The corrected model passes (minimum 3.04:1); no token changed.
-- Review: C15.
+- What (#64): adds the inner-side check, the same composited edge against the banner's own fill (`--{s}-subtle` over each base), which must also be at least 3:1.
+- Why (#64): the outer check alone passed borders that were 2.56:1 against the fill they enclose; `lumen-tokens.css` was raised to meet both.
+- Review: C15; #64 P2.
 
 ### `__tests__/ui-motion.test.ts`
 - What: also parses `toast.css`: every `animation` / `transition` rule there must be set to `none` under `prefers-reduced-motion: reduce`.

@@ -1,4 +1,4 @@
-import { useEffect, useCallback, useState } from 'react';
+import { useEffect, useCallback, useRef } from 'react';
 import { ControlBar } from './components/ControlBar';
 import { TranscriptionPanel } from './components/TranscriptionPanel';
 import { RecordButton } from './components/RecordButton';
@@ -11,14 +11,28 @@ import { KeyboardHelp } from './components/KeyboardHelp';
 import { useAppStore } from './stores/appStore';
 import { useAudioRecorder } from './hooks/useAudioRecorder';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
+import { noticeTone } from './lib/noticeTone';
+import { ToastProvider, useToast } from './ui';
 
+/**
+ * The toast live regions (ui/Toast) mount here rather than in main.tsx, so every render
+ * of <App /> (the tests mount it directly) has them (issue #64).
+ */
 function App(): JSX.Element {
+  return (
+    <ToastProvider>
+      <AppContent />
+    </ToastProvider>
+  );
+}
+
+function AppContent(): JSX.Element {
   const {
     isRecording, recordingStatus, requestRecordToggle, appendTranscript, selectedDevice,
     backendReady, backendStatus, setBackendReady, setBackendStatus, setBackendInfo,
-    backendProgress, trainingModeEnabled,
+    backendProgress, trainingModeEnabled, recorderNotice,
   } = useAppStore();
-  const [recordError, setRecordError] = useState<string | null>(null);
+  const { showToast } = useToast();
 
   const { startRecording, stopRecording, audioLevel, error: transcriptionError, clearError } = useAudioRecorder({
     onTranscription: (text) => appendTranscript(text)
@@ -26,10 +40,30 @@ function App(): JSX.Element {
 
   useKeyboardShortcuts();
 
+  // Notices render as toasts (issue #64). An error stays until the user dismisses it: a
+  // clinician who looked away must still see "Transcription failed". The recorder's error
+  // is handed to its toast and cleared at once, so the same failure happening again (after
+  // a dismissal, or after a new start cleared it) is shown again.
+  const clearErrorRef = useRef(clearError);
+  clearErrorRef.current = clearError;
+  useEffect(() => {
+    if (!transcriptionError) return;
+    showToast(transcriptionError, 'error', { persistent: true });
+    clearErrorRef.current();
+  }, [transcriptionError, showToast]);
+
+  // Recorder notices: a dropped window or a disconnected microphone is an error
+  // (persistent); the rest are information that auto-dismisses. Every new notice is shown
+  // (a repeat of a toast that is still showing restarts its timer).
+  useEffect(() => {
+    if (!recorderNotice) return;
+    const tone = noticeTone(recorderNotice);
+    showToast(recorderNotice.text, tone, { persistent: tone === 'error' });
+  }, [recorderNotice, showToast]);
+
   const recordingBusy = recordingStatus === 'starting' || recordingStatus === 'stopping';
 
   const handleRecordToggle = useCallback(async () => {
-    setRecordError(null);
     // #74: Space reaches here too, so apply the button's start rules (engine
     // ready, Training Mode off) from fresh state. Stopping an active
     // recording is always allowed.
@@ -49,11 +83,11 @@ function App(): JSX.Element {
       console.error('Recording toggle failed:', err);
       // Store writes belong to the recorder's own generation (a superseded
       // start's failure must not touch a newer start's state) — surface the
-      // failure inline only (no blocking dialog) so it is visible,
-      // dismissible, and screen-reader announced.
-      setRecordError(`Recording failed: ${err instanceof Error ? err.message : 'Unknown error'}`);
+      // failure as a persistent error toast (no blocking dialog) so it is
+      // visible until dismissed and announced by the assertive region.
+      showToast(`Recording failed: ${err instanceof Error ? err.message : 'Unknown error'}`, 'error', { persistent: true });
     }
-  }, [selectedDevice, requestRecordToggle, startRecording, stopRecording]);
+  }, [selectedDevice, requestRecordToggle, startRecording, stopRecording, showToast]);
 
   // Listen for keyboard shortcut event
   useEffect(() => {
@@ -130,49 +164,14 @@ function App(): JSX.Element {
         />
       )}
 
+      {/* Stacking (tailwind.config.js zIndex, pinned by c7n-stacking-lumen.test.tsx):
+          in-page tiers content < chrome < control, all below the Lumen overlay layers
+          (loading gate at contained 200, dialogs 1000, toasts 1200). */}
       <div className="grid grid-rows-[auto_1fr_auto] h-screen bg-background overflow-hidden text-text-primary font-sans">
         {/* Header */}
-        <div className="p-4 z-10">
+        <div className="p-4 z-content">
           <ControlBar />
         </div>
-
-        {/* Transcription backend errors (e.g. PATH_OUTSIDE_SANDBOX) — visible, accessible */}
-        {transcriptionError && (
-          <div
-            role="alert"
-            aria-live="assertive"
-            className="mx-4 mb-2 p-3 rounded border border-error bg-error/10 text-error flex items-start gap-3"
-          >
-            <span className="flex-1 text-sm">{transcriptionError}</span>
-            <button
-              type="button"
-              aria-label="Dismiss transcription error"
-              onClick={clearError}
-              className="text-error hover:opacity-70"
-            >
-              ×
-            </button>
-          </div>
-        )}
-
-        {/* Recording control errors (e.g. microphone failures) — inline, accessible */}
-        {recordError && (
-          <div
-            role="alert"
-            aria-live="assertive"
-            className="mx-4 mb-2 p-3 rounded border border-error bg-error/10 text-error flex items-start gap-3"
-          >
-            <span className="flex-1 text-sm">{recordError}</span>
-            <button
-              type="button"
-              aria-label="Dismiss recording error"
-              onClick={() => setRecordError(null)}
-              className="text-error hover:opacity-70"
-            >
-              ×
-            </button>
-          </div>
-        )}
 
         {/* Main Content */}
         <main className="relative min-h-0 p-4 overflow-hidden">
@@ -181,13 +180,13 @@ function App(): JSX.Element {
         </main>
 
         {/* Footer */}
-        <div className="z-40">
+        <div className="z-chrome">
           <StatusBar />
         </div>
 
         {/* Full-width audio visualizer strip above record button.
             bottom-24 (96px) = the record button's top edge: bottom-8 (32px) + 64px height. */}
-        <div className="absolute bottom-24 left-0 right-0 px-8 pointer-events-none z-40">
+        <div className="absolute bottom-24 left-0 right-0 px-8 pointer-events-none z-chrome">
           <AudioVisualizer
             level={audioLevel}
             isRecording={isRecording}
@@ -199,7 +198,7 @@ function App(): JSX.Element {
         {/* Floating Record Button — click-inert while the backend is not ready
             or Training Mode overlays it (affordance stays visible). */}
         <div
-          className={`absolute bottom-8 left-1/2 -translate-x-1/2 z-50${
+          className={`absolute bottom-8 left-1/2 -translate-x-1/2 z-control${
             !backendReady || trainingModeEnabled ? ' pointer-events-none opacity-50' : ''
           }`}
         >
@@ -210,7 +209,7 @@ function App(): JSX.Element {
           />
         </div>
 
-        {/* Overlays */}
+        {/* Overlays (ui/Dialog, portaled to <body>) */}
         <SettingsPanel />
         <KeyboardHelp />
       </div>

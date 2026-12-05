@@ -198,6 +198,13 @@ describe('lumen token contrast (WCAG 2.x relative luminance)', () => {
             const edge = blend(parseColor(resolveValue(theme, `--${s}-border`)), fill);
             expect(ratio(edge, color(theme, base))).toBeGreaterThanOrEqual(3);
           });
+          // The inner side of the same edge: against the banner's own fill (omsat#64; the
+          // notices toast is a Banner on --bg-raised).
+          check(theme, `--${s}-border edge (over --${s}-subtle over ${base}) vs that fill >= 3`, () => {
+            const fill = color(theme, `--${s}-subtle`, base);
+            const edge = blend(parseColor(resolveValue(theme, `--${s}-border`)), fill);
+            expect(ratio(edge, fill)).toBeGreaterThanOrEqual(3);
+          });
         }
       }
 

@@ -1,0 +1,17 @@
+/* RecordButton pulse (issue #64): box-shadow only (a transform here would override the
+   button's hover:scale-105 / active:scale-95), component-scoped, timed with the Lumen motion tokens
+   (5 x --dur-slow = 1.6 s per cycle) and the danger token, no color literal. */
+@keyframes omsat-record-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--danger) 55%, transparent); }
+  50% { box-shadow: 0 0 0 14px color-mix(in srgb, var(--danger) 0%, transparent); }
+}
+
+.omsat-record-pulse {
+  animation: omsat-record-pulse calc(var(--dur-slow) * 5) var(--ease-standard) infinite;
+}
+
+/* --dur-slow collapses to ~0 under reduced motion, which would make an infinite animation
+   flicker: switch it off outright (the stop icon and the elapsed time stay). */
+@media (prefers-reduced-motion: reduce) {
+  .omsat-record-pulse { animation: none; }
+}

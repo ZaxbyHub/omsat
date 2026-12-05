@@ -27,7 +27,8 @@ jobs:
       matrix:
         os: [windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    # 20: the windows leg also installs Chromium and runs the visual smoke (issue #64).
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: radiology-electron
@@ -71,6 +72,25 @@ jobs:
           name: startup-netlog-${{ matrix.os }}
           path: ${{ runner.temp }}/netlog/
           if-no-files-found: ignore
+      - name: Visual smoke (Lumen re-skin, win32 pixel baselines)
+        # Issue #64 AC6: the production renderer built above, served from 127.0.0.1 with
+        # the electronAPI stub seam, compared against e2e/visual/__screenshots__/win32.
+        # Downloading the browser is build-time tooling like npm ci; the app itself never
+        # touches the network, and the smoke fails on any off-loopback request. Pixel
+        # baselines are Windows-only: ubuntu runs no pixel checks.
+        if: runner.os == 'Windows'
+        run: |
+          npx playwright install chromium
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node e2e/visual/run-smoke.mjs
+      - name: Upload visual smoke diffs on failure
+        if: failure() && runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: visual-smoke-results
+          path: radiology-electron/e2e/visual/.results/
+          if-no-files-found: ignore
+          include-hidden-files: true
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@v4

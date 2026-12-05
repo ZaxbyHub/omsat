@@ -1,4 +1,4 @@
-/* VENDORED-FROM trainingapp@ce6b7c6 */
+/* VENDORED-FROM trainingapp@ce6b7c6 (patched: see PATCHES.md) */
 import {
   createContext,
   useCallback,
@@ -27,10 +27,20 @@ export interface Toast {
   nonce: number;
   /** Set once the toast is fading out: it no longer counts as a duplicate. */
   exiting?: boolean;
+  /** No auto-dismiss timer and never dropped by the MAX_TOASTS cap: only the user removes it. */
+  persistent?: boolean;
+}
+
+export interface ToastOptions {
+  /**
+   * Default false. true: the toast stays until the user dismisses it (no timer, and the
+   * MAX_TOASTS cap never drops it). For errors a user who looked away must still see.
+   */
+  persistent?: boolean;
 }
 
 export interface ToastContextValue {
-  showToast: (message: string, type: ToastTone) => void;
+  showToast: (message: string, type: ToastTone, options?: ToastOptions) => void;
 }
 
 const ToastContext = createContext<ToastContextValue | undefined>(undefined);
@@ -53,12 +63,14 @@ function prefersReducedMotion(): boolean {
  * registered them before any message is inserted; toasts are added to and removed from
  * those regions and carry no live role of their own (nested live roles would be
  * announced twice). aria-atomic is false so adding one toast does not re-announce the
- * ones already showing. Auto-dismiss pauses while a toast is hovered or holds focus.
+ * ones already showing. Auto-dismiss pauses while a toast is hovered or holds focus; a
+ * `persistent` toast has no auto-dismiss at all and stays until its dismiss button is used.
  *
  * Order is per region (status first, then alert), not chronological: the two live
  * regions are what make polite and assertive announcements work, so a new error always
  * renders below older success/info toasts. At most MAX_TOASTS show at once (oldest
- * dropped) and an identical message+type already showing is not added again. The
+ * non-persistent dropped; persistent toasts are never dropped) and an identical
+ * message+type already showing is not added again. The
  * viewport is portaled to document.body so no ancestor stacking context can bury it.
  */
 export function ToastProvider({ children }: { children: ReactNode }) {
@@ -72,17 +84,26 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   // strand focus on the document body.
   const returnFocusRef = useRef<HTMLElement | null>(null);
 
-  const showToast = useCallback((message: string, type: ToastTone) => {
+  const showToast = useCallback((message: string, type: ToastTone, options?: ToastOptions) => {
+    const persistent = options?.persistent === true;
     const prev = toastsRef.current;
     let next: Toast[];
     const same = (t: Toast) => !t.exiting && t.message === message && t.type === type;
     if (prev.some(same)) {
-      // A repeat stays visible for a full duration instead of vanishing on the old timer.
-      next = prev.map((t) => (same(t) ? { ...t, nonce: t.nonce + 1 } : t));
+      // A repeat stays visible for a full duration instead of vanishing on the old timer;
+      // a persistent repeat makes the showing toast persistent.
+      next = prev.map((t) => (same(t) ? { ...t, nonce: t.nonce + 1, persistent: t.persistent || persistent } : t));
     } else {
-      next = [...prev, { id: `toast-${nextId.current++}`, message, type, nonce: 0 }];
-      const dropped = next.slice(0, -MAX_TOASTS);
-      next = next.slice(-MAX_TOASTS);
+      next = [...prev, { id: `toast-${nextId.current++}`, message, type, nonce: 0, persistent }];
+      // Over the cap, drop the oldest toast that is neither persistent nor the one just
+      // added. When every older toast is persistent the list exceeds the cap instead (the
+      // viewport scrolls, so every dismiss stays reachable).
+      const dropped: Toast[] = [];
+      while (next.length > MAX_TOASTS) {
+        const at = next.findIndex((t, i) => !t.persistent && i < next.length - 1);
+        if (at === -1) break;
+        dropped.push(...next.splice(at, 1));
+      }
       // A dropped toast that holds focus would strand it on <body>: hand it to a survivor.
       for (const d of dropped) {
         const el = viewportRef.current?.querySelector<HTMLElement>(`[data-toast-id="${d.id}"]`);
@@ -199,21 +220,24 @@ function ToastItem({ toast, onRemove, onExiting, onFocusEntered }: ToastItemProp
   }, []);
 
   const resume = useCallback(() => {
+    if (toast.persistent) return;
     if (hovered.current || focused.current || dismissTimer.current !== null || leavingRef.current) return;
     start(remaining.current);
-  }, [start]);
+  }, [start, toast.persistent]);
 
   // Mount, and again whenever an identical toast is shown (nonce bump): a full duration
-  // from now, still paused while hovered or focused.
+  // from now, still paused while hovered or focused. A persistent toast never starts one
+  // (and a running timer is cancelled when a repeat makes the toast persistent).
   useEffect(() => {
     if (leavingRef.current) return;
     if (dismissTimer.current) clearTimeout(dismissTimer.current);
     dismissTimer.current = null;
+    if (toast.persistent) return;
     remaining.current = TOAST_DURATION_MS;
     // A cursor already resting where the toast appears fires no mouseenter until it moves.
     if (itemRef.current?.matches(':hover')) hovered.current = true;
     if (!hovered.current && !focused.current) start(TOAST_DURATION_MS);
-  }, [start, toast.nonce]);
+  }, [start, toast.nonce, toast.persistent]);
 
   useEffect(
     () => () => {

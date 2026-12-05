@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { useAppStore } from '../stores/appStore';
 import { isIpcFailure } from '../lib/ipcResult';
 import { spokenKey, splitEdgePunctuation } from '../lib/vocabKey';
-import { Button } from './common/Button';
+import { Banner, Button, TextInput } from '../ui';
 
 interface VocabularyCorrection {
   spoken: string;
@@ -208,8 +208,8 @@ export function TrainingMode() {
           onClick={() => handleWordClick(word, occurrence)}
           className={`
             cursor-pointer rounded px-0.5 transition-colors duration-150
-            hover:bg-accent-record/20
-            ${isActive ? 'bg-accent-record/40 ring-1 ring-accent-record' : ''}
+            hover:bg-danger-subtle
+            ${isActive ? 'bg-danger-subtle ring-2 ring-accent-record' : ''}
             ${hasCorrection ? 'border-b-2 border-accent-record' : ''}
           `}
           title={hasCorrection ? 'Has correction' : 'Click to correct'}
@@ -225,14 +225,14 @@ export function TrainingMode() {
   }
 
   return (
-    <div className="absolute inset-0 bg-background z-20 flex h-full">
+    <div className="absolute inset-0 bg-background z-content flex h-full">
       {/* Main transcript area */}
       <div className="flex-1 flex flex-col min-h-0 bg-background">
         <div className="flex items-center justify-between p-4 bg-surface border-b border-border-color">
           <h2 className="text-lg font-semibold text-text-primary">Training Mode</h2>
           <Button
             variant="ghost"
-            size="small"
+            size="sm"
             onClick={() => setTrainingModeEnabled(false)}
           >
             Exit Training Mode
@@ -257,15 +257,14 @@ export function TrainingMode() {
           <div className="p-4 bg-surface border-t border-border-color">
             <form onSubmit={handleSubmitCorrection} className="flex items-center gap-3">
               <div className="flex-1">
-                <label className="text-xs text-text-secondary block mb-1">
+                <label htmlFor="training-correction-input" className="text-xs text-text-secondary block mb-1">
                   Correct "{activeWord.text}" to:
                 </label>
-                <input
-                  type="text"
+                <TextInput
+                  id="training-correction-input"
                   value={correctionInput}
                   onChange={(e) => setCorrectionInput(e.target.value)}
                   placeholder="Enter correct spelling..."
-                  className="w-full px-3 py-2 bg-background border border-border-color rounded text-text-primary placeholder-text-secondary focus:outline-none focus:ring-1 focus:ring-accent-record"
                   autoFocus
                 />
               </div>
@@ -273,7 +272,7 @@ export function TrainingMode() {
                 <Button
                   type="button"
                   variant="ghost"
-                  size="small"
+                  size="sm"
                   onClick={handleCancelCorrection}
                   disabled={isSubmitting}
                 >
@@ -282,7 +281,7 @@ export function TrainingMode() {
                 <Button
                   type="submit"
                   variant="primary"
-                  size="small"
+                  size="sm"
                   disabled={!correctionInput.trim() || isSubmitting}
                 >
                   {isSubmitting ? 'Saving...' : 'Save'}
@@ -298,9 +297,7 @@ export function TrainingMode() {
         <div className="p-4 border-b border-border-color">
           <h3 className="text-base font-semibold text-text-primary mb-2">Vocabulary Corrections</h3>
           {vocabError ? (
-            <p role="alert" aria-live="polite" className="text-sm text-error">
-              {vocabError}
-            </p>
+            <Banner tone="danger">{vocabError}</Banner>
           ) : (
             <p className="text-sm text-text-secondary">
               {corrections.length} correction(s)
@@ -317,7 +314,7 @@ export function TrainingMode() {
             corrections.map((correction) => (
               <div
                 key={correction.spoken}
-                className="p-3 mb-2 bg-background rounded-lg border border-border-color"
+                className="p-3 mb-2 bg-sunken rounded-card border border-border-color"
               >
                 <div className="flex justify-between items-start mb-1">
                   <span className="text-sm font-medium text-text-primary">
@@ -325,9 +322,10 @@ export function TrainingMode() {
                   </span>
                   <Button
                     variant="ghost"
-                    size="small"
+                    size="sm"
                     onClick={() => handleDeleteCorrection(correction.spoken)}
                     title="Delete correction"
+                    aria-label={`Delete correction for ${correction.spoken}`}
                   >
                     ×
                   </Button>
@@ -342,13 +340,14 @@ export function TrainingMode() {
 
         {/* Manual edit textarea at bottom */}
         <div className="p-4 border-t border-border-color">
-          <label className="text-xs text-text-secondary block mb-2">
+          <label htmlFor="training-manual-edit" className="text-xs text-text-secondary block mb-2">
             Manual Edit (Full Transcript)
           </label>
           <textarea
+            id="training-manual-edit"
             value={transcript}
             onChange={(e) => handleTranscriptChange(e.target.value)}
-            className="w-full h-24 px-3 py-2 bg-background border border-border-color rounded text-text-primary text-sm resize-none focus:outline-none focus:ring-1 focus:ring-accent-record"
+            className="ui-input ui-focusable h-24 py-2 text-sm resize-none"
             placeholder="Edit full transcript..."
           />
         </div>

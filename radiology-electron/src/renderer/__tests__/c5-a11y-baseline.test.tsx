@@ -6,8 +6,9 @@
  * (2) REAL StatusBar: role="status" + aria-live="polite" (prefix `C5: StatusBar`).
  * (3) REAL TranscriptionPanel: the transcript textarea must have an
  *     accessible name (prefix `C5: textarea`).
- * (4) REAL App with the recorder hook mocked to an error string: an inline
- *     role="alert" banner contains the error text (prefix `C5: banner`).
+ * (4) REAL App with the recorder hook mocked to an error string: the
+ *     role="alert" region (since issue #64 the assertive region of the error
+ *     toast) contains the error text (prefix `C5: banner`).
  *     Sub-check (4) may already pass at base; (1)-(3) must fail there.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -129,14 +130,14 @@ describe('C5 (AC5): renderer a11y baseline', () => {
     ).toBe(true);
   });
 
-  it('(4) recorder errors render in the inline role=alert banner', async () => {
+  it('(4) recorder errors render in the role=alert error toast', async () => {
     mockRecorder.error = 'Recording failed: microphone permission denied';
     render(<App />);
     await waitFor(() => {
       const banner = screen.queryByRole('alert');
       expect(
         banner !== null,
-        'C5: banner — App must render an inline role=alert banner for recorder errors (no window.alert)'
+        'C5: banner — App must render a role=alert region for recorder errors (no window.alert)'
       ).toBe(true);
       expect(
         (banner as HTMLElement).textContent || '',

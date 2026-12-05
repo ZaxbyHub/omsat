@@ -1,10 +1,21 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useAppStore } from '../stores/appStore';
 import { useAudioDevices } from '../hooks/useAudioDevices';
-import { useModalA11y } from '../hooks/useModalA11y';
-import { Button } from './common/Button';
 import { isIpcFailure } from '../lib/ipcResult';
+import { Banner, Button, Checkbox, Dialog, KeyValueList, Select, TextInput } from '../ui';
+import './SettingsPanel.css';
 
+/**
+ * A ui/Dialog (issue #64), adopted together with KeyboardHelp: the overlay stack owns
+ * Escape while it is open (capture phase), so the key closes Settings and never reaches
+ * the app's clear-arm shortcut (c10n-dialog-escape.test.tsx). Focus opens on the Close
+ * button (as the old header close did), so a habitual Space or arrow key cannot change a
+ * setting, and returns to the opener on close. Only the body scrolls (SettingsPanel.css), so
+ * the title and Close stay in view in the 900x650 window.
+ *
+ * Section headings stay single-line <h3> elements: the docs-truth gate
+ * (scripts/check-doc-truth.sh P19) reads them as the valid `Settings -> <section>` names.
+ */
 export function SettingsPanel() {
   const {
     settingsOpen, setSettingsOpen, trainingModeEnabled, setTrainingModeEnabled, highpassHz, setHighpassHz,
@@ -20,7 +31,7 @@ export function SettingsPanel() {
   const [restarting, setRestarting] = useState(false);
   const [restartOutcome, setRestartOutcome] = useState<{ ok: boolean; text: string } | null>(null);
   const restartingRef = useRef(false);
-  const dialogRef = useModalA11y(settingsOpen, () => setSettingsOpen(false));
+  const closeRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     async function fetchBackendInfo() {
@@ -95,191 +106,150 @@ export function SettingsPanel() {
     handleDeviceChange(e.target.value || null);
   };
 
-  if (!settingsOpen) {
-    return null;
-  }
+  const sectionHeading = 'text-sm font-semibold text-text-primary mb-3';
+  const help = 'text-xs text-text-tertiary';
 
   return (
-    <div className="fixed inset-0 z-[70] flex items-center justify-center">
-      {/* Backdrop */}
-      <div
-        className="absolute inset-0 bg-black bg-opacity-60 backdrop-blur-sm transition-opacity duration-200"
-        onClick={handleClose}
-      />
+    <Dialog
+      open={settingsOpen}
+      onClose={handleClose}
+      title="Settings"
+      className="omsat-settings-dialog"
+      initialFocus={closeRef}
+      footer={
+        <Button ref={closeRef} variant="secondary" onClick={handleClose} className="w-full">
+          Close
+        </Button>
+      }
+    >
+      <div className="space-y-6">
+        {/* Audio Device Section */}
+        <section>
+          <h3 className={sectionHeading}>Audio Device</h3>
+          <div className="space-y-2">
+            {deviceError && <Banner tone="danger">{deviceError}</Banner>}
+            {deviceNotice && <Banner tone="info">{deviceNotice}</Banner>}
+            <Select
+              value={selectedDevice || ''}
+              onChange={handleDeviceSelect}
+              aria-label="Audio device"
+            >
+              <option value="">Default Device</option>
+              {devices.map((device) => (
+                <option key={device.deviceId} value={device.deviceId}>
+                  {device.label || `Device ${device.deviceId.slice(0, 5)}...`}
+                </option>
+              ))}
+            </Select>
+            <p className={help}>Applies to the next recording</p>
+          </div>
+        </section>
 
-      {/* Settings Panel */}
-      <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-label="Settings"
-        className="relative w-96 bg-surface rounded-xl shadow-lg border border-border-color overflow-hidden transform transition-transform duration-200"
-      >
-        {/* Header */}
-        <div className="px-6 py-4 border-b border-border-color flex items-center justify-between">
-          <h2 className="text-lg font-semibold text-text-primary">Settings</h2>
-          <Button variant="ghost" size="small" onClick={handleClose}>
-            ✕
-          </Button>
-        </div>
+        {/* Audio Input Processing — the high-pass cutoff is a real setting
+            (issue #18, LOW-17); the value is applied when the next
+            recording opens its capture graph. */}
+        <section>
+          <h3 className={sectionHeading}>Audio Input Processing</h3>
+          <div className="space-y-2">
+            <label htmlFor="highpass-input" className="text-text-primary text-sm block">
+              High-pass filter cutoff (Hz)
+            </label>
+            <TextInput
+              id="highpass-input"
+              type="number"
+              min={50}
+              max={500}
+              step={10}
+              value={highpassHz}
+              onChange={(e) => setHighpassHz(Number(e.target.value))}
+              aria-describedby="highpass-help"
+            />
+            <p id="highpass-help" className={help}>
+              Removes low-frequency rumble before transcription. Applies to the next recording. Default 100 Hz.
+            </p>
+          </div>
+        </section>
 
-        {/* Scrollable Content */}
-        <div className="max-h-[calc(100vh-8rem)] overflow-y-auto p-6 space-y-6">
-          {/* Audio Device Section */}
-          <section>
-            <h3 className="text-sm font-semibold text-text-primary mb-3">Audio Device</h3>
-            <div className="space-y-2">
-              {deviceError && (
-                <p role="alert" aria-live="polite" className="text-xs text-error">
-                  {deviceError}
-                </p>
-              )}
-              {deviceNotice && (
-                <p role="status" aria-live="polite" className="text-xs text-text-secondary">
-                  {deviceNotice}
-                </p>
-              )}
-              <select
-                value={selectedDevice || ''}
-                onChange={handleDeviceSelect}
-                aria-label="Audio device"
-                className="w-full bg-secondary text-text-primary px-4 py-2 rounded-lg border border-border-color focus:ring-2 focus:ring-primary focus:outline-none"
-              >
-                <option value="">Default Device</option>
-                {devices.map((device) => (
-                  <option key={device.deviceId} value={device.deviceId}>
-                    {device.label || `Device ${device.deviceId.slice(0, 5)}...`}
-                  </option>
-                ))}
-              </select>
-              <p className="text-xs text-text-secondary">Applies to the next recording</p>
-            </div>
-          </section>
+        {/* Decoding Section — the MedASR CTC worker is greedy-only, so this is
+            a fixed fact, not a preference the app could honor (issue #17). */}
+        <section>
+          <h3 className={sectionHeading}>Decoding</h3>
+          <div className="p-3 bg-sunken border border-border-color rounded-card">
+            <span className="text-text-primary text-sm font-medium block">
+              Decoding: greedy CTC (fastest, fixed for the MedASR model)
+            </span>
+            <span className="text-sm text-text-secondary">
+              Post-processing includes VAD filtering,
+              abbreviation expansion, and clinical spell correction.
+            </span>
+          </div>
+        </section>
 
-          {/* Audio Input Processing — the high-pass cutoff is a real setting
-              (issue #18, LOW-17); the value is applied when the next
-              recording opens its capture graph. */}
-          <section>
-            <h3 className="text-sm font-semibold text-text-primary mb-3">Audio Input Processing</h3>
-            <div className="space-y-2">
-              <label htmlFor="highpass-input" className="text-text-primary text-sm block">
-                High-pass filter cutoff (Hz)
-              </label>
-              <input
-                id="highpass-input"
-                type="number"
-                min={50}
-                max={500}
-                step={10}
-                value={highpassHz}
-                onChange={(e) => setHighpassHz(Number(e.target.value))}
-                aria-describedby="highpass-help"
-                className="w-full bg-secondary text-text-primary px-4 py-2 rounded-lg border border-border-color focus:ring-2 focus:ring-primary focus:outline-none"
-              />
-              <p id="highpass-help" className="text-xs text-text-secondary">
-                Removes low-frequency rumble before transcription. Applies to the next recording. Default 100 Hz.
-              </p>
-            </div>
-          </section>
+        {/* Training Mode Section */}
+        <section>
+          <h3 className={sectionHeading}>Training &amp; Vocabulary</h3>
+          {/* The label is JSX text, not a string prop: the docs-truth gate (P19) reads
+              control labels from JSX text, and the user guide names this one. */}
+          <Checkbox
+            checked={trainingModeEnabled}
+            onChange={(e) => setTrainingModeEnabled(e.target.checked)}
+            label={<>Enable Training Mode</>}
+            description="Click transcript words to correct errors and update vocabulary."
+          />
+        </section>
 
-          {/* Decoding Section — the MedASR CTC worker is greedy-only, so this is
-              a fixed fact, not a preference the app could honor (issue #17). */}
-          <section>
-            <h3 className="text-sm font-semibold text-text-primary mb-3">Decoding</h3>
-            <div className="p-3 bg-secondary rounded-lg">
-              <span className="text-text-primary font-medium block">
-                Decoding: greedy CTC (fastest, fixed for the MedASR model)
-              </span>
-              <span className="text-sm text-text-secondary">
-                Post-processing includes VAD filtering,
-                abbreviation expansion, and clinical spell correction.
-              </span>
-            </div>
-          </section>
-
-          {/* Training Mode Section */}
-          <section>
-            <h3 className="text-sm font-semibold text-text-primary mb-3">Training & Vocabulary</h3>
-            <div className="space-y-2">
-              <label className="flex items-center p-3 bg-secondary rounded-lg cursor-pointer hover:bg-opacity-80 transition-colors">
-                <input
-                  type="checkbox"
-                  checked={trainingModeEnabled}
-                  onChange={(e) => setTrainingModeEnabled(e.target.checked)}
-                  className="mr-3 h-5 w-5 text-primary focus:ring-primary rounded"
-                />
-                <div>
-                  <span className="text-text-primary font-medium block">Enable Training Mode</span>
-                  <span className="text-sm text-text-secondary">
-                    Click transcript words to correct errors and update vocabulary.
-                  </span>
-                </div>
-              </label>
-            </div>
-          </section>
-
-          {/* Engine Section — restart is available unless a recording is active (issue #74) */}
-          <section>
-            <h3 className="text-sm font-semibold text-text-primary mb-3">Engine</h3>
-            <div className="space-y-2">
-              <Button variant="secondary" onClick={handleRestartEngine} disabled={restarting || recordingActive} className="w-full">
-                Restart engine
-              </Button>
-              {recordingActive && (
-                <p className="text-xs text-text-secondary">Stop the recording to restart the engine.</p>
-              )}
-              <p className="text-xs text-text-secondary">
-                Stops and relaunches the transcription engine. Use this if transcription stops responding.
-              </p>
-              {restartOutcome && (
-                <p
-                  role="status"
-                  aria-live="polite"
-                  className={`text-xs ${restartOutcome.ok ? 'text-text-secondary' : 'text-error'}`}
-                >
-                  {restartOutcome.text}
-                </p>
-              )}
-            </div>
-          </section>
-
-          {/* Backend Info Section */}
-          <section>
-            <h3 className="text-sm font-semibold text-text-primary mb-3">Backend Information</h3>
-            {loading ? (
-              <div className="p-3 bg-secondary rounded-lg text-text-secondary">
-                Loading...
-              </div>
-            ) : backendInfo ? (
-              <div className="space-y-2 text-sm">
-                <div className="p-3 bg-secondary rounded-lg">
-                  <span className="text-text-secondary">Runtime:</span>{' '}
-                  <span className="text-text-primary font-mono">{backendInfo.runtime}</span>
-                </div>
-                <div className="p-3 bg-secondary rounded-lg">
-                  <span className="text-text-secondary">Device:</span>{' '}
-                  <span className="text-text-primary font-mono">{backendInfo.device}</span>
-                </div>
-                <div className="p-3 bg-secondary rounded-lg">
-                  <span className="text-text-secondary">Model:</span>{' '}
-                  <span className="text-text-primary font-mono">{backendInfo.model}</span>
-                </div>
-              </div>
-            ) : (
-              <div className="p-3 bg-secondary rounded-lg text-text-secondary">
-                Unable to load backend information
-              </div>
+        {/* Engine Section — restart is available unless a recording is active (issue #74) */}
+        <section>
+          <h3 className={sectionHeading}>Engine</h3>
+          <div className="space-y-2">
+            <Button
+              variant="secondary"
+              onClick={handleRestartEngine}
+              disabled={restarting || recordingActive}
+              className="w-full disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              Restart engine
+            </Button>
+            {recordingActive && (
+              <p className={help}>Stop the recording to restart the engine.</p>
             )}
-          </section>
-        </div>
+            <p className={help}>
+              Stops and relaunches the transcription engine. Use this if transcription stops responding.
+            </p>
+            {restartOutcome && (
+              <p
+                role="status"
+                aria-live="polite"
+                className={`text-xs ${restartOutcome.ok ? 'text-text-secondary' : 'text-error'}`}
+              >
+                {restartOutcome.text}
+              </p>
+            )}
+          </div>
+        </section>
 
-        {/* Footer */}
-        <div className="px-6 py-4 border-t border-border-color bg-secondary">
-          <Button variant="secondary" onClick={handleClose} className="w-full">
-            Close
-          </Button>
-        </div>
+        {/* Backend Info Section */}
+        <section>
+          <h3 className={sectionHeading}>Backend Information</h3>
+          {loading ? (
+            <div className="p-3 bg-sunken rounded-card text-text-secondary text-sm">
+              Loading...
+            </div>
+          ) : backendInfo ? (
+            <KeyValueList
+              items={[
+                { key: 'runtime', label: 'Runtime', value: <span className="font-mono">{backendInfo.runtime}</span> },
+                { key: 'device', label: 'Device', value: <span className="font-mono">{backendInfo.device}</span> },
+                { key: 'model', label: 'Model', value: <span className="font-mono">{backendInfo.model}</span> },
+              ]}
+            />
+          ) : (
+            <div className="p-3 bg-sunken rounded-card text-text-secondary text-sm">
+              Unable to load backend information
+            </div>
+          )}
+        </section>
       </div>
-    </div>
+    </Dialog>
   );
 }

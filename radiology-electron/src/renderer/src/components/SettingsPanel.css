@@ -1,0 +1,20 @@
+/* Settings dialog layout (issue #64). The Lumen dialog scrolls as one block, so in the
+   900x650 app window a tall Settings panel opened with focus on its footer Close button
+   scrolled the title and the first sections out of view. Here only the body scrolls: the
+   title and the Close button stay in view, and the body opens at its top. */
+.omsat-settings-dialog {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.omsat-settings-dialog > .ui-dialog__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  /* Room for the focus ring of a control at the edge of the scroll area. */
+  margin-inline: calc(-1 * var(--space-1));
+  padding-inline: var(--space-1);
+}
+.omsat-settings-dialog > .ui-dialog__footer {
+  flex: none;
+}
