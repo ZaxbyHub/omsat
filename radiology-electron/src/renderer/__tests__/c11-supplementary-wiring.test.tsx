@@ -441,8 +441,15 @@ describe('C11 supplementary (issue #17): wiring, inertness, render rate, splice,
     const { SettingsPanel: RealSettings } = await vi.importActual<typeof import('../src/components/SettingsPanel')>(
       '../src/components/SettingsPanel'
     );
+    // Settings reads the theme preference (issue #65): mount it under the provider from the
+    // same module graph (App mounts ThemeProvider above it).
+    const { ThemeProvider } = await vi.importActual<typeof import('../src/lib/theme')>('../src/lib/theme');
     storeMod.useAppStore.setState({ settingsOpen: true });
-    render(<RealSettings />);
+    render(
+      <ThemeProvider>
+        <RealSettings />
+      </ThemeProvider>
+    );
     const combo = screen.getByRole('combobox');
     expect(
       (combo.getAttribute('aria-label') || '').trim().length > 0,

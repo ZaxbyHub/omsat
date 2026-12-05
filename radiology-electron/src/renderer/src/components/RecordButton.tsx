@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { isVisualFreeze } from '../lib/visualFreeze';
 import './RecordButton.css';
 
 interface RecordButtonProps {
@@ -15,11 +16,13 @@ function formatElapsed(seconds: number): string {
 
 export function RecordButton({ recording, onClick, disabled }: RecordButtonProps) {
   const [elapsed, setElapsed] = useState(0);
+  // Visual-sweep seam (lib/visualFreeze.ts): the counter stays at 00:00.
+  const frozen = isVisualFreeze();
 
   useEffect(() => {
     let interval: NodeJS.Timeout | null = null;
 
-    if (recording) {
+    if (recording && !frozen) {
       interval = setInterval(() => setElapsed((prev) => prev + 1), 1000);
     } else {
       setElapsed(0);
@@ -30,13 +33,16 @@ export function RecordButton({ recording, onClick, disabled }: RecordButtonProps
         clearInterval(interval);
       }
     };
-  }, [recording]);
+  }, [recording, frozen]);
 
   // Lumen colors: the idle button is the accent fill, recording is the danger fill,
   // each with its on-fill foreground (>= 4.5:1, lumen-tokens.contrast.test.ts). The
   // recording pulse is component-scoped (RecordButton.css) and off under reduced motion.
+  // The elapsed label sits to the right of the button, out of flow (issue #65 sweep): below it,
+  // the label grew the bottom-anchored wrapper, so starting a recording lifted the button 20px
+  // into the visualizer strip. Now the button never moves between idle and recording.
   return (
-    <div className="flex flex-col items-center gap-1">
+    <div className="relative flex items-center justify-center">
       <button
         onClick={onClick}
         disabled={disabled}
@@ -78,7 +84,7 @@ export function RecordButton({ recording, onClick, disabled }: RecordButtonProps
       </button>
 
       {recording && (
-        <span className="text-xs text-accent-record font-mono tabular-nums select-none">
+        <span className="absolute left-full top-1/2 -translate-y-1/2 ml-3 text-xs text-accent-record font-mono tabular-nums select-none">
           {formatElapsed(elapsed)}
         </span>
       )}

@@ -27,6 +27,7 @@ vi.mock('../src/hooks/useAudioDevices', () => ({
 
 import { SettingsPanel } from '../src/components/SettingsPanel';
 import { KeyboardHelp } from '../src/components/KeyboardHelp';
+import { ThemeProvider } from '../src/lib/theme';
 
 function getDialog(): HTMLElement | null {
   return screen.queryByRole('dialog');
@@ -50,7 +51,8 @@ async function renderOpen(
       <button type="button" data-testid="opener">
         Opener
       </button>
-      {modal}
+      {/* SettingsPanel's Appearance section reads the theme context (issue #65), which App provides. */}
+      <ThemeProvider>{modal}</ThemeProvider>
     </>
   );
   const opener = utils.getByTestId('opener');

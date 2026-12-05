@@ -3,6 +3,14 @@
 @tailwind utilities;
 
 @layer base {
+  /* Native widgets (scrollbars, the select popup, number spinners, form autofill) follow the
+     theme (issue #65): without this they stay light on the dark theme. */
+  :root {
+    color-scheme: light;
+  }
+  [data-theme="dark"] {
+    color-scheme: dark;
+  }
   body {
     @apply bg-background text-text-primary;
     /* Lumen --font-sans ("Inter", "Segoe UI", system-ui, ...): the same stack, from the token sheet. */
