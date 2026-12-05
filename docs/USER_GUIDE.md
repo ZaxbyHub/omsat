@@ -157,7 +157,7 @@ Corrections are listed in the **Vocabulary Corrections** panel on the right, whe
 
 ## Settings
 
-Open Settings with the gear button in the header or press `Ctrl + ,`. The panel has six sections.
+Open Settings with the gear button in the header or press `Ctrl + ,`. The panel has seven sections.
 
 ### Audio Device
 
@@ -181,6 +181,12 @@ Capture always runs at a fixed 16 kHz; there is no sample-rate setting.
 
 - **Enable Training Mode** toggle — equivalent to pressing `F2`
 - See [Medical Vocabulary](#medical-vocabulary) for how corrections work
+
+### Appearance
+
+- **Theme:** Light, Dark, or System. In Settings → Appearance, select "Light", "Dark", or "System"
+- System follows the light or dark setting of Windows and changes with it while the app is open
+- The choice applies at once and is remembered the next time you start OMSAT-C; until you choose, the app uses Dark
 
 ### Engine
 

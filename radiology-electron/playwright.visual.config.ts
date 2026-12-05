@@ -24,6 +24,13 @@
  * or accent token, a moved or missing panel, a dialog or toast that does not render,
  * changes far more than 1%. A change confined to a 1px border or one short label can fit
  * under the budget; those are pinned by the jsdom specs (classes and tokens), not pixels.
+ *
+ * The whole-app sweep (issue #65: sweep.visual.ts, sweep-functional.visual.ts, sweep-lib.ts,
+ * manifest.json) runs under this same config but passes zero tolerance on every capture
+ * (maxDiffPixels 0, threshold 0) instead of the budget above, freezes the JavaScript
+ * animations through the data-visual-freeze seam rather than masking them, and covers both
+ * themes at three viewports. `node e2e/visual/run-smoke.mjs` runs the smoke only; `--all`
+ * adds the sweep. Runbook: e2e/visual/README.md.
  */
 import { defineConfig } from '@playwright/test';
 import { writeToneWav } from './e2e/visual/fake-audio';

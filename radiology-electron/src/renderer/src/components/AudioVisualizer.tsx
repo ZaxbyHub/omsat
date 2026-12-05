@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
 import { levelAmplitude, quantizeLevel } from '../lib/audioLevel';
+import { FROZEN_VISUALIZER, isVisualFreeze } from '../lib/visualFreeze';
 
 interface AudioVisualizerProps {
   level: number;
@@ -21,9 +22,11 @@ export function AudioVisualizer({ level, isRecording, width = 200, height = 60, 
   const animationRef = useRef<number | null>(null);
   const phaseRef = useRef(0);
   const phaseBandRef = useRef(0);
+  // Visual-sweep seam (lib/visualFreeze.ts): one canonical frame, no animation loop.
+  const frozen = isVisualFreeze();
 
   useEffect(() => {
-    if (isRecording) {
+    if (isRecording && !frozen) {
       const animate = () => {
         // The phase ALWAYS advances in the ref; state is committed only when
         // the band changes, so the wave travels at full speed while React
@@ -52,7 +55,7 @@ export function AudioVisualizer({ level, isRecording, width = 200, height = 60, 
         cancelAnimationFrame(animationRef.current);
       }
     };
-  }, [isRecording]);
+  }, [isRecording, frozen]);
 
   // Track the real container width so the viewBox matches the rendered
   // coordinate space instead of stretching a fixed 800-unit one.
@@ -69,8 +72,9 @@ export function AudioVisualizer({ level, isRecording, width = 200, height = 60, 
   }, [fullWidth, containerWidth]);
 
   const logicalWidth = fullWidth ? containerWidth : width;
-  const levelBand = quantizeLevel(level);
-  const phaseBand = Math.floor(phase / PHASE_BAND_WIDTH);
+  const shownLevel = frozen ? FROZEN_VISUALIZER.level : level;
+  const levelBand = quantizeLevel(shownLevel);
+  const phaseBand = Math.floor((frozen ? FROZEN_VISUALIZER.phase : phase) / PHASE_BAND_WIDTH);
 
   // Memoize BOTH polyline point strings on quantized inputs: in-band level
   // noise and sub-band phase drift must not rebuild the path (E-UI-001).
@@ -111,7 +115,7 @@ export function AudioVisualizer({ level, isRecording, width = 200, height = 60, 
           opacity={isRecording ? 0.8 : 0.3}
         />
         {/* Add a second wave for visual depth when recording */}
-        {isRecording && level > 20 && (
+        {isRecording && shownLevel > 20 && (
           <polyline
             points={paths.secondary}
             fill="none"

@@ -226,8 +226,10 @@ export function TrainingMode() {
 
   return (
     <div className="absolute inset-0 bg-background z-content flex h-full">
-      {/* Main transcript area */}
-      <div className="flex-1 flex flex-col min-h-0 bg-background">
+      {/* Main transcript area. pb-24 keeps the bottom 96px clear for the floating record button
+          (64px, plus its elapsed label while recording), which stays visible over this panel:
+          without it the button covered the correction form's Cancel button (issue #65 sweep). */}
+      <div className="flex-1 flex flex-col min-h-0 bg-background pb-24">
         <div className="flex items-center justify-between p-4 bg-surface border-b border-border-color">
           <h2 className="text-lg font-semibold text-text-primary">Training Mode</h2>
           <Button

@@ -2,7 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useAppStore } from '../stores/appStore';
 import { useAudioDevices } from '../hooks/useAudioDevices';
 import { isIpcFailure } from '../lib/ipcResult';
-import { Banner, Button, Checkbox, Dialog, KeyValueList, Select, TextInput } from '../ui';
+import { useTheme, type ThemePreference } from '../lib/theme';
+import { Banner, Button, Checkbox, Dialog, KeyValueList, SegmentedControl, Select, TextInput } from '../ui';
 import './SettingsPanel.css';
 
 /**
@@ -16,6 +17,12 @@ import './SettingsPanel.css';
  * Section headings stay single-line <h3> elements: the docs-truth gate
  * (scripts/check-doc-truth.sh P19) reads them as the valid `Settings -> <section>` names.
  */
+const THEME_OPTIONS: { value: ThemePreference; label: string; testId: string }[] = [
+  { value: 'light', label: 'Light', testId: 'theme-light' },
+  { value: 'dark', label: 'Dark', testId: 'theme-dark' },
+  { value: 'system', label: 'System', testId: 'theme-system' },
+];
+
 export function SettingsPanel() {
   const {
     settingsOpen, setSettingsOpen, trainingModeEnabled, setTrainingModeEnabled, highpassHz, setHighpassHz,
@@ -32,6 +39,7 @@ export function SettingsPanel() {
   const [restartOutcome, setRestartOutcome] = useState<{ ok: boolean; text: string } | null>(null);
   const restartingRef = useRef(false);
   const closeRef = useRef<HTMLButtonElement>(null);
+  const { preference, setPreference } = useTheme();
 
   useEffect(() => {
     async function fetchBackendInfo() {
@@ -196,6 +204,20 @@ export function SettingsPanel() {
             label={<>Enable Training Mode</>}
             description="Click transcript words to correct errors and update vocabulary."
           />
+        </section>
+
+        {/* Appearance (issue #65): the vendored SegmentedControl (native radios in a fieldset),
+            persisted by ThemeContext; System follows the OS light/dark setting. */}
+        <section>
+          <h3 className={sectionHeading}>Appearance</h3>
+          <SegmentedControl
+            legend="Theme"
+            hideLegend
+            options={THEME_OPTIONS}
+            value={preference}
+            onChange={(value) => setPreference(value as ThemePreference)}
+          />
+          <p className={`${help} mt-2`}>System follows the light or dark setting of Windows.</p>
         </section>
 
         {/* Engine Section — restart is available unless a recording is active (issue #74) */}

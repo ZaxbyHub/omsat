@@ -1,0 +1,31 @@
+{
+  "$comment": "Visual sweep state manifest (issue #65). The single source the sweep spec (sweep.visual.ts) iterates, verify-manifest.mjs checks and generate-gallery.mjs renders. Every state is captured full-page in both themes at each listed viewport (sweep/<state>--<theme>--<viewport>.png) and, at the default viewport, each listed element (sweep/<state>--<element>--<theme>.png). Edit here, then re-baseline and regenerate the gallery (e2e/visual/README.md).",
+  "platform": "win32",
+  "budgetBytes": 26214400,
+  "themes": ["dark", "light"],
+  "viewports": {
+    "min": { "width": 750, "height": 550, "note": "the BrowserWindow minimum (src/main/index.ts minWidth/minHeight)" },
+    "default": { "width": 900, "height": 650, "note": "the BrowserWindow default size" },
+    "wide": { "width": 1280, "height": 800, "note": "a maximised laptop window" }
+  },
+  "states": [
+    { "id": "idle", "title": "Idle: engine ready, empty transcript", "viewports": ["min", "default", "wide"], "elements": ["record-button", "status-bar", "control-bar"] },
+    { "id": "transcript-populated", "title": "Transcript populated", "viewports": ["min", "default", "wide"], "elements": ["transcript-panel"] },
+    { "id": "transcript-armed", "title": "New Session armed (Escape once): confirm to clear", "viewports": ["default"], "elements": [] },
+    { "id": "recording", "title": "Recording (frozen wave and timer)", "recording": true, "viewports": ["min", "default", "wide"], "elements": ["record-button"] },
+    { "id": "recording-draft", "title": "Recording with the live draft preview", "recording": true, "viewports": ["default"], "elements": [] },
+    { "id": "processing", "title": "Stopping: the final window is being transcribed", "recording": true, "viewports": ["default"], "elements": [] },
+    { "id": "dialog-over-recording", "title": "Settings opened over a recording", "recording": true, "viewports": ["default"], "elements": [] },
+    { "id": "toast-error", "title": "Error toast: a failed transcription stays until dismissed", "recording": true, "viewports": ["default"], "elements": [] },
+    { "id": "toast-info", "title": "Info toast (window pin failed), inside its 5 s window", "viewports": ["default"], "elements": [] },
+    { "id": "training-on", "title": "Training Mode on, no word selected", "viewports": ["default"], "elements": ["vocab-panel"] },
+    { "id": "training-active", "title": "Training Mode with a word selected (correction form)", "viewports": ["min", "default", "wide"], "elements": ["correction-form"] },
+    { "id": "training-vocab-error", "title": "Training Mode: vocabulary failed to load", "viewports": ["default"], "elements": [] },
+    { "id": "settings-top", "title": "Settings: top (stub device list selected)", "viewports": ["min", "default", "wide"], "elements": ["settings-audio-device", "settings-appearance"] },
+    { "id": "settings-bottom", "title": "Settings: scrolled to the end (engine, backend information)", "viewports": ["default"], "elements": [] },
+    { "id": "keyboard-help", "title": "Keyboard shortcuts dialog", "viewports": ["default"], "elements": [] },
+    { "id": "loading-initializing", "title": "Engine starting (loading gate)", "viewports": ["default"], "elements": ["status-bar"] },
+    { "id": "loading-progress", "title": "Engine loading with progress", "viewports": ["default"], "elements": [] },
+    { "id": "loading-error", "title": "Engine failed to start, with Retry", "viewports": ["default"], "elements": [] }
+  ]
+}

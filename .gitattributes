@@ -11,3 +11,7 @@ radiology-electron/data/vocabulary/abbreviations.json text eol=lf
 radiology-electron/data/vocabulary/radlex-core.json text eol=lf
 radiology-electron/data/vocabulary/hotwords.txt text eol=lf
 radiology-electron/data/vocabulary/clinical_lexicon.txt text eol=lf
+
+# The generated visual gallery (issue #65) is byte-deterministic LF output; pin it so the
+# CI freshness check (git diff --exit-code -- e2e/visual/gallery) compares the same bytes.
+radiology-electron/e2e/visual/gallery/README.md text eol=lf

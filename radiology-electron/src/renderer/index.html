@@ -1,5 +1,5 @@
 <!doctype html>
-<html data-theme="dark">
+<html lang="en" data-theme="dark">
   <head>
     <meta charset="UTF-8" />
     <title>OMSAT-C</title>
@@ -7,6 +7,10 @@
       http-equiv="Content-Security-Policy"
         content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob: mediastream:; connect-src 'self' blob: mediastream:; object-src 'none'; frame-src 'none';"
     />
+    <!-- Resolves the theme preference and sets data-theme before first paint (issue #65).
+         External same-origin file (src/renderer/public/), never inline: script-src 'self'.
+         The static data-theme="dark" above is the default it replaces. -->
+    <script src="/theme-bootstrap.js"></script>
   </head>
 
   <body>

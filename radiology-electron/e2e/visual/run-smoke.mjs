@@ -1,8 +1,9 @@
 #!/usr/bin/env node
-// Driver for the Windows visual smoke (issue #64, AC6). Run from radiology-electron/ after
-// `npm run build`:
-//   node e2e/visual/run-smoke.mjs                      compare against the committed baselines
-//   node e2e/visual/run-smoke.mjs --update-snapshots   re-record them (review the diff!)
+// Driver for the Windows visual smoke (issue #64, AC6) and the whole-app sweep (issue #65).
+// Run from radiology-electron/ after `npm run build`:
+//   node e2e/visual/run-smoke.mjs                      the fast 7-shot smoke (smoke.visual.ts)
+//   node e2e/visual/run-smoke.mjs --all                the smoke plus the sweep (every *.visual.ts)
+//   node e2e/visual/run-smoke.mjs --update-snapshots   re-record (review the diff! README.md)
 // Extra arguments are passed to `playwright test`. The browser comes from
 // `npx playwright install chromium` (dev / CI time); this driver never downloads anything.
 import { spawnSync } from 'node:child_process';
@@ -32,11 +33,18 @@ if (!readFileSync(shipped).equals(readFileSync(join(APP, 'src/renderer/src/ui/NO
   fail('out/renderer/licenses/lucide-NOTICE.md differs from src/renderer/src/ui/NOTICE.md');
 }
 
+// --all is ours, not Playwright's: without it only the smoke file runs (a file filter, so a
+// --grep the caller adds still narrows within it).
+const args = process.argv.slice(2);
+const all = args.includes('--all');
+const passThrough = args.filter((a) => a !== '--all');
+const fileFilter = all ? [] : ['e2e/visual/smoke\\.visual\\.ts$'];
+
 const require = createRequire(import.meta.url);
 const cli = join(dirname(require.resolve('@playwright/test/package.json')), 'cli.js');
 const result = spawnSync(
   process.execPath,
-  [cli, 'test', '--config', 'playwright.visual.config.ts', ...process.argv.slice(2)],
+  [cli, 'test', '--config', 'playwright.visual.config.ts', ...fileFilter, ...passThrough],
   { cwd: APP, stdio: 'inherit', env: { ...process.env, PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1' } }
 );
 if (result.error) fail(result.error.message);

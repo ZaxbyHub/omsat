@@ -13,16 +13,20 @@ import { useAudioRecorder } from './hooks/useAudioRecorder';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { noticeTone } from './lib/noticeTone';
 import { ToastProvider, useToast } from './ui';
+import { ThemeProvider } from './lib/theme';
 
 /**
  * The toast live regions (ui/Toast) mount here rather than in main.tsx, so every render
- * of <App /> (the tests mount it directly) has them (issue #64).
+ * of <App /> (the tests mount it directly) has them (issue #64). The theme provider (issue
+ * #65) wraps everything: Settings -> Appearance reads and sets it.
  */
 function App(): JSX.Element {
   return (
-    <ToastProvider>
-      <AppContent />
-    </ToastProvider>
+    <ThemeProvider>
+      <ToastProvider>
+        <AppContent />
+      </ToastProvider>
+    </ThemeProvider>
   );
 }
 
@@ -168,10 +172,11 @@ function AppContent(): JSX.Element {
           in-page tiers content < chrome < control, all below the Lumen overlay layers
           (loading gate at contained 200, dialogs 1000, toasts 1200). */}
       <div className="grid grid-rows-[auto_1fr_auto] h-screen bg-background overflow-hidden text-text-primary font-sans">
-        {/* Header */}
-        <div className="p-4 z-content">
+        {/* Header. header / main / footer and the named record-control region are the page's
+            landmarks, so every piece of content sits in one (axe "region", issue #65 sweep). */}
+        <header className="p-4 z-content">
           <ControlBar />
-        </div>
+        </header>
 
         {/* Main Content */}
         <main className="relative min-h-0 p-4 overflow-hidden">
@@ -180,13 +185,15 @@ function AppContent(): JSX.Element {
         </main>
 
         {/* Footer */}
-        <div className="z-chrome">
+        <footer className="z-chrome">
           <StatusBar />
-        </div>
+        </footer>
 
         {/* Full-width audio visualizer strip above record button.
-            bottom-24 (96px) = the record button's top edge: bottom-8 (32px) + 64px height. */}
-        <div className="absolute bottom-24 left-0 right-0 px-8 pointer-events-none z-chrome">
+            bottom-24 (96px) = the record button's top edge: bottom-8 (32px) + 64px height.
+            Hidden in Training Mode: its line ran across the correction form and the vocabulary
+            panel (issue #65 sweep; e2e/visual/sweep.visual.ts geometry). */}
+        <div className={`absolute bottom-24 left-0 right-0 px-8 pointer-events-none z-chrome${trainingModeEnabled ? ' hidden' : ''}`}>
           <AudioVisualizer
             level={audioLevel}
             isRecording={isRecording}
@@ -197,7 +204,8 @@ function AppContent(): JSX.Element {
 
         {/* Floating Record Button — click-inert while the backend is not ready
             or Training Mode overlays it (affordance stays visible). */}
-        <div
+        <section
+          aria-label="Recording"
           className={`absolute bottom-8 left-1/2 -translate-x-1/2 z-control${
             !backendReady || trainingModeEnabled ? ' pointer-events-none opacity-50' : ''
           }`}
@@ -207,7 +215,7 @@ function AppContent(): JSX.Element {
             onClick={handleRecordToggle}
             disabled={!backendReady || recordingBusy}
           />
-        </div>
+        </section>
 
         {/* Overlays (ui/Dialog, portaled to <body>) */}
         <SettingsPanel />
