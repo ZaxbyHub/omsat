@@ -147,16 +147,19 @@ describe('AC3: the Appearance control drives ThemeContext', () => {
       api = useTheme();
       return null;
     }
-    render(
-      <ThemeProvider>
-        <Probe />
-      </ThemeProvider>
-    );
-    act(() => api!.setPreference('light'));
-    expect(theme()).toBe('light');
-    act(() => api!.setPreference('system'));
-    expect(theme()).toBe('dark');
-    spy.mockRestore();
+    try {
+      render(
+        <ThemeProvider>
+          <Probe />
+        </ThemeProvider>
+      );
+      act(() => api!.setPreference('light'));
+      expect(theme()).toBe('light');
+      act(() => api!.setPreference('system'));
+      expect(theme()).toBe('dark');
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('stored System with no matchMedia mounts dark, agreeing with theme-bootstrap.js', () => {

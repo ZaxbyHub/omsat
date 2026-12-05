@@ -184,9 +184,11 @@ for (const vp of Object.keys(MANIFEST.viewports)) {
     // skip it, so lift that for this one probe: it checks stacking, not clickability.
     const topmost = await recordButton(page).evaluate((btn) => {
       const section = btn.closest('section');
+      const previous = section ? section.style.pointerEvents : '';
       if (section) section.style.pointerEvents = 'auto';
       const r = btn.getBoundingClientRect();
       const el = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      if (section) section.style.pointerEvents = previous;
       return el ? { inside: btn.contains(el), hit: `${el.tagName.toLowerCase()}.${el.className}` } : { inside: false, hit: 'none' };
     });
     expect(topmost.inside, `the element at the record button's centre is ${topmost.hit}, not the button`).toBe(true);
