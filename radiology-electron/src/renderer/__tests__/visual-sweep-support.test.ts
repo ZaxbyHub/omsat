@@ -7,7 +7,8 @@
  * committed gallery is what the generator writes today.
  */
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -119,6 +120,35 @@ describe('e2e/visual/verify-manifest.mjs', () => {
   it('reads PNG dimensions from IHDR and rejects non-PNG bytes', () => {
     expect(verify.pngSize(png(7, 3))).toEqual({ width: 7, height: 3 });
     expect(verify.pngSize(Buffer.from('not a png at all, just text bytes'))).toBeNull();
+  });
+
+  it('pngSize accepts only a complete chunk stream (not a 24-byte signature + IHDR prefix)', () => {
+    const whole = png(7, 3);
+    expect(verify.pngSize(whole)).toEqual({ width: 7, height: 3 });
+    expect(verify.pngSize(whole.subarray(0, 24)), 'signature + IHDR prefix').toBeNull();
+    expect(verify.pngSize(whole.subarray(0, whole.length - 20)), 'truncated mid-IDAT').toBeNull();
+    expect(verify.pngSize(whole.subarray(0, whole.length - 12)), 'IEND missing').toBeNull();
+    expect(verify.pngSize(whole.subarray(0, whole.length - 1)), 'IEND CRC cut short').toBeNull();
+    expect(verify.pngSize(Buffer.concat([whole, Buffer.from([0])])), 'bytes after IEND').toBeNull();
+    const flipped = Buffer.from(whole);
+    flipped[flipped.length - 20] ^= 0xff; // inside IDAT's CRC or data
+    expect(verify.pngSize(flipped), 'corrupt chunk (CRC)').toBeNull();
+    // IHDR first, IDAT required: the same chunks reordered or without pixel data are rejected.
+    const ihdrEnd = 8 + 25;
+    const idatEnd = whole.length - 12;
+    expect(verify.pngSize(Buffer.concat([whole.subarray(0, ihdrEnd), whole.subarray(idatEnd)])), 'no IDAT').toBeNull();
+    expect(verify.pngSize(Buffer.concat([whole.subarray(0, 8), whole.subarray(ihdrEnd)])), 'no IHDR').toBeNull();
+  });
+
+  it('reports a truncated baseline and one without IEND as not a PNG', () => {
+    const { dir, sweep } = fixture();
+    const whole = png(40, 30);
+    writeFileSync(join(sweep, 'idle--light--small.png'), whole.subarray(0, 24));
+    writeFileSync(join(sweep, 'idle--dark--small.png'), whole.subarray(0, whole.length - 12));
+    expect(verify.verifyManifest(dir).errors.sort()).toEqual([
+      'win32/sweep/idle--dark--small.png: not a PNG',
+      'win32/sweep/idle--light--small.png: not a PNG',
+    ]);
   });
 
   it('reports a missing baseline', () => {
@@ -234,6 +264,38 @@ describe('e2e/visual/generate-gallery.mjs', () => {
     const { dir, sweep } = fixture();
     rmSync(join(sweep, 'busy--dark--small.png'));
     expect(() => gallery.renderGallery(dir)).toThrow(/missing baseline win32\/sweep\/busy--dark--small\.png/);
+  });
+});
+
+describe('run as a script through a symlink or junction (the guard must not fail open)', () => {
+  /** A fixture whose two scripts are real files, plus a link to its directory. */
+  function linked(): { dir: string; sweep: string; link: string } {
+    const { dir, sweep } = fixture();
+    for (const f of ['verify-manifest.mjs', 'generate-gallery.mjs']) copyFileSync(join(VISUAL, f), join(dir, f));
+    const link = join(mkdtempSync(join(tmpdir(), 'omsat-sweep-link-')), 'visual');
+    dirs.push(dirname(link));
+    symlinkSync(dir, link, 'junction');
+    return { dir, sweep, link };
+  }
+  const node = (script: string) => spawnSync(process.execPath, [script], { encoding: 'utf8' });
+
+  it('verify-manifest.mjs run via a link verifies (OK) and fails (exit 1) on a missing baseline', () => {
+    const { sweep, link } = linked();
+    const ok = node(join(link, 'verify-manifest.mjs'));
+    expect(ok.stdout).toContain('verify-manifest: OK');
+    expect(ok.status).toBe(0);
+    rmSync(join(sweep, 'busy--light--small.png'));
+    const bad = node(join(link, 'verify-manifest.mjs'));
+    expect(bad.stderr).toContain('busy--light--small.png: missing');
+    expect(bad.status).toBe(1);
+  });
+
+  it('generate-gallery.mjs run via a link writes the gallery', () => {
+    const { dir, link } = linked();
+    const r = node(join(link, 'generate-gallery.mjs'));
+    expect(r.stdout).toContain('generate-gallery: wrote');
+    expect(r.status).toBe(0);
+    expect(existsSync(join(dir, 'gallery', 'README.md'))).toBe(true);
   });
 });
 

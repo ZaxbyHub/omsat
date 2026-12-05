@@ -179,7 +179,17 @@ for (const vp of Object.keys(MANIFEST.viewports)) {
     await expect(visualizerStrip(page)).toBeHidden();
     // The affordance stays visible (inert, half opacity) as in #64.
     await expect(recordButton(page)).toBeVisible();
-    // And it is the topmost thing at its own centre (nothing is drawn over it either).
+    // And it is the topmost thing at its own centre (nothing is drawn over it either). The
+    // section is click-inert in Training Mode (pointer-events: none), which makes hit testing
+    // skip it, so lift that for this one probe: it checks stacking, not clickability.
+    const topmost = await recordButton(page).evaluate((btn) => {
+      const section = btn.closest('section');
+      if (section) section.style.pointerEvents = 'auto';
+      const r = btn.getBoundingClientRect();
+      const el = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return el ? { inside: btn.contains(el), hit: `${el.tagName.toLowerCase()}.${el.className}` } : { inside: false, hit: 'none' };
+    });
+    expect(topmost.inside, `the element at the record button's centre is ${topmost.hit}, not the button`).toBe(true);
     const vocab = await box(page.locator('#training-manual-edit'));
     expect(intersects(vocab, button)).toBe(false);
   });

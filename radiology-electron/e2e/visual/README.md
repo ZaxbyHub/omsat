@@ -114,13 +114,15 @@ state drivers (`STATES` in `sweep-lib.ts`) name exactly the manifest's states.
   - `min` 750x550: the BrowserWindow minimum.
   - `default` 900x650: the BrowserWindow default.
   - `wide` 1280x800: a maximised laptop window.
-  - All three are used only where layout depends on width or height: idle, transcript, recording,
-    Training Mode with the form, and Settings. Dialogs, toasts and loading screens are captured at
-    the default size only, because their layout is the same at each size.
+  - All three viewports apply to 5 of the 18 states, the ones whose layout depends on width or
+    height: idle, transcript-populated, recording, training-active and settings-top. The other 13
+    states (dialogs, toasts, loading screens and the rest) are captured at the default viewport
+    only, because their layout is the same at each size.
 - **Elements.** Element shots are taken at the default viewport: the record button, status bar,
   control bar, transcript panel, vocabulary panel, correction form, and two Settings sections. They
   give a reviewer a close-up, and they localise a diff.
-- **Count.** 18 states, 56 full-page and 20 element shots: 76 PNGs, about 2.3 MB. The issue's
+- **Count.** 18 states, 56 full-page and 20 element shots: 76 sweep PNGs, about 2.1 MB (2,088,873 bytes); with the smoke
+  baselines all 83 PNGs under `win32/` are about 2.3 MB (2,321,302 bytes). The issue's
   target is about 40 to 80 shots.
 
 ### Tolerance and named exceptions
@@ -179,7 +181,8 @@ Windows only. `run-smoke.mjs` refuses to run on another OS. Playwright writes to
 
 The committed baselines stay within 25 MB in total, counting `__screenshots__/win32/`, smoke and
 sweep together. The limit is `budgetBytes` in `manifest.json`, and `verify-manifest.mjs` enforces
-it. Today they take about 2.5 MB.
+it. Today they take about 2.3 MB (2,321,302 bytes: the 76 sweep PNGs, 2,088,873 bytes, plus the 7 smoke
+baselines).
 
 ## CI
 

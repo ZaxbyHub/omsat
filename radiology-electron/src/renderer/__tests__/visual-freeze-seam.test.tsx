@@ -13,7 +13,8 @@ import { act, render, screen } from '@testing-library/react';
 import { AudioVisualizer } from '../src/components/AudioVisualizer';
 import { RecordButton } from '../src/components/RecordButton';
 import { LoadingScreen } from '../src/components/LoadingScreen';
-import { FROZEN_LOADING_DOTS, VISUAL_FREEZE_ATTRIBUTE } from '../src/lib/visualFreeze';
+import { levelAmplitude, quantizeLevel } from '../src/lib/audioLevel';
+import { FROZEN_LOADING_DOTS, FROZEN_VISUALIZER, VISUAL_FREEZE_ATTRIBUTE } from '../src/lib/visualFreeze';
 
 const freeze = (on: boolean): void => {
   if (on) document.documentElement.setAttribute(VISUAL_FREEZE_ATTRIBUTE, '');
@@ -39,6 +40,16 @@ function fakeRaf() {
       }
     },
   };
+}
+
+/** The wave AudioVisualizer draws for the canonical frame, from the same constants and helpers
+ * (width 200 and height 36 as rendered below; the phase band is 1.2 rad wide). */
+function expectedFrozenWave(phaseOffset: number, width = 200, height = 36): string {
+  const amplitude = levelAmplitude(quantizeLevel(FROZEN_VISUALIZER.level)) * (height / 2 - 2);
+  const phase = Math.floor(FROZEN_VISUALIZER.phase / 1.2) * 1.2;
+  const points: string[] = [];
+  for (let x = 0; x <= width; x += 2) points.push(`${x},${height / 2 + Math.sin(x * 0.05 + phase + phaseOffset) * amplitude}`);
+  return points.join(' ');
 }
 
 const polylines = (container: HTMLElement): string[] =>
@@ -83,6 +94,8 @@ describe('AC7: data-visual-freeze renders canonical static output', () => {
       expect(first).toHaveLength(2);
       const ys = new Set(first[0].split(' ').map((pt) => pt.split(',')[1]));
       expect(ys.size).toBeGreaterThan(1);
+      // ...and it is exactly the FROZEN_VISUALIZER phase/level wave, not merely a static one.
+      expect(first).toEqual([expectedFrozenWave(0), expectedFrozenWave(Math.PI / 4)]);
       rerender(<AudioVisualizer level={95} isRecording height={36} />);
       raf.step(30);
       expect(polylines(container)).toEqual(first);

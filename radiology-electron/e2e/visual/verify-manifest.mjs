@@ -10,7 +10,7 @@
 //     from another OS are never committed (README.md);
 //   - __screenshots__/win32/ (smoke and sweep together) is larger than budgetBytes.
 // Platform-independent: it reads files only, so it also runs on a non-Windows machine.
-import { existsSync, lstatSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -23,11 +23,48 @@ const VIEWPORT_KEYS = new Set(['width', 'height', 'note']);
 const isObject = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
 const isPositiveInt = (v) => Number.isInteger(v) && v > 0;
 
-/** Width and height from a PNG's IHDR chunk, or null when the bytes are not a PNG. */
+const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
+  let c = n;
+  for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  return c >>> 0;
+});
+
+/** CRC-32 (as PNG chunks use) of `buf`. zlib.crc32 is not on every supported Node 20, so a table. */
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (const b of buf) c = CRC_TABLE[(c ^ b) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+/**
+ * Width and height from a PNG's IHDR chunk, or null when the bytes are not a complete PNG.
+ * The whole chunk stream is walked, not just the 24-byte signature + IHDR prefix: IHDR must be
+ * first (13 bytes), every chunk's CRC must match, at least one IDAT must be present, and IEND
+ * (empty) must be the last chunk and end exactly at the end of the file. A truncated or
+ * trailing-garbage file is therefore not a PNG.
+ */
 export function pngSize(buf) {
-  if (buf.length < 24 || !buf.subarray(0, 8).equals(PNG_SIGNATURE)) return null;
-  if (buf.toString('latin1', 12, 16) !== 'IHDR') return null;
-  return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+  if (buf.length < 8 || !buf.subarray(0, 8).equals(PNG_SIGNATURE)) return null;
+  let pos = 8;
+  let size = null;
+  let idat = false;
+  for (let first = true; ; first = false) {
+    if (pos + 12 > buf.length) return null; // no room for length, type and CRC
+    const len = buf.readUInt32BE(pos);
+    const end = pos + 12 + len;
+    if (end > buf.length) return null; // chunk data runs past the end of the file
+    const type = buf.toString('latin1', pos + 4, pos + 8);
+    if (crc32(buf.subarray(pos + 4, pos + 8 + len)) !== buf.readUInt32BE(end - 4)) return null;
+    if (first) {
+      if (type !== 'IHDR' || len !== 13) return null;
+      size = { width: buf.readUInt32BE(pos + 8), height: buf.readUInt32BE(pos + 12) };
+    } else if (type === 'IHDR') {
+      return null;
+    }
+    if (type === 'IDAT') idat = true;
+    if (type === 'IEND') return len === 0 && idat && end === buf.length ? size : null;
+    pos = end;
+  }
 }
 
 /** Schema problems in a parsed manifest (empty when valid). */
@@ -189,8 +226,23 @@ export function verifyManifest(visualDir) {
 }
 
 // Only when run as a script (the unit test imports the functions).
+// Both sides go through realpath: run via a symlink or junction, argv[1] is the link path while
+// import.meta.url is the target, and a plain resolve() comparison would silently skip the run
+// (exit 0 without checking anything). An argv[1] that cannot be resolved is not a direct run.
 const sameFile = (a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
-if (process.argv[1] && import.meta.url.startsWith('file:') && sameFile(resolve(process.argv[1]), fileURLToPath(import.meta.url))) {
+const realOrNull = (p) => {
+  try {
+    return realpathSync(p);
+  } catch {
+    return null;
+  }
+};
+const isDirectRun = () => {
+  if (!process.argv[1] || !import.meta.url.startsWith('file:')) return false;
+  const invoked = realOrNull(resolve(process.argv[1]));
+  return invoked !== null && sameFile(invoked, realpathSync(fileURLToPath(import.meta.url)));
+};
+if (isDirectRun()) {
   const visualDir = fileURLToPath(new URL('.', import.meta.url));
   const { errors, shots, totalBytes } = verifyManifest(visualDir);
   if (errors.length > 0) {

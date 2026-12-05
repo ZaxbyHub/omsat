@@ -65,7 +65,12 @@ function cspDirectives(doc: Document): Map<string, string[]> {
   const out = new Map<string, string[]>();
   for (const part of (metas[0].getAttribute('content') || '').split(';')) {
     const [name, ...sources] = part.trim().split(/\s+/).filter(Boolean);
-    if (name) out.set(name.toLowerCase(), sources);
+    if (!name) continue;
+    const key = name.toLowerCase();
+    // Browsers honour the FIRST of a repeated directive and ignore the rest, so a later
+    // `script-src 'self'` must not be able to vouch for an earlier, laxer one (or vice versa).
+    if (out.has(key)) throw new Error(`duplicate CSP directive: ${key}`);
+    out.set(key, sources);
   }
   return out;
 }
@@ -129,6 +134,14 @@ describe('AC1: the built renderer loads the theme bootstrap as an external scrip
       expect(csp.has('script-src-elem')).toBe(false);
       expect(csp.has('script-src-attr')).toBe(false);
     }
+  });
+
+  it('the CSP parser rejects a duplicated directive (first wins in browsers)', () => {
+    const page = (csp: string): Document =>
+      parse(`<html><head><meta http-equiv="Content-Security-Policy" content="${csp}"></head></html>`);
+    expect(cspDirectives(page("default-src 'self'; script-src 'self'")).get('script-src')).toEqual(["'self'"]);
+    expect(() => cspDirectives(page("script-src 'unsafe-inline'; script-src 'self'"))).toThrow(/duplicate CSP directive: script-src/);
+    expect(() => cspDirectives(page("script-src 'self'; SCRIPT-SRC 'unsafe-inline'"))).toThrow(/duplicate/);
   });
 
   it('keeps the static data-theme="dark" on <html> as the no-script default', () => {

@@ -137,7 +137,7 @@ describe('AC3: the Appearance control drives ThemeContext', () => {
     expect(os.listenerCount()).toBe(0);
   });
 
-  it('works without matchMedia (System resolves to light) and when storage throws', () => {
+  it('works without matchMedia (System resolves to dark, like the bootstrap) and when storage throws', () => {
     delete (window as Partial<Window>).matchMedia;
     const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
       throw new DOMException('quota', 'QuotaExceededError');
@@ -155,8 +155,28 @@ describe('AC3: the Appearance control drives ThemeContext', () => {
     act(() => api!.setPreference('light'));
     expect(theme()).toBe('light');
     act(() => api!.setPreference('system'));
-    expect(theme()).toBe('light');
+    expect(theme()).toBe('dark');
     spy.mockRestore();
+  });
+
+  it('stored System with no matchMedia mounts dark, agreeing with theme-bootstrap.js', () => {
+    delete (window as Partial<Window>).matchMedia;
+    localStorage.setItem(THEME_STORAGE_KEY, 'system');
+    document.documentElement.setAttribute('data-theme', 'light'); // prove the provider sets it
+    render(
+      <ThemeProvider>
+        <span />
+      </ThemeProvider>
+    );
+    expect(theme()).toBe('dark');
+  });
+
+  it('stored System on a light OS mounts light and the System option is checked', async () => {
+    emulateColorScheme(false);
+    localStorage.setItem(THEME_STORAGE_KEY, 'system');
+    const group = await openAppearance();
+    expect(theme()).toBe('light');
+    expect(within(group).getByRole('radio', { name: 'System' })).toBeChecked();
   });
 
   it('useTheme outside the provider fails loudly', () => {

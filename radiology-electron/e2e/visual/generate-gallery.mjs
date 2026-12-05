@@ -5,7 +5,7 @@
 // gallery fails CI's freshness check (git diff --exit-code -- e2e/visual/gallery).
 // Deterministic: manifest order, sorted file lists, LF line endings, no timestamps.
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expectedShots, validateManifest } from './verify-manifest.mjs';
@@ -86,8 +86,23 @@ export function writeGallery(visualDir) {
   return file;
 }
 
+// Both sides go through realpath: run via a symlink or junction, argv[1] is the link path while
+// import.meta.url is the target, and a plain resolve() comparison would silently skip the run
+// (exit 0 without writing anything). An argv[1] that cannot be resolved is not a direct run.
 const sameFile = (a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
-if (process.argv[1] && import.meta.url.startsWith('file:') && sameFile(resolve(process.argv[1]), fileURLToPath(import.meta.url))) {
+const realOrNull = (p) => {
+  try {
+    return realpathSync(p);
+  } catch {
+    return null;
+  }
+};
+const isDirectRun = () => {
+  if (!process.argv[1] || !import.meta.url.startsWith('file:')) return false;
+  const invoked = realOrNull(resolve(process.argv[1]));
+  return invoked !== null && sameFile(invoked, realpathSync(fileURLToPath(import.meta.url)));
+};
+if (isDirectRun()) {
   try {
     const file = writeGallery(fileURLToPath(new URL('.', import.meta.url)));
     console.log(`generate-gallery: wrote ${file}`);

@@ -12,7 +12,8 @@
  *
  * The provider re-applies `data-theme` on <html> whenever the resolved theme changes. Its
  * first render reads the same storage key the bootstrap read, so it agrees with the
- * attribute already on the page: mounting causes no theme change and no flash.
+ * attribute already on the page: mounting causes no theme change and no flash. That includes a
+ * stored 'system' where matchMedia is unavailable: both fall back to dark (DEFAULT_THEME), never light.
  * Theming rides the CSS variables only (lumen-tokens.css `:root` = light,
  * `[data-theme="dark"]` = dark); tailwind.config.js is untouched (AC5).
  */
@@ -55,7 +56,7 @@ const ThemeContext = createContext<ThemeContextValue | undefined>(undefined);
 
 export function ThemeProvider({ children }: { children: ReactNode }): JSX.Element {
   const [stored, setStored] = useState<ThemePreference | null>(readStoredPreference);
-  const [systemDark, setSystemDark] = useState<boolean>(() => darkQuery()?.matches ?? false);
+  const [systemDark, setSystemDark] = useState<boolean>(() => darkQuery()?.matches ?? DEFAULT_THEME === 'dark');
 
   // Follow the OS while the preference is 'system' (the listener always runs; resolveTheme
   // ignores it for an explicit light/dark).

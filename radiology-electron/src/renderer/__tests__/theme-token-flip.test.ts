@@ -79,6 +79,48 @@ function substitute(vars: Map<string, string>, value: string, depth = 0): string
   return substitute(vars, value.slice(0, m.index) + replacement + value.slice(m.index + m[0].length), depth + 1);
 }
 
+type Rgb = [number, number, number];
+
+/** A resolved colour (#rgb, #rrggbb or rgb[a]()) as opaque sRGB, a translucent one composited over `backdrop`. */
+function toRgb(value: string, backdrop: Rgb = [0, 0, 0]): Rgb {
+  const v = value.trim().toLowerCase();
+  let rgb: Rgb;
+  let alpha = 1;
+  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/.exec(v);
+  const fn = /^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)(?:\s*[,/]\s*([\d.]+))?\s*\)$/.exec(v);
+  if (hex) {
+    const h = hex[1].length === 3 ? hex[1].replace(/./g, (c) => c + c) : hex[1];
+    rgb = [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16)) as Rgb;
+  } else if (fn) {
+    rgb = [Number(fn[1]), Number(fn[2]), Number(fn[3])];
+    if (fn[4] !== undefined) alpha = Number(fn[4]);
+  } else {
+    throw new Error(`unparseable resolved colour: ${value}`);
+  }
+  return rgb.map((c, i) => c * alpha + backdrop[i] * (1 - alpha)) as Rgb;
+}
+
+/** WCAG 2.x relative luminance. */
+function luminance([r, g, b]: Rgb): number {
+  const [lr, lg, lb] = [r, g, b].map((c) => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * lr + 0.7152 * lg + 0.0722 * lb;
+}
+
+/** WCAG contrast ratio between two colours (1 = identical, 21 = black on white). */
+function ratio(a: Rgb, b: Rgb): number {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+/** The least the light and dark value of a bridged colour may differ by (contrast ratio). */
+const MIN_FLIP_RATIO = 1.5;
+/** Named exceptions: a mid-grey control border is deliberately close in both themes (slate-450
+ * on light, slate-500 on dark); it must still move, just by less. */
+const FLIP_RATIO_EXCEPTIONS: Record<string, number> = { 'border-control': 1.2 };
+
 interface Probe {
   declared: { bg: string; fg: string };
   resolved: { bg: string; fg: string };
@@ -114,15 +156,22 @@ describe('AC4: light and dark resolve different values through the unchanged bri
     const light = probes(render('light', css));
     const dark = probes(render('dark', css));
     expect([...light.keys()].sort()).toEqual([...COLOR_KEYS].sort());
-    const same: string[] = [];
+    const weak: string[] = [];
+    const lightCanvas = toRgb(light.get('background')!.resolved.bg);
+    const darkCanvas = toRgb(dark.get('background')!.resolved.bg);
     for (const key of COLOR_KEYS) {
       const l = light.get(key)!;
       const d = dark.get(key)!;
       // Nothing but the variables moves: the class -> declaration mapping is theme-independent.
       expect(d.declared, key).toEqual(l.declared);
-      if (l.resolved.bg === d.resolved.bg) same.push(key);
+      // A string inequality would pass a one-digit nudge: require a perceptible flip, for the
+      // background and the text colour (translucent values composite over that theme's canvas).
+      for (const side of ['bg', 'fg'] as const) {
+        const r = ratio(toRgb(l.resolved[side], lightCanvas), toRgb(d.resolved[side], darkCanvas));
+        if (r < (FLIP_RATIO_EXCEPTIONS[key] ?? MIN_FLIP_RATIO)) weak.push(`${key}.${side} (${r.toFixed(2)}:1)`);
+      }
     }
-    expect(same, 'bridged colours that do not change with the theme').toEqual([]);
+    expect(weak, `bridged colours whose light/dark contrast ratio is under their floor (${MIN_FLIP_RATIO}:1 unless excepted)`).toEqual([]);
   });
 
   it('a concrete probe: the canvas and the primary text swap ends', async () => {

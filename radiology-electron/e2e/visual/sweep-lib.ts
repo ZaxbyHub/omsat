@@ -65,8 +65,14 @@ export const TRAINING_TEXT = 'Findings: no new monia. Small plural fusion on the
 
 const offOrigin: string[] = [];
 
-/** Registers the off-origin assertion; call once per spec file. */
+/**
+ * Registers the off-origin assertion; call once per spec file. The list is cleared once per
+ * TEST (not per open()): a test that opens a second page must not erase the first page's findings.
+ */
 export function guardOrigin(): void {
+  test.beforeEach(() => {
+    offOrigin.length = 0;
+  });
   test.afterEach(() => {
     expect(offOrigin, 'the renderer must not request anything off the local server').toEqual([]);
   });
@@ -86,7 +92,6 @@ export interface OpenOptions {
 
 /** Opens the built renderer with the sweep's page setup; asserts the bootstrap's theme. */
 export async function open(page: Page, opts: OpenOptions): Promise<void> {
-  offOrigin.length = 0;
   const base = new URL(test.info().project.use.baseURL as string).origin;
   await page.route('**/*', (route) => {
     const url = route.request().url();
