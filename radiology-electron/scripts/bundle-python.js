@@ -5,7 +5,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { execSync } = require('child_process');
+const { execSync, execFileSync } = require('child_process');
 const os = require('os');
 
 // ANSI escape table. Raw escapes print as garbage on Windows consoles
@@ -61,6 +61,7 @@ function logError(message) {
 // gate semantics (fail closed on unknown/placeholder/missing entries) are
 // testable without executing this destructive build script.
 const dllVerify = require('./dll-manifest-verify');
+const vcRuntime = require('./vc-runtime');
 
 function getDirectorySize(dir) {
   let size = 0;
@@ -108,6 +109,26 @@ function cleanDirectory(dir, patterns) {
   } catch (err) {
     // Silently ignore errors in directory cleaning
   }
+}
+
+/**
+ * Environment for the validation import. On Windows it is scrubbed (PATH is
+ * System32 only, no PYTHON* variables other than the two below) so the check
+ * cannot lean on the build host. PYTHONDONTWRITEBYTECODE keeps the imports
+ * from recreating the __pycache__ directories stripped before validation.
+ */
+function buildValidationEnv(windows, env = process.env) {
+  if (!windows) return { ...env, PYTHONDONTWRITEBYTECODE: '1' };
+  const systemRoot = env.SystemRoot || 'C:\\Windows';
+  return {
+    SystemRoot: systemRoot,
+    WINDIR: systemRoot,
+    PATH: path.join(systemRoot, 'System32'),
+    TEMP: os.tmpdir(),
+    TMP: os.tmpdir(),
+    PYTHONNOUSERSITE: '1',
+    PYTHONDONTWRITEBYTECODE: '1',
+  };
 }
 
 // Find system Python executable
@@ -210,6 +231,16 @@ try {
   }
   logSuccess('All DLLs verified successfully');
 
+  // The bundled interpreter is redistributed, so its licence (PSF) travels
+  // with it: into the runtime and into licenses/ (shipped via extraResources).
+  const pythonLicense = path.join(systemPythonHome, 'LICENSE.txt');
+  if (!fs.existsSync(pythonLicense)) {
+    throw new Error(`Python LICENSE.txt not found at ${pythonLicense}`);
+  }
+  fs.copyFileSync(pythonLicense, path.join(venvDir, 'LICENSE.txt'));
+  fs.copyFileSync(pythonLicense, path.join(projectRoot, 'licenses', 'PYTHON-LICENSE.txt'));
+  logSuccess('Copied Python LICENSE.txt to python-runtime/ and licenses/PYTHON-LICENSE.txt');
+
   // 1b. Replace venv launchers with the REAL Python executables.
   // The venv creates lightweight launchers in Scripts/ that delegate to the
   // base interpreter via the "home" field in pyvenv.cfg.  In a bundled/portable
@@ -282,7 +313,58 @@ try {
   } catch (err) {
     throw new Error(`Failed to install Python dependencies: ${err.message}`);
   }
-  
+
+  if (isWindows) {
+    // Relocatable interpreter: pyvenv.cfg's `home` names the BUILD host's
+    // Python. With it present, the interpreter takes its stdlib and DLLs/
+    // from that host path (or, when the path is absent, from any registered
+    // Python of the same version), so the bundle was never self-contained.
+    // Without it, python.exe locates its prefix by the Lib\os.py landmark
+    // above Scripts\, i.e. this runtime's own copied stdlib, DLLs/ and
+    // site-packages, wherever it is installed. (The main process sets
+    // PYTHONNOUSERSITE=1 for the worker, which a venv used to imply.)
+    const pyvenvCfg = path.join(venvDir, 'pyvenv.cfg');
+    if (fs.existsSync(pyvenvCfg)) {
+      fs.rmSync(pyvenvCfg);
+      logSuccess('Removed pyvenv.cfg (runtime no longer refers to the build host Python)');
+    }
+
+    // App-local VC++ C++ runtime: the extension wheels import msvcp140.dll,
+    // which a clean Windows install does not have. Copy the STL set from the
+    // Visual Studio redistributable folder next to python.exe (the
+    // application directory, searched first for every extension module).
+    logHeader('Bundling the Visual C++ runtime');
+    const crtDir = vcRuntime.findVcRedistCrtDir();
+    if (!crtDir) {
+      throw new Error('Visual C++ redistributable folder (VC\\Redist\\MSVC\\<version>\\x64\\Microsoft.VC14x.CRT) not found. Install the Visual Studio C++ build tools or set OMSAT_VC_REDIST_DIR.');
+    }
+    const stlFiles = fs.readdirSync(crtDir).filter((name) => vcRuntime.VC_STL_FILE.test(name));
+    if (!stlFiles.some((name) => name.toLowerCase() === 'msvcp140.dll')) {
+      throw new Error(`msvcp140.dll not found in ${crtDir}`);
+    }
+    for (const name of stlFiles) {
+      const dst = path.join(scriptsDir, name);
+      fs.copyFileSync(path.join(crtDir, name), dst);
+      vcRuntime.assertX64Pe(dst);
+      const signer = execFileSync('powershell.exe', [
+        '-NoProfile', '-NonInteractive', '-Command',
+        '$s = Get-AuthenticodeSignature -LiteralPath $env:OMSAT_SIGCHECK; if ($s.Status -eq "Valid") { $s.SignerCertificate.Subject } else { "INVALID:" + $s.Status }',
+      ], { encoding: 'utf8', windowsHide: true, env: { ...process.env, OMSAT_SIGCHECK: dst } }).trim();
+      if (!/O=Microsoft Corporation/.test(signer)) {
+        throw new Error(`${name} from ${crtDir} is not validly signed by Microsoft (${signer})`);
+      }
+      logSuccess(`Copied ${name} (Microsoft-signed) from ${crtDir}`);
+    }
+    const unbundled = vcRuntime.findUnbundledVcRuntimeImports(venvDir);
+    if (unbundled.length > 0) {
+      for (const { dll, importers } of unbundled) {
+        logError(`  - ${dll} imported by ${importers.slice(0, 3).join(', ')}${importers.length > 3 ? ', ...' : ''}`);
+      }
+      throw new Error('Bundled binaries import VC++ runtime DLLs that the bundle does not contain');
+    }
+    logSuccess('Every VC++ runtime DLL imported by the bundle is bundled');
+  }
+
   // Strip unnecessary files to reduce size
   logHeader('Stripping unnecessary files');
   
@@ -358,11 +440,9 @@ try {
         fs.unlinkSync(sourcesFile);
       }
       
-      // Remove license_files directory if it exists
-      const licenseFilesDir = path.join(dirPath, 'license_files');
-      if (fs.existsSync(licenseFilesDir)) {
-        fs.rmSync(licenseFilesDir, { recursive: true, force: true });
-      }
+      // License / notice / copying files (license_files/, licenses/,
+      // LICENSE, NOTICE, COPYING) are deliberately kept: the bundled
+      // wheels are redistributed and their licence texts must travel along.
     }
   }
   
@@ -370,13 +450,31 @@ try {
   // sherpa_onnx is the primary backend; openvino/torch/transformers are the fallback.
   // Both sets must be importable in the bundled runtime for fully offline operation.
   logHeader('Validating Python environment');
-  const validationCommand = `"${venvPython}" -c "import sherpa_onnx; import openvino; import numpy; import scipy; import soundfile; import torch; import transformers; print('ALL_IMPORTS_OK')"`
+  // On Windows the check also runs with a scrubbed environment (PATH =
+  // System32 only, no PYTHON* variables, user site off as the worker runs)
+  // and fails unless sys.prefix, sys.base_prefix and every sys.path entry
+  // lie inside the runtime: the bundle must not lean on the build host.
+  const selfContainedCheck = isWindows
+    ? [
+        'import os, sys',
+        'root = os.path.normcase(os.path.abspath(sys.argv[1]))',
+        'inside = lambda p: os.path.normcase(os.path.abspath(p)) == root or os.path.normcase(os.path.abspath(p)).startswith(root + os.sep)',
+        'outside = [p for p in [sys.prefix, sys.base_prefix] + [q for q in sys.path if q] if not inside(p)]',
+        'sys.exit("RUNTIME_NOT_SELF_CONTAINED: " + repr(outside)) if outside else None',
+      ].join('\n') + '\n'
+    : '';
+  const validationScript = selfContainedCheck +
+    "import sherpa_onnx; import openvino; import numpy; import scipy; import soundfile; import torch; import transformers; print('ALL_IMPORTS_OK')";
+  const validationEnv = buildValidationEnv(isWindows);
 
   try {
-    const validationOutput = execSync(validationCommand, {
+    const validationOutput = execFileSync(venvPython, ['-c', validationScript, venvDir], {
       encoding: 'utf8',
       windowsHide: true,
-      timeout: 30000 // 30 second timeout for validation
+      env: validationEnv,
+      // Imports run without bytecode caches (stripped above), so allow time
+      // for torch/transformers to compile on a slow build host.
+      timeout: 180000
     });
 
     if (!validationOutput.includes('ALL_IMPORTS_OK')) {
@@ -407,4 +505,4 @@ if (require.main === module) {
   main();
 }
 
-module.exports = { resolveColors };
+module.exports = { resolveColors, buildValidationEnv };

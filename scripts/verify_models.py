@@ -17,12 +17,15 @@ Modes:
         vitest gate (compare semantics incl. zero-byte rejection; default mode
         leaves the tracked manifest byte-identical).
 
-Note: on a clean checkout the fetched-at-build binaries (openvino_model.bin,
-model.int8.onnx) are absent, so check mode legitimately exits 1 listing exactly
-those absences. That red is the fail-closed contract (issue #19 / AC8), not a
-script fault; provision the binaries per the manifest's "Provisioning Sources"
-section (air-gapped fetch-assets --from, or --only model.int8.onnx --from with
-just the public ONNX in hand) to turn it green.
+Note: on a clean checkout the fetched-at-build model.int8.onnx is absent, so
+check mode legitimately exits 1 listing exactly that absence. That red is the
+fail-closed contract (issue #19 / AC8), not a script fault; provision the
+binary per the manifest's "Provisioning Sources" section (air-gapped
+fetch-assets --only model.int8.onnx --from) to turn it green.
+openvino_model.bin is OPTIONAL: release builds do not ship it (no public
+source), so its absence is reported as a skip, not a failure. When the file IS
+present it is still verified against its golden hash (zero-byte or mismatched
+content fails).
 """
 
 import hashlib
@@ -63,6 +66,10 @@ EXPECTED_VOCABULARY = [
     "hotwords.txt",
     "clinical_lexicon.txt"
 ]
+
+# Files a sherpa-only release tree legitimately lacks: absent is a skip, present
+# is verified like any other file.
+OPTIONAL_FILES = frozenset({"openvino_model.bin"})
 
 # Zero-byte floor: an existing file of 0 bytes is invalid regardless of hash.
 MIN_FILE_BYTES = 1
@@ -130,6 +137,13 @@ def check_against_golden(file_path: Path, expected_sha256: str) -> Tuple[bool, s
     return True, "verified against golden manifest"
 
 
+def check_expected_file(file_path: Path, expected_sha256: str) -> Tuple[bool, str]:
+    """check_against_golden, except that an absent OPTIONAL_FILES entry is a pass."""
+    if file_path.name in OPTIONAL_FILES and not file_path.exists():
+        return True, "optional file absent (not shipped in release builds) - skipped"
+    return check_against_golden(file_path, expected_sha256)
+
+
 def parse_golden_rows(md_text: str) -> Dict[str, str]:
     """Parse the `| `file` | size | hash |` table from the golden manifest."""
     rows: Dict[str, str] = {}
@@ -159,7 +173,7 @@ def run_check() -> int:
             problems.append(f"{path.name}: no golden row in {MANIFEST_PATH.name}")
             print(f"  [FAIL] {path.name}: no golden row recorded")
             continue
-        ok, msg = check_against_golden(path, expected)
+        ok, msg = check_expected_file(path, expected)
         if ok:
             verified += 1
             print(f"  [OK] {path.name}: {msg}")
@@ -187,13 +201,22 @@ This document describes the model files included in RadiologyApp and provides ve
 
 ## Model Information
 
-### MedASR-CTC Model (medasr-openvino)
+**Release builds run on the sherpa-onnx engine** (`medasr-onnx`, below).
+The OpenVINO weights (`openvino_model.bin`) have no public non-gated source,
+so they are optional and are not shipped (the OpenVINO `.xml`, configs and the
+`openvino` Python package still ship): without the weights the OpenVINO
+backend cannot load, and the worker reports a clear error if sherpa-onnx
+cannot load or if `INFERENCE_BACKEND=openvino` is requested. The asset gate
+(`npm run verify-assets`) and `python scripts/verify_models.py` skip the file
+when it is absent and still verify its SHA-256 when it is present.
 
-**Purpose**: Medical ASR model optimized for OpenVINO runtime
+### MedASR-CTC Model (medasr-openvino) - weights optional and not shipped (the `.xml` ships)
+
+**Purpose**: Medical ASR model optimized for OpenVINO runtime (secondary backend; its weights are not shipped in release builds)
 
 **Files Required**:
 - `openvino_model.xml` - OpenVINO IR model definition
-- `openvino_model.bin` - OpenVINO binary model weights
+- `openvino_model.bin` - OpenVINO binary model weights (OPTIONAL: not shipped in release builds)
 - `tokenizer.json` - Vocabulary tokenizer configuration
 
 ### MedASR-CTC Model (medasr-onnx, sherpa-onnx primary backend)
@@ -259,13 +282,19 @@ SHA256 verification against the rows above:
   the openvino_model.bin source too. `fetch-assets --url <base>` expects a
   mirror that serves every fetchable asset at its repo-relative path
   (`<base>/data/models/...`); the recorded Hugging Face repository does not
-  have that layout, so `--url` does not apply to it.
-- `data/models/medasr-openvino/openvino_model.bin` — no public mirror
-  is known: the MedASR upstream on Hugging Face is access-gated and ships no
-  OpenVINO artifacts. The golden hash pins the maintainer-side optimum
-  export; provision it air-gapped from the build machine's provisioned
-  directory (plain `--from` installs both binaries at once; `--only
-  openvino_model.bin` installs this asset alone).
+  have that layout, so `--url` does not apply to it. CI's `real-model` job
+  downloads this file and the package's `test_wavs/0.wav` from that
+  repository at revision `780221e413159bd82fcbd728632213cdf1b2bc81` and
+  installs the model this way (see `radiology-electron/RELIABILITY.md`,
+  "What CI Checks With the Real Engine").
+- `data/models/medasr-openvino/openvino_model.bin` — optional and not
+  bundled in release builds: no public non-gated source exists (the MedASR
+  upstream on Hugging Face is access-gated and ships no OpenVINO artifacts),
+  so the release ships the sherpa-onnx engine only. The golden hash pins a
+  maintainer-side optimum export; a build machine that has the file in a
+  provisioned directory may install it (`--only openvino_model.bin`) and
+  `npm run verify-assets` then enforces that hash, but releases do not
+  depend on it.
 
 The installed application is offline by construction and provisions nothing:
 these sources are for build machines only.
@@ -281,14 +310,16 @@ these sources are for build machines only.
    │   ├── models/
    │   │   ├── medasr-openvino/
    │   │   │   ├── openvino_model.xml
-   │   │   │   ├── openvino_model.bin
+   │   │   │   ├── openvino_model.bin      (optional; absent in release builds)
    │   │   │   └── tokenizer.json
    │   │   └── medasr-onnx/
    │   │       ├── model.int8.onnx
    │   │       └── tokens.txt
    │   └── vocabulary/
    │       ├── abbreviations.json
-   │       └── radlex-core.json
+   │       ├── radlex-core.json
+   │       ├── hotwords.txt
+   │       └── clinical_lexicon.txt
    ```
 
 2. **Permissions**: Ensure all files are readable by the application
@@ -302,11 +333,14 @@ these sources are for build machines only.
 
 2. **Expected Output**:
    - Exit code 0 if every expected file matches its golden hash
-   - Exit code 1 if any file is missing, tampered, or has no golden row
-   - On a clean checkout the fetched-at-build binaries (openvino_model.bin,
-     model.int8.onnx) are absent and check mode exits 1 listing them; that red
-     is the fail-closed contract, not a script fault. Provision them per
-     "Provisioning Sources" above to turn check mode green.
+   - Exit code 1 if any required file is missing, tampered, or has no golden row
+   - `openvino_model.bin` is optional: when it is absent (a sherpa-only tree,
+     as in release builds) it is reported as skipped and does not fail the
+     check; when it is present its hash is still verified
+   - On a clean checkout the fetched-at-build `model.int8.onnx` is absent and
+     check mode exits 1 listing it; that red is the fail-closed contract, not
+     a script fault. Provision it per "Provisioning Sources" above to turn
+     check mode green.
 
 3. **Regenerating the golden manifest** (explicit, maintainers only):
    ```bash
@@ -436,6 +470,26 @@ def run_self_test() -> int:
         ok, _ = check_against_golden(empty, calculate_sha256(empty))
         if ok:
             failures.append("zero-byte file accepted despite correct hash")
+
+        # openvino_model.bin is optional: absent passes, present is still verified.
+        opt = tmp / "openvino_model.bin"
+        ok, _ = check_expected_file(opt, good_hash)
+        if not ok:
+            failures.append("absent optional file rejected")
+        opt.write_bytes(b"")
+        ok, _ = check_expected_file(opt, calculate_sha256(opt))
+        if ok:
+            failures.append("zero-byte optional file accepted")
+        opt.write_bytes(payload)
+        ok, _ = check_expected_file(opt, "0" * 64)
+        if ok:
+            failures.append("mismatched optional file accepted")
+        ok, _ = check_expected_file(opt, good_hash)
+        if not ok:
+            failures.append("matching optional file rejected")
+        ok, _ = check_expected_file(tmp / "model.int8.onnx", good_hash)
+        if ok:
+            failures.append("absent required file accepted")
 
         for model in ("medasr-onnx", "medasr-openvino"):
             if model not in EXPECTED_MODELS:

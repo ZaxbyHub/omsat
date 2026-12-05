@@ -24,8 +24,8 @@ The script verifies the following asset categories (14 files total). Sizes below
 - `data/models/medasr-onnx/model.int8.onnx` — INT8 ONNX CTC model (type `model_onnx`)
 - `data/models/medasr-onnx/tokens.txt` — sherpa-onnx token table (type `tokens_file`)
 
-### OpenVINO Model Artifacts — fallback backend (critical)
-- `data/models/medasr-openvino/openvino_model.bin` — model weights (type `model_bin`)
+### OpenVINO Model Artifacts — fallback backend (`.bin` optional, `.xml` critical)
+- `data/models/medasr-openvino/openvino_model.bin` — model weights (type `model_bin`). **Optional: release builds bundle the sherpa-onnx engine only**; these weights have no public non-gated source and are not shipped. Missing is a non-fatal warning (the OpenVINO fallback engine is unavailable); a file that is present must still pass the size floor and its SHA-256 or the gate fails CRITICAL, and a symlink or directory at the path is also CRITICAL.
 - `data/models/medasr-openvino/openvino_model.xml` — model structure (type `model_xml`)
 
 ### Silero VAD Model (optional)

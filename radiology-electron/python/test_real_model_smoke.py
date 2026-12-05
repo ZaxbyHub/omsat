@@ -192,6 +192,7 @@ def worker_env(parent, user_data: Path) -> dict:
         "TRANSFORMERS_OFFLINE": "1",
         "PYTHONUNBUFFERED": "1",
         "PYTHONUTF8": "1",
+        "PYTHONNOUSERSITE": "1",
         "OMP_NUM_THREADS": threads,
         "MKL_NUM_THREADS": threads,
         "TBB_NUM_THREADS": threads,
@@ -247,6 +248,7 @@ def test_worker_env_mirrors_main():
     assert env["PATH"] == "p" and env["SystemRoot"] == "s" and env["OMSAT_TRACE"] == "1"
     assert "SECRET_TOKEN" not in env
     assert env["HF_HUB_OFFLINE"] == "1"
+    assert env["PYTHONNOUSERSITE"] == "1"
     assert env["INFERENCE_BACKEND"] == "sherpa"
     for name in ("OMSAT_SPELL_CORRECT", "OMSAT_REQUIRE_REAL_MODEL"):
         assert name not in env

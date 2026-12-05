@@ -6,7 +6,7 @@ This guide covers deploying OMSAT-C in air-gapped (offline) clinical environment
 
 OMSAT-C is designed for air-gapped deployment. The installer bundles all required components:
 - Python 3.11 runtime
-- OpenVINO inference engine
+- sherpa-onnx inference engine (the only engine in release builds; the OpenVINO fallback weights are optional and not shipped, as they have no public source)
 - MedASR medical speech model assets
 - Vocabulary files and post-processing data
 - Electron application
@@ -134,8 +134,15 @@ uninstaller leg whenever an earlier test failed).
 
 The first launch will:
 1. Initialize the Python runtime
-2. Compile the OpenVINO model (5-10 minutes on first run)
-3. Cache the compiled model for future runs
+2. Load the sherpa-onnx MedASR model (the first run can take several minutes)
+3. Reuse the warmed-up state on later runs
+
+Release builds run on the sherpa-onnx engine only: the OpenVINO weights (`openvino_model.bin`) are not shipped, so there is no fallback engine. A startup failure is reported in the status area as `AI engine failed to start: <message>`, and what the message says depends on the failure:
+
+- sherpa-onnx cannot be imported (a damaged install): the message names the import error and ends with `(IMPORT_FAILED)`; the app does not retry, because the same install would fail the same way. Reinstall the application.
+- sherpa-onnx loads but the model files cannot (for example `model.int8.onnx` or `tokens.txt` is missing or unreadable): the message is `Model failed to load at startup` followed by the specific cause in parentheses. The app may retry the start automatically, then stays in the error state; reinstall to restore the files.
+
+In both cases the full detail is in `%APPDATA%\OMSAT-C\worker.log`; check it first (with `%APPDATA%\OMSAT-C\logs\main.log`) before reinstalling.
 
 **Subsequent launches:** <60 seconds until the status bar shows **Ready**
 
@@ -144,7 +151,7 @@ The first launch will:
 User data is stored separately from the application, under `%APPDATA%\OMSAT-C` (the Electron `userData` directory):
 - Settings: renderer localStorage (`omsat-c-storage`) in the browser profile — there is no settings file
 - User vocabulary: `%APPDATA%\OMSAT-C\user_vocab.json`
-- Model/HF cache: `%APPDATA%\OMSAT-C\hf_cache\` (OpenVINO compiled kernels under `hf_cache\ov_cache\`)
+- Model/HF cache: `%APPDATA%\OMSAT-C\hf_cache\` (`hf_cache\ov_cache\` is OpenVINO-only and unused in release builds)
 - Logs: `%APPDATA%\OMSAT-C\logs\main.log` (main process) and `%APPDATA%\OMSAT-C\worker.log` (worker)
 
 ### Verifying Air-Gapped Operation
@@ -193,20 +200,22 @@ that interpreter: repair the install so the bundled runtime is used, or add a ru
 - Run installer as Administrator
 - Check Windows Event Viewer for details
 
-### Model Compilation Timeout
+### Slow First Launch
 
-**Symptom:** First launch hangs or times out  
+**Symptom:** First launch takes several minutes to reach **Ready**
+
 **Solution:**
-- First-run compilation takes 5-10 minutes on 4-core systems
+- The sherpa-onnx model load and warmup can take several minutes on a 4-core system
 - Wait longer before concluding it's stuck
 - Check Task Manager for python.exe CPU usage
+- If the status area shows `AI engine failed to start`, see First Launch above and `%APPDATA%\OMSAT-C\worker.log`
 
 ### Missing DLL Errors
 
 **Symptom:** "MSVCP140.dll not found" or similar  
 **Solution:**
-- Install Visual C++ Redistributable 2015-2022
-- The installer bundles this, but may need manual install on some systems
+- The Microsoft Visual C++ runtime DLLs are bundled app-local inside the application (next to `resources\python-runtime\Scripts\python.exe`); no machine-wide Visual C++ Redistributable is needed and installing one is not the fix
+- A missing-DLL error therefore means the installation is damaged (for example files removed by antivirus or an interrupted copy): reinstall OMSAT-C from the verified installer
 
 ### Slow Transcription
 
@@ -214,7 +223,7 @@ that interpreter: repair the install so the bundled runtime is used, or add a ru
 **Solution:**
 - Ensure CPU meets minimum requirements
 - Close other CPU-intensive applications
-- Check OpenVINO cache is being used (%APPDATA%\OMSAT-C\hf_cache\ov_cache)
+- Check the `worker.log` timings (`%APPDATA%\OMSAT-C\worker.log`); the sherpa-onnx engine uses no compiled-kernel cache, so there is no cache to clear or verify
 
 ### Application Won't Start
 

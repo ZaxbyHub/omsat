@@ -212,6 +212,87 @@ describe('asset gate (F-107, F-119)', () => {
     }
   });
 
+  // Release builds ship the sherpa-onnx engine only: the OpenVINO weights have
+  // no public non-gated source. Absent is a warning, never a build failure;
+  // present must still be hash-verified; sherpa assets stay required.
+  describe('OpenVINO weights are optional, sherpa assets are required', () => {
+    const OV_BIN = 'data/models/medasr-openvino/openvino_model.bin';
+    const SHERPA_ONNX = 'data/models/medasr-onnx/model.int8.onnx';
+    const specIn = (categoryKey, relPath) => {
+      const category = vba.ASSET_CATEGORIES[categoryKey];
+      const spec = (category.files || []).concat(category.patterns || []).find((f) => f.path === relPath);
+      expect(spec, relPath + ' must be declared in ' + categoryKey).toBeTruthy();
+      return { spec, category };
+    };
+    const inEmptyMirror = () => {
+      const mirror = makeTempDir();
+      savedCwd = process.cwd();
+      process.chdir(mirror);
+      return mirror;
+    };
+
+    it('a missing openvino_model.bin is a non-critical warning naming the unavailable fallback engine', () => {
+      inEmptyMirror();
+      const { spec, category } = specIn('models_critical', OV_BIN);
+      const r = vba.verifyFile(spec, category);
+      expect(r.success).toBe(false);
+      expect(r.critical).toBe(false);
+      expect(r.error).toMatch(/OpenVINO fallback engine is unavailable/);
+    });
+
+    it('a present openvino_model.bin with the wrong hash is still CRITICAL', () => {
+      const mirror = inEmptyMirror();
+      const target = path.join(mirror, OV_BIN);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, Buffer.alloc(200 * 1024, 7)); // above the size floor
+      const { spec, category } = specIn('models_critical', OV_BIN);
+      const r = vba.verifyFile(spec, category);
+      expect(r.success).toBe(false);
+      expect(r.critical).toBe(true);
+      expect(r.error).toMatch(/SHA256/i);
+    });
+
+    it('a present openvino_model.bin matching its manifest hash verifies', () => {
+      const { createHash } = require('node:crypto');
+      const mirror = inEmptyMirror();
+      const target = path.join(mirror, OV_BIN);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      const bytes = Buffer.alloc(200 * 1024, 7);
+      fs.writeFileSync(target, bytes);
+      const saved = vba.KNOWN_MODEL_HASHES[OV_BIN];
+      vba.KNOWN_MODEL_HASHES[OV_BIN] = createHash('sha256').update(bytes).digest('hex');
+      try {
+        const { spec, category } = specIn('models_critical', OV_BIN);
+        expect(vba.verifyFile(spec, category).success).toBe(true);
+      } finally {
+        vba.KNOWN_MODEL_HASHES[OV_BIN] = saved;
+      }
+    });
+
+    it('a directory or too-small file at the optional path is not downgraded to a warning', () => {
+      const mirror = inEmptyMirror();
+      const target = path.join(mirror, OV_BIN);
+      const { spec, category } = specIn('models_critical', OV_BIN);
+      fs.mkdirSync(target, { recursive: true }); // directory masquerading as the file
+      const asDir = vba.verifyFile(spec, category);
+      expect(asDir.critical).toBe(true);
+      fs.rmdirSync(target);
+      fs.writeFileSync(target, 'tiny');
+      const tiny = vba.verifyFile(spec, category);
+      expect(tiny.success).toBe(false);
+      expect(tiny.critical).toBe(true);
+    });
+
+    it('a missing model.int8.onnx (sherpa weights) is CRITICAL', () => {
+      inEmptyMirror();
+      const { spec, category } = specIn('models_sherpa_critical', SHERPA_ONNX);
+      const r = vba.verifyFile(spec, category);
+      expect(r.success).toBe(false);
+      expect(r.critical).toBe(true);
+      expect(r.error).toMatch(/File not found/);
+    });
+  });
+
   it('KNOWN_MODEL_HASHES is a subset of the golden manifest with equal hashes', () => {
     const golden = fs.readFileSync(path.join(REPO_ROOT, 'models', 'MODEL_MANIFEST.md'), 'utf8');
     const rows = new Map(

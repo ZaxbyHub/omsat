@@ -55,6 +55,13 @@
         "!**/*.pyo",
         "!**/*.log"
       ]
+    },
+    {
+      "from": "licenses",
+      "to": "licenses",
+      "filter": [
+        "**/*"
+      ]
     }
   ],
   "mac": {

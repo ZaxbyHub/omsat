@@ -24,6 +24,8 @@ env/
 venv/
 ENV/
 .venv
+# Bundled interpreter built by scripts/bundle-python.js (~1 GB)
+radiology-electron/python-runtime/
 *.egg-info/
 .pytest_cache/
 
