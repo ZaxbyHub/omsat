@@ -12,6 +12,7 @@
     "enableCookieEncryption": true
   },
   "afterSign": "build/afterSign.js",
+  "afterPack": "build/afterPack.js",
   "productName": "OMSAT-C",
   "directories": {
     "output": "release/${version}"
@@ -98,6 +99,19 @@
     "createStartMenuShortcut": true,
     "shortcutName": "OMSAT-C",
     "include": "build/installer.nsh",
+    "differentialPackage": false,
+    "preCompressedFileExtensions": [
+      ".avi",
+      ".mov",
+      ".m4v",
+      ".mp4",
+      ".m4p",
+      ".qt",
+      ".mkv",
+      ".webm",
+      ".vmdk",
+      ".zip"
+    ],
     "uninstallDisplayName": "OMSAT-C",
     "warningsAsErrors": false,
     "allowElevation": true

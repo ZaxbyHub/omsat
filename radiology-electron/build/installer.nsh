@@ -1,6 +1,8 @@
 ; installer.nsh — Custom NSIS installer hooks for OMSAT-C
-; Provides progress feedback during the 1.5 GB installation
-; which can take 5-15 minutes depending on hardware.
+; Provides progress feedback during the ~1.5 GB installation and unpacks
+; the Python runtime in parallel (customInstall below). Measured on a
+; Core Ultra 7 258V laptop with Defender real-time protection on: about
+; 41 s for a silent install (v1.0.23's single-threaded install: ~306 s).
 ;
 ; IMPORTANT: This file is included via computeCommonInstallerScriptHeader()
 ; which runs BEFORE common.nsh, MUI2.nsh, LogicLib.nsh, and nsDialogs.nsh.
@@ -51,7 +53,7 @@ Function readyToInstallCreate
   Pop $1
 
   ; Warning about installation time
-  ${NSD_CreateLabel} 0 40u 100% 60u "This installation includes AI and machine learning components$\r$\n(approximately 1.5 GB). Depending on your system, the installation$\r$\nmay take 5 to 15 minutes.$\r$\n$\r$\nPlease do not close or cancel the installer during this process."
+  ${NSD_CreateLabel} 0 40u 100% 60u "This installation includes AI and machine learning components$\r$\n(approximately 1.5 GB). Installation usually takes 1 to 5 minutes,$\r$\ndepending on your disk, processor and security software.$\r$\n$\r$\nPlease do not close or cancel the installer during this process."
   Pop $1
   CreateFont $2 "Segoe UI" 10 400
   SendMessage $1 ${WM_SETFONT} $2 0
@@ -87,10 +89,68 @@ FunctionEnd
 
 ;----------------------------------------------------------------------
 ; customInstall — inserted in installSection.nsh, AFTER files
-; are extracted by installApplicationFiles.
+; are extracted by installApplicationFiles (and after the uninstaller,
+; registry entries and shortcuts are written).
+;
+; Parallel runtime unpack (install-speed design). The build packed the
+; Python runtime's site-packages into
+; resources\python-runtime\omsat-runtime-payload.zip (build/afterPack.js),
+; which electron-builder embedded as-is (nsis.preCompressedFileExtensions).
+; scripts/runtime_payload.py, run here by the just-installed interpreter,
+; checks the .zip/.pth files embedded outside the archive, extracts it with
+; min(4, CPUs) worker processes (at least 1), checks the size and SHA-256 of
+; every file against the archive's manifest, deletes the archive and exits 0.
+; On any failure it removes what it extracted and exits non-zero; the install
+; then rolls back - the just-written uninstaller runs silently in place
+; (files, shortcuts, registry; removed here directly if it cannot run), the
+; install directory is removed - and aborts (exit code 2), so a partial
+; runtime is never shipped. On an upgrade the previous version was already
+; uninstalled before this point (installSection.nsh), so a failed upgrade
+; leaves no version installed.
+; -I: ignore PYTHON* variables, user site and the script's directory.
 ;----------------------------------------------------------------------
+!define OMSAT_RUNTIME_DIR "$INSTDIR\resources\python-runtime"
+
 !macro customInstall
   SetDetailsPrint both
+  DetailPrint "Unpacking the Python runtime (parallel)..."
+  File "/oname=$PLUGINSDIR\omsat_runtime_payload.py" "${PROJECT_DIR}\scripts\runtime_payload.py"
+  nsExec::ExecToLog '"${OMSAT_RUNTIME_DIR}\Scripts\python.exe" -I -B "$PLUGINSDIR\omsat_runtime_payload.py" unpack "${OMSAT_RUNTIME_DIR}"'
+  Pop $0
+  ${If} $0 != "0"
+    DetailPrint "The Python runtime could not be unpacked (unpacker result: $0). Rolling back."
+    ; Leave the install directory first: it is the current directory, which
+    ; would keep RMDir from removing it.
+    SetOutPath "$TEMP"
+    ${If} $installMode == "all"
+      StrCpy $1 "/allusers"
+    ${Else}
+      StrCpy $1 "/currentuser"
+    ${EndIf}
+    ClearErrors
+    ExecWait '"$INSTDIR\${UNINSTALL_FILENAME}" /S $1 _?=$INSTDIR' $2
+    ${If} ${Errors}
+    ${OrIf} $2 != "0"
+      ; The uninstaller could not run or did not finish: remove what it
+      ; would have removed (registry entries, shortcuts) here, the same
+      ; keys and links its uninstall section deletes.
+      DetailPrint "The uninstaller did not complete (result $2); removing the registry entries and shortcuts directly."
+      DeleteRegKey SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}"
+      !ifdef UNINSTALL_REGISTRY_KEY_2
+        DeleteRegKey SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY_2}"
+      !endif
+      DeleteRegKey SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}"
+      Delete "$newDesktopLink"
+      Delete "$newStartMenuLink"
+    ${EndIf}
+    ; With _?= the uninstaller cannot delete itself; this also removes the
+    ; files if it did not run. Like the uninstaller's own RMDir /r, it
+    ; removes the whole install directory.
+    RMDir /r "$INSTDIR"
+    MessageBox MB_OK|MB_ICONSTOP "OMSAT-C could not be installed: the Python runtime failed to unpack (result $0).$\r$\nNothing was left installed. Check free disk space and that no security software blocked the installer, then run it again." /SD IDOK
+    SetErrorLevel 2
+    Abort "Installation failed: the Python runtime could not be unpacked."
+  ${EndIf}
   DetailPrint ""
   DetailPrint "Installation complete!"
   DetailPrint "OMSAT-C is ready to use."

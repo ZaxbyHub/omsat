@@ -9,7 +9,7 @@ This guide covers installing OMSAT-C for clinical use.
 1. Download `OMSAT-C-1.0.23-setup.exe`
 2. Double-click to run
 3. Follow installation wizard
-4. Wait for completion (5-15 minutes)
+4. Wait for completion (usually 1-5 minutes)
 5. Launch OMSAT-C from desktop
 
 ### For IT Administrators
@@ -107,7 +107,7 @@ certutil -hashfile OMSAT-C-1.0.23-setup.exe SHA256
 
 4. **Ready to Install**
    - Review the "Ready to Install" page
-   - **Note:** Installation takes 5-15 minutes
+   - **Note:** Installation usually takes 1-5 minutes
    - Click "Install"
 
 5. **Wait for Installation**
@@ -273,14 +273,25 @@ To preserve during uninstall: **Uncheck** "Also delete all user data and setting
 
 ### Installation Takes Too Long
 
-**Expected:** 5-15 minutes  
-**If stuck >20 minutes:**
+**Expected:** usually 1-5 minutes (about 40 seconds on a current laptop with
+Microsoft Defender on). The last step unpacks the Python runtime with up to
+four processes in parallel; the details pane shows `Unpacking the Python
+runtime (parallel)...` while it runs.  
+**If stuck >15 minutes:**
 1. Check disk space (need 2 GB)
 2. Check Task Manager for activity
 3. Cancel and retry
 4. Restart computer and retry
 
 ### "Installation Failed" Error
+
+If the Python runtime cannot be unpacked (for example the disk is full or
+security software blocks a file), the installer removes everything it
+installed (files, shortcuts and the uninstall entry), shows an error, and a
+silent install (`/S`) exits with code 2, so a partly unpacked runtime is never
+left in place. When upgrading, the previous version has already been removed
+at that point, so OMSAT-C stays uninstalled until the installer succeeds; fix
+the cause and run the installer again.
 
 **Check:**
 1. Sufficient disk space

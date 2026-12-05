@@ -5,7 +5,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { execSync, execFileSync } = require('child_process');
+const { execSync, execFileSync, spawnSync } = require('child_process');
 const os = require('os');
 
 // ANSI escape table. Raw escapes print as garbage on Windows consoles
@@ -129,6 +129,66 @@ function buildValidationEnv(windows, env = process.env) {
     PYTHONNOUSERSITE: '1',
     PYTHONDONTWRITEBYTECODE: '1',
   };
+}
+
+/** Modules the "before" census imported that the "after" census did not. */
+function compareCensus(before, after) {
+  const afterOk = new Set(after.ok);
+  return before.ok.filter((name) => !afterOk.has(name)).sort();
+}
+
+/**
+ * Windows runtime layout (scripts/runtime_zip_layout.py): the stdlib moves
+ * into Lib/pythonXY-stdlib.zip and the zip-safe pure-Python packages into
+ * Lib/site-packages/omsat-pure-packages.zip, so the installer creates ~2,400
+ * fewer files. The move must not cost a single import, so:
+ *   1. census before: import every stdlib module/submodule and every
+ *      submodule of the packages about to move (scrubbed env, no bytecode);
+ *   2. apply the layout with the runtime's own interpreter (.pyc magic);
+ *   3. census after: every module that imported before must still import;
+ *   4. verify: the moved modules really load from their archives as .pyc
+ *      and the stdlib archive sits on sys.path directly after Lib/;
+ *   5. a bare interpreter start writes nothing to stderr (a broken .pth
+ *      line is reported there by site, not raised).
+ * Any failure throws and aborts the build.
+ */
+function applyZipLayout(venvPython, venvDir, env, run = execFileSync) {
+  const tool = path.join(__dirname, 'runtime_zip_layout.py');
+  const sitePackages = path.join(venvDir, 'Lib', 'site-packages');
+  const py = (args) => run(venvPython, args, {
+    encoding: 'utf8',
+    windowsHide: true,
+    env,
+    timeout: 900000,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const selection = JSON.parse(py(['-I', '-S', '-B', tool, 'select', sitePackages]));
+  const modules = selection.selected.map((name) => (name.endsWith('.py') ? name.slice(0, -3) : name)).join(',');
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'omsat-zip-layout-'));
+  try {
+    const beforeFile = path.join(work, 'census-before.json');
+    const afterFile = path.join(work, 'census-after.json');
+    const summaryFile = path.join(work, 'summary.json');
+    py(['-I', '-B', tool, 'census', beforeFile, '--packages', modules]);
+    py(['-I', '-S', '-B', tool, 'apply', venvDir, '--summary', summaryFile]);
+    py(['-I', '-B', tool, 'census', afterFile, '--packages', modules]);
+    const before = JSON.parse(fs.readFileSync(beforeFile, 'utf8'));
+    const after = JSON.parse(fs.readFileSync(afterFile, 'utf8'));
+    const lost = compareCensus(before, after);
+    if (lost.length > 0) {
+      throw new Error(`zipped layout lost ${lost.length} importable module(s): ${lost.slice(0, 20).join(', ')}` +
+        ' (keep the owning stdlib entry loose via STDLIB_LOOSE, or the package via select_pure)');
+    }
+    py(['-I', '-B', tool, 'verify', venvDir, '--packages', modules]);
+    const bare = spawnSync(venvPython, ['-c', 'pass'], { encoding: 'utf8', windowsHide: true, env, timeout: 60000 });
+    if (bare.status !== 0 || bare.stderr) {
+      throw new Error(`the zipped runtime does not start cleanly (exit ${bare.status}): ${bare.stderr}`);
+    }
+    const summary = JSON.parse(fs.readFileSync(summaryFile, 'utf8'));
+    return { summary, before: before.ok.length, after: after.ok.length };
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
 }
 
 // Find system Python executable
@@ -446,6 +506,18 @@ try {
     }
   }
   
+  // Windows: zip the stdlib and the zip-safe pure-Python packages (fewer
+  // loose files for the installer to create) and prove the move lost no
+  // importable module; see applyZipLayout above.
+  if (isWindows) {
+    logHeader('Zipping the standard library and pure-Python packages');
+    const layout = applyZipLayout(venvPython, venvDir, buildValidationEnv(true));
+    logSuccess(`Zipped ${layout.summary.stdlib_files} stdlib files into Lib/${path.basename(layout.summary.stdlib_zip)} and ` +
+      `${layout.summary.pure_files} files of ${layout.summary.pure_modules.length} pure packages into Lib/site-packages/${layout.summary.pure_zip}`);
+    logSuccess(`Import census: ${layout.before} modules imported before, ${layout.after} after, none lost; ` +
+      'zipped modules load from their archives as precompiled .pyc');
+  }
+
   // Validate the venv by importing core modules
   // sherpa_onnx is the primary backend; openvino/torch/transformers are the fallback.
   // Both sets must be importable in the bundled runtime for fully offline operation.
@@ -505,4 +577,4 @@ if (require.main === module) {
   main();
 }
 
-module.exports = { resolveColors, buildValidationEnv };
+module.exports = { resolveColors, buildValidationEnv, compareCensus, applyZipLayout };

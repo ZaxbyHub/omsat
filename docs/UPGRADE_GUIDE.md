@@ -39,7 +39,7 @@ This guide covers upgrading OMSAT-C from previous versions while preserving user
 2. Run the installer
 3. The installer will detect the existing installation
 4. Choose "Yes" to upgrade
-5. Wait for installation to complete (5-15 minutes)
+5. Wait for installation to complete (usually 1-5 minutes)
 6. Launch OMSAT-C to verify
 
 **Method 2: Silent Upgrade**

@@ -275,3 +275,122 @@ describe('HAI-DEF licence notice ships with the installer', () => {
     expect(fs.readFileSync(path.join(dir, 'PYTHON-LICENSE.txt'), 'utf8')).toContain('PYTHON SOFTWARE FOUNDATION LICENSE');
   });
 });
+
+/**
+ * Install-speed design: the runtime's site-packages travel as one stored
+ * .zip that the installer unpacks with several worker processes
+ * (scripts/runtime_payload.py), and the stdlib/pure packages are zipped in
+ * the runtime itself (scripts/runtime_zip_layout.py). The behaviour of both
+ * scripts is pinned in python/test_runtime_payload.py and
+ * python/test_runtime_zip_layout.py; these pins hold the wiring.
+ */
+describe('install-speed: runtime payload wiring', () => {
+  const builder = yaml.load(fs.readFileSync(path.join(APP_DIR, 'electron-builder.yml'), 'utf8'));
+  const nsh = fs.readFileSync(path.join(APP_DIR, 'build', 'installer.nsh'), 'utf8');
+  const afterPack = require(path.join(APP_DIR, 'build', 'afterPack.js'));
+
+  it('electron-builder packs the payload after packing and embeds .zip files outside its LZMA archive', () => {
+    expect(builder.afterPack).toBe('build/afterPack.js');
+    // differentialPackage (default true) forces the 7z route and ignores the
+    // installer-side options; the payload must be stored, not re-compressed.
+    expect(builder.nsis.differentialPackage).toBe(false);
+    expect(builder.nsis.preCompressedFileExtensions).toContain('.zip');
+    // The electron-builder defaults stay in the list (the option replaces them).
+    for (const ext of ['.avi', '.mov', '.m4v', '.mp4', '.m4p', '.qt', '.mkv', '.webm', '.vmdk']) {
+      expect(builder.nsis.preCompressedFileExtensions).toContain(ext);
+    }
+  });
+
+  it('afterPack packs only for a Windows NSIS build, with the runtime interpreter isolated', () => {
+    const calls = [];
+    const exec = (...args) => calls.push(args);
+    const appOutDir = path.join('X:', 'out', 'win-unpacked');
+    const win = { electronPlatformName: 'win32', appOutDir, targets: [{ name: 'nsis' }] };
+    expect(afterPack.packRuntimePayload(win, exec)).toBe(true);
+    expect(calls).toHaveLength(1);
+    const runtime = path.join(appOutDir, 'resources', 'python-runtime');
+    const [file, args, opts] = calls[0];
+    expect(file).toBe(path.join(runtime, 'Scripts', 'python.exe'));
+    expect(args).toEqual(['-I', '-B', afterPack.PAYLOAD_SCRIPT, 'pack', runtime]);
+    expect(path.basename(afterPack.PAYLOAD_SCRIPT)).toBe('runtime_payload.py');
+    expect(fs.existsSync(afterPack.PAYLOAD_SCRIPT)).toBe(true);
+    expect(opts.env.PATH).toMatch(/System32$/i);
+    expect(opts.env).not.toHaveProperty('PYTHONPATH');
+
+    for (const ctx of [
+      { ...win, targets: [{ name: 'dir' }] },
+      { ...win, targets: [] },
+      { ...win, electronPlatformName: 'darwin' },
+      { ...win, electronPlatformName: 'linux', targets: [{ name: 'nsis' }] },
+    ]) {
+      expect(afterPack.packRuntimePayload(ctx, exec)).toBe(false);
+    }
+    expect(calls).toHaveLength(1);
+  });
+
+  it('a failed pack fails the build', () => {
+    const ctx = { electronPlatformName: 'win32', appOutDir: 'X:/o', targets: [{ name: 'nsis' }] };
+    const boom = () => { throw new Error('pack exited 1'); };
+    expect(() => afterPack.packRuntimePayload(ctx, boom)).toThrow('pack exited 1');
+  });
+
+  it('the installer unpacks with the bundled interpreter and rolls back on a non-zero result', () => {
+    const body = nsh.match(/!macro customInstall\b([\s\S]*?)!macroend/)[1];
+    expect(body).toContain('File "/oname=$PLUGINSDIR\\omsat_runtime_payload.py" "${PROJECT_DIR}\\scripts\\runtime_payload.py"');
+    expect(body).toMatch(/nsExec::ExecToLog '"\$\{OMSAT_RUNTIME_DIR\}\\Scripts\\python\.exe" -I -B "\$PLUGINSDIR\\omsat_runtime_payload\.py" unpack "\$\{OMSAT_RUNTIME_DIR\}"'\s*Pop \$0/);
+    expect(nsh).toContain('!define OMSAT_RUNTIME_DIR "$INSTDIR\\resources\\python-runtime"');
+    // Any result other than exactly "0" (incl. "error"/"timeout" from nsExec) fails.
+    const failure = body.match(/\$\{If\} \$0 != "0"([\s\S]*?)\$\{EndIf\}\s*DetailPrint ""/)[1];
+    expect(failure).toContain('ExecWait \'"$INSTDIR\\${UNINSTALL_FILENAME}" /S $1 _?=$INSTDIR\' $2');
+    // If the uninstaller cannot run or fails, its registry and shortcut
+    // removal happens here instead.
+    const fallback = failure.match(/\$\{If\} \$\{Errors\}\s*\$\{OrIf\} \$2 != "0"([\s\S]*?)\$\{EndIf\}/)[1];
+    expect(fallback).toContain('DeleteRegKey SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}"');
+    expect(fallback).toContain('DeleteRegKey SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}"');
+    expect(fallback).toContain('Delete "$newDesktopLink"');
+    expect(fallback).toContain('Delete "$newStartMenuLink"');
+    expect(failure.indexOf('ClearErrors')).toBeLessThan(failure.indexOf('ExecWait'));
+    expect(failure).toContain('RMDir /r "$INSTDIR"');
+    expect(failure).toMatch(/SetErrorLevel 2\s*Abort /);
+    expect(failure.indexOf('SetOutPath "$TEMP"')).toBeLessThan(failure.indexOf('RMDir /r'));
+  });
+});
+
+describe('install-speed: zipped runtime layout wiring (bundle-python.js)', () => {
+  const bundle = require(path.join(APP_DIR, 'scripts', 'bundle-python.js'));
+  const src = fs.readFileSync(path.join(APP_DIR, 'scripts', 'bundle-python.js'), 'utf8');
+
+  it('applies the layout on Windows before the import validation', () => {
+    const apply = src.indexOf('applyZipLayout(venvPython, venvDir, buildValidationEnv(true))');
+    const validate = src.indexOf("logHeader('Validating Python environment')");
+    expect(apply).toBeGreaterThan(0);
+    expect(validate).toBeGreaterThan(apply);
+    expect(src.slice(apply - 200, apply)).toMatch(/if \(isWindows\) \{/);
+  });
+
+  it('compareCensus reports exactly the modules that stopped importing', () => {
+    expect(bundle.compareCensus({ ok: ['a', 'c', 'b'] }, { ok: ['a', 'd'] })).toEqual(['b', 'c']);
+    expect(bundle.compareCensus({ ok: ['a'] }, { ok: ['a', 'b'] })).toEqual([]);
+  });
+
+  it('applyZipLayout runs select, census, apply, census in order and fails the build on a lost import', () => {
+    const calls = [];
+    const run = (exe, args) => {
+      calls.push(args);
+      const sub = args[args.indexOf(path.join(APP_DIR, 'scripts', 'runtime_zip_layout.py')) + 1];
+      if (sub === 'select') return JSON.stringify({ selected: ['purepkg', 'single.py'], rejected: {} });
+      if (sub === 'census') {
+        const out = args[args.indexOf('census') + 1];
+        const first = calls.filter((a) => a.includes('census')).length === 1;
+        fs.writeFileSync(out, JSON.stringify({ ok: first ? ['json', 'lib2to3.pgen2'] : ['json'], failed: {} }));
+      }
+      return '';
+    };
+    expect(() => bundle.applyZipLayout('py.exe', 'X:/rt', {}, run)).toThrow(/lost 1 importable module\(s\): lib2to3\.pgen2/);
+    const subs = calls.map((a) => a[a.indexOf(path.join(APP_DIR, 'scripts', 'runtime_zip_layout.py')) + 1]);
+    expect(subs).toEqual(['select', 'census', 'apply', 'census']);
+    expect(calls[1]).toContain('purepkg,single');
+    for (const a of calls) expect(a.slice(0, 1)).toEqual(['-I']);
+    expect(calls[2].slice(0, 3)).toEqual(['-I', '-S', '-B']);
+  });
+});
