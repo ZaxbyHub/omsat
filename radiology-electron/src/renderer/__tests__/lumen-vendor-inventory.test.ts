@@ -4,9 +4,11 @@
  * inertness pin is replaced by the adoption contract at the end of this file.
  */
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { join, relative, resolve } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import * as ts from 'typescript';
 
 const RENDERER = resolve(__dirname, '..');
 const SRC = join(RENDERER, 'src');
@@ -113,17 +115,18 @@ describe('lumen vendor inventory', () => {
   // in main.tsx; app code reaches the primitives only through the ui barrel; and every Lumen
   // variable that app CSS reads is defined by the token sheet.
   describe('adoption contract (issue #64): one token-sheet import, barrel-only ui imports', () => {
-    const tokenNames = [
-      ...new Set(
-        [...readFileSync(TOKENS, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/(--[\w-]+)\s*:/g)].map(
-          (m) => m[1]
-        )
-      ),
+    /** Variables a token sheet really declares (a declaration inside a comment does not count). */
+    const tokenNamesOf = (css: string): string[] => [
+      ...new Set([...css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/(--[\w-]+)\s*:/g)].map((m) => m[1])),
     ];
-    // Every renderer source file that is not part of the vendored foundation itself.
-    const appFiles = walk(SRC).filter(
-      (f) => /\.(tsx?|css)$/.test(f) && !f.startsWith(UI_DIR) && f !== TOKENS
-    );
+    const tokenNames = tokenNamesOf(readFileSync(TOKENS, 'utf8'));
+    /** Every source file under `src` that is not part of the vendored foundation itself
+     * (`src/ui/`, with the separator so a sibling like `ui-extra/` is still app code) or the token sheet. */
+    const appFilesUnder = (src: string): string[] =>
+      walk(src).filter(
+        (f) => /\.(tsx?|css)$/.test(f) && !f.startsWith(join(src, 'ui') + sep) && f !== join(src, 'styles/lumen-tokens.css')
+      );
+    const appFiles = appFilesUnder(SRC);
 
     // Module specifiers (ES import/export-from, dynamic import, require, CSS @import).
     const SPEC = /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*|@import\s+(?:url\()?\s*)['"]([^'"]+)['"]/g;
@@ -162,27 +165,189 @@ describe('lumen vendor inventory', () => {
       expect(importers).toEqual(['main.tsx']);
     });
 
-    it('app code imports the ui primitives only through the barrel (never a file under ui/)', () => {
-      const deep = appFiles.flatMap((f) =>
+    const deepUiImports = (files: string[], src: string): string[] =>
+      files.flatMap((f) =>
         specifiers(readFileSync(f, 'utf8'))
           .filter((s) => reachesUi(s) && !isBarrel(s))
-          .map((s) => `${rel(f)} -> ${s}`)
+          .map((s) => `${relative(src, f).split('\\').join('/')} -> ${s}`)
       );
-      expect(deep).toEqual([]);
+
+    it('app code imports the ui primitives only through the barrel (never a file under ui/)', () => {
+      expect(deepUiImports(appFiles, SRC)).toEqual([]);
       // The re-skin did adopt the barrel (guards against this check passing vacuously).
       expect(appFiles.filter((f) => specifiers(readFileSync(f, 'utf8')).some(isBarrel)).length).toBeGreaterThan(5);
     });
 
-    it('every CSS variable that app CSS reads is defined by the token sheet', () => {
-      const undefinedVars = appFiles
-        .filter((f) => f.endsWith('.css'))
-        .flatMap((f) =>
-          [...readFileSync(f, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/var\(\s*(--[\w-]+)/g)]
-            .map((m) => m[1])
-            .filter((v) => !tokenNames.includes(v))
-            .map((v) => `${rel(f)}: ${v}`)
+    // Component-local custom properties that app code both sets and reads itself (not Lumen
+    // tokens). None exist today; add a name here with a reason if a component introduces one.
+    const LOCAL_VARS: ReadonlySet<string> = new Set<string>();
+
+    const blank = (m: string): string => m.replace(/[^\n]/g, ' ');
+    /** Real comment ranges of a .ts/.tsx source, from the TypeScript parser itself: it knows that JSX
+     * text, strings, template literals and regex literals are not comments. Comments are trivia
+     * before a token (leading) or after it on its line (trailing); every node and token is visited. */
+    const commentRanges = (text: string, name: string): Array<[number, number]> => {
+      const sf = ts.createSourceFile(
+        name,
+        text,
+        ts.ScriptTarget.Latest,
+        true,
+        name.endsWith('x') ? ts.ScriptKind.TSX : ts.ScriptKind.TS
+      );
+      const found = new Map<number, number>(); // pos -> end (dedupes leading/trailing overlap)
+      const add = (ranges: ts.CommentRange[] | undefined): void => {
+        for (const r of ranges ?? []) found.set(r.pos, r.end);
+      };
+      // JSX text is text: where it starts, neither leading nor trailing comment scanning applies
+      // (after the `>` of `<p>`, a trailing scan would read the text `//x` as a comment).
+      const jsxTextStarts = new Set<number>();
+      const collectJsxText = (node: ts.Node): void => {
+        if (node.kind === ts.SyntaxKind.JsxText) jsxTextStarts.add(node.pos);
+        ts.forEachChild(node, collectJsxText);
+      };
+      collectJsxText(sf);
+      const visit = (node: ts.Node): void => {
+        // By position, not kind: the SyntaxList that wraps JSX children starts where the first JsxText does.
+        if (!jsxTextStarts.has(node.pos)) add(ts.getLeadingCommentRanges(text, node.pos));
+        if (!jsxTextStarts.has(node.end)) add(ts.getTrailingCommentRanges(text, node.end));
+        node.getChildren(sf).forEach(visit);
+      };
+      visit(sf);
+      return [...found].sort((a, b) => a[0] - b[0]);
+    };
+    /** Source text with comments blanked (newlines kept); strings and JSX text are left intact. In
+     * .css only block comments exist. */
+    const withoutComments = (file: string): string => {
+      const text = readFileSync(file, 'utf8');
+      if (!/\.tsx?$/.test(file)) return text.replace(/\/\*[\s\S]*?\*\//g, blank);
+      let out = '';
+      let at = 0;
+      for (const [pos, end] of commentRanges(text, file)) {
+        if (pos < at) continue;
+        out += text.slice(at, pos) + blank(text.slice(pos, end));
+        at = end;
+      }
+      return out + text.slice(at);
+    };
+
+    const undefinedVarsIn = (files: string[], src: string, names: string[]): string[] =>
+      files.flatMap((f) =>
+        [...withoutComments(f).matchAll(/var\(\s*(--[\w-]+)/g)]
+          .map((m) => m[1])
+          .filter((v) => !names.includes(v) && !LOCAL_VARS.has(v))
+          .map((v) => `${relative(src, f).split('\\').join('/')}: ${v}`)
+      );
+
+    it('every CSS variable that app CSS or app .ts/.tsx reads is defined by the token sheet', () => {
+      expect(appFiles.some((f) => /\.tsx?$/.test(f))).toBe(true);
+      expect(undefinedVarsIn(appFiles, SRC, tokenNames)).toEqual([]);
+    });
+
+    describe('self-tests on fixture trees (each fails if its fix is reverted)', () => {
+      const withTree = (files: Record<string, string>, body: (src: string) => void): void => {
+        const src = mkdtempSync(join(tmpdir(), 'omsat-vendor-probe-'));
+        try {
+          for (const [name, text] of Object.entries(files)) {
+            mkdirSync(dirname(join(src, name)), { recursive: true });
+            writeFileSync(join(src, name), text);
+          }
+          body(src);
+        } finally {
+          rmSync(src, { recursive: true, force: true });
+        }
+      };
+
+      it('FB-21: an undefined var(--nope) in an app .tsx is flagged, a defined one and a comment are not', () => {
+        withTree(
+          {
+            'components/Probe.tsx': "export const s = { color: 'var(--nope)', background: 'var(--accent)' }; /* var(--also-nope) */\n",
+            'ui/Vendored.tsx': "export const v = 'var(--ignored-nope)';\n",
+          },
+          (src) => {
+            expect(undefinedVarsIn(appFilesUnder(src), src, ['--accent'])).toEqual(['components/Probe.tsx: --nope']);
+          }
         );
-      expect(undefinedVars).toEqual([]);
+      });
+
+      it('a // line comment in .ts/.tsx is not a read, but a URL before a real read does not hide it', () => {
+        withTree(
+          {
+            'components/Line.tsx':
+              "// var(--commented)\nconst a = 1; // trailing var(--also-commented)\nconst u = 'https://x.y'; const c = 'var(--real-nope)';\n",
+            'components/line.css': '.a { color: var(--css-nope); }\n',
+          },
+          (src) => {
+            expect(undefinedVarsIn(appFilesUnder(src), src, []).sort()).toEqual([
+              'components/Line.tsx: --real-nope',
+              'components/line.css: --css-nope',
+            ]);
+          }
+        );
+      });
+
+      it('a // inside a string does not hide a later read on the same line; a comment-only line is ignored', () => {
+        withTree(
+          {
+            'components/Str.tsx':
+              "const p = '//cdn/x'; const color = 'var(--missing)';\n// var(--c)\nconst t = `//${1}` + \"var(--missing2)\"; /* var(--d) */\nconst s = '/* var(--missing3) */';\n",
+          },
+          (src) => {
+            expect(undefinedVarsIn(appFilesUnder(src), src, []).sort()).toEqual([
+              'components/Str.tsx: --missing',
+              'components/Str.tsx: --missing2',
+              'components/Str.tsx: --missing3',
+            ]);
+          }
+        );
+      });
+
+      it('the TypeScript parser decides what is a comment: JSX text, template expressions, regex literals', () => {
+        withTree(
+          {
+            'components/Jsx.tsx':
+              "export const A = () => <p>https://example.com <span style={{ color: 'var(--missing)' }} /></p>;\n" +
+              "export const B = () => <p>//not a comment <i style={{ color: 'var(--jsx-after)' }} /></p>;\n",
+            // The SyntaxList wrapping JSX children starts where the JSX text starts: a comment opener
+            // in the text must not hide the live expression that follows it.
+            'components/Live.tsx':
+              "export const L = () => <div>\n  /* note: {<span style={{ color: 'var(--does-not-exist)' }} />} */\n</div>;\n",
+            'components/Line.tsx': 'export const D = () => <div>\n  // var(--d)\n</div>;\n',
+            'components/Frag.tsx': 'export const G = () => <>\n// var(--g)\n</>;\n',
+            'components/Tpl.ts': 'export const t = `value ${ /* var(--comment-only) */ 1 }`;\n',
+            'components/Re.ts': "const r = /'/; const c = 'var(--after-regex)';\n",
+          },
+          (src) => {
+            expect(undefinedVarsIn(appFilesUnder(src), src, []).sort()).toEqual([
+              'components/Frag.tsx: --g',
+              'components/Jsx.tsx: --jsx-after',
+              'components/Jsx.tsx: --missing',
+              'components/Line.tsx: --d',
+              'components/Live.tsx: --does-not-exist',
+              'components/Re.ts: --after-regex',
+            ]);
+          }
+        );
+      });
+
+      it('FB-22: a token that appears only inside a /* */ comment is not defined', () => {
+        const names = tokenNamesOf(':root { --r-live: 4px; }\n/* --r-card: 8px; */\n');
+        expect(names).toContain('--r-live');
+        expect(names).not.toContain('--r-card');
+      });
+
+      it('FB-25: a sibling ui-extra/ directory is app code, so its deep import of ../ui/icons is flagged', () => {
+        withTree(
+          {
+            'ui/Own.tsx': "import { Icon } from './icons';\n",
+            'ui-extra/Bar.tsx': "import { Icon } from '../ui/icons';\n",
+          },
+          (src) => {
+            const files = appFilesUnder(src);
+            expect(files.map((f) => relative(src, f).split('\\').join('/'))).toEqual(['ui-extra/Bar.tsx']);
+            expect(deepUiImports(files, src)).toEqual(['ui-extra/Bar.tsx -> ../ui/icons']);
+          }
+        );
+      });
     });
   });
 });

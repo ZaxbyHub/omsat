@@ -585,6 +585,13 @@ describe('#64 AC4 Toast persistent option', () => {
     expect(document.querySelectorAll('[data-toast-id]')).toHaveLength(MAX_TOASTS + 2);
   });
 
+  it('a new info toast is still shown when MAX_TOASTS persistent errors fill the list', () => {
+    const errors = Array.from({ length: MAX_TOASTS }, (_, i) => [`err ${i}`, 'error', true] as [string, 'error', boolean]);
+    fire([...errors, ['fresh info', 'info']]);
+    expect(viewportText()).toContain('fresh info');
+    expect(document.querySelectorAll('[data-toast-id]')).toHaveLength(MAX_TOASTS + 1);
+  });
+
   // Issues toasts one act() at a time, so a running timer exists before the next call.
   function renderShow(): (message: string, type: 'error' | 'info', persistent?: boolean) => void {
     let show: ReturnType<typeof useToast>['showToast'] = () => undefined;

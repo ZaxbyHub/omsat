@@ -12,7 +12,7 @@
  * `var(--name)` whose variable the token sheet defines.
  */
 import { describe, expect, it } from 'vitest';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -20,6 +20,8 @@ import { createRequire } from 'node:module';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(here, '../src');
+const RENDERER = resolve(here, '..');
+const INDEX_HTML = join(RENDERER, 'index.html');
 const TOKENS = join(SRC, 'styles/lumen-tokens.css');
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const config = createRequire(import.meta.url)('../../../tailwind.config.js');
@@ -52,11 +54,27 @@ function walk(dir: string): string[] {
   });
 }
 
-/** Every banned utility in the .ts/.tsx files under `root`, as `file:line: match (kind)`. */
-function scan(root: string): string[] {
+const SCANNED = /\.(?:tsx?|jsx?|html|css)$/;
+
+/** CSS with everything except complete `@apply ...;` statements (which may span lines) blanked out,
+ * newlines kept so line numbers hold. A `/` elsewhere in CSS is a division, a font shorthand ... */
+function applyOnly(rawCss: string): string {
+  // Comments and quoted strings first: an `@apply` inside either is not a statement.
+  const css = rawCss.replace(/\/\*[\s\S]*?\*\/|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'/g, (m) => m.replace(/[^\n]/g, ' '));
+  const out = css.replace(/[^\n]/g, ' ').split('');
+  for (const m of css.matchAll(/@apply\b[^;}]*/g)) {
+    for (let k = 0; k < m[0].length; k++) out[m.index! + k] = m[0][k];
+  }
+  return out.join('');
+}
+
+/** Every banned utility in `files`, as `file:line: match (kind)`. .ts/.tsx/.js/.jsx/.html are scanned
+ * line by line; .css only inside `@apply` statements. */
+function scanFiles(files: string[], root: string): string[] {
   const hits: string[] = [];
-  for (const file of walk(root).filter((f) => /\.tsx?$/.test(f))) {
-    readFileSync(file, 'utf8')
+  for (const file of files.filter((f) => SCANNED.test(f))) {
+    const text = readFileSync(file, 'utf8');
+    (file.endsWith('.css') ? applyOnly(text) : text)
       .split(/\r?\n/)
       .forEach((line, i) => {
         for (const [kind, re] of PATTERNS) {
@@ -67,6 +85,38 @@ function scan(root: string): string[] {
       });
   }
   return hits;
+}
+
+const scan = (root: string): string[] => scanFiles(walk(root), root);
+
+/** The files the production ratchet scans under a renderer root: everything in `src/`, plus the entry
+ * document `index.html` that sits beside it. */
+function rendererFiles(renderer: string): string[] {
+  const html = join(renderer, 'index.html');
+  return [...walk(join(renderer, 'src')), ...(existsSync(html) ? [html] : [])];
+}
+
+/** Custom properties a token sheet really declares (declarations inside comments do not count). */
+const definedVars = (css: string): Set<string> =>
+  new Set([...css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/(--[\w-]+)\s*:/g)].map((m) => m[1]));
+
+/** The font and radius bridges of a Tailwind theme (`theme.extend.fontFamily` / `borderRadius`) judged
+ * against a token sheet's text: every ref must be a plain var(--name) the sheet really declares. */
+function bridgeProblems(tokensText: string, tailwindConfig: { theme: { extend: Record<string, unknown> } }): string[] {
+  const { fontFamily, borderRadius } = tailwindConfig.theme.extend as {
+    fontFamily: Record<string, string[]>;
+    borderRadius: Record<string, string>;
+  };
+  return undefinedRefs(definedVars(tokensText), [...Object.values(fontFamily).flat(), ...Object.values(borderRadius)]);
+}
+
+/** Bridge values that are not a plain var(--name), or whose variable is not in `defined`. */
+function undefinedRefs(defined: Set<string>, refs: string[]): string[] {
+  return refs.flatMap((ref) => {
+    const m = /^var\((--[\w-]+)\)$/.exec(ref);
+    if (!m) return [`${ref} is not a plain var(--name)`];
+    return defined.has(m[1]) ? [] : [`${ref} is not defined in lumen-tokens.css`];
+  });
 }
 
 describe('AC2 (issue #64): alpha-modifier drift ratchet', () => {
@@ -88,7 +138,25 @@ describe('AC2 (issue #64): alpha-modifier drift ratchet', () => {
           'export const J = () => <div className="text-[#fff]/50 text-[var(--x)]/20 text-primary/50 text-[color:var(--x)]/[.5]" />;',
         ].join('\n')
       );
-      const hits = scan(dir);
+      writeFileSync(join(dir, 'probe.html'), '<div class="p-2 bg-surface/80 w-1/2"></div>\n');
+      writeFileSync(join(dir, 'probe.css'), '.x { @apply bg-primary/[.15] p-2; }\n.y { width: calc(100% / 3); font: 12px/1.5 x; }\n');
+      writeFileSync(join(dir, 'probe.jsx'), 'export const K = () => <div className="border-white/20" />;\n');
+      writeFileSync(join(dir, 'probe.js'), "export const L = 'hover:bg-accent-record/20';\n");
+      // A multiline @apply: the banned utility is on a later line than the @apply keyword.
+      writeFileSync(join(dir, 'multi.css'), '.z {\n  @apply\n    p-2\n    bg-surface/80;\n  width: calc(100% / 3);\n}\n');
+      // Not statements: an @apply inside a comment or a quoted string.
+      writeFileSync(
+        join(dir, 'neg.css'),
+        '/* @apply bg-surface/80; */\n.a::after { content: "@apply bg-surface/80;"; }\n.b { content: \'@apply bg-surface/80;\'; }\n/*\n  @apply\n  bg-surface/80;\n*/\n'
+      );
+      expect(scan(dir).filter((h) => !h.startsWith('Probe.tsx')).sort()).toEqual([
+        'multi.css:4: bg-surface/80 (alpha modifier)',
+        'probe.css:1: bg-primary/[.15] (arbitrary alpha modifier)',
+        'probe.html:1: bg-surface/80 (alpha modifier)',
+        'probe.js:1: bg-accent-record/20 (alpha modifier)',
+        'probe.jsx:1: border-white/20 (alpha modifier)',
+      ]);
+      const hits = scanFiles([join(dir, 'Probe.tsx')], dir);
       expect(hits).toEqual([
         'Probe.tsx:1: bg-surface/80 (alpha modifier)',
         'Probe.tsx:2: bg-accent-record/20 (alpha modifier)',
@@ -122,13 +190,24 @@ describe('AC2 (issue #64): alpha-modifier drift ratchet', () => {
 
   it('the renderer sources carry no alpha-modifier or opacity color utility', () => {
     expect(walk(SRC).filter((f) => /\.tsx?$/.test(f)).length).toBeGreaterThan(20);
-    expect(scan(SRC)).toEqual([]);
+    expect(scanFiles(rendererFiles(RENDERER), RENDERER)).toEqual([]);
+    expect(rendererFiles(RENDERER)).toContain(INDEX_HTML);
+  });
+
+  it('the production collection reaches the index.html that sits beside src/ (renderer-shaped fixture)', () => {
+    const renderer = mkdtempSync(join(tmpdir(), 'omsat-renderer-'));
+    try {
+      mkdirSync(join(renderer, 'src'));
+      writeFileSync(join(renderer, 'src', 'ok.tsx'), 'export const a = <div className="bg-surface" />;\n');
+      writeFileSync(join(renderer, 'index.html'), '<body class="bg-surface/80"></body>\n');
+      expect(scanFiles(rendererFiles(renderer), renderer)).toEqual(['index.html:1: bg-surface/80 (alpha modifier)']);
+    } finally {
+      rmSync(renderer, { recursive: true, force: true });
+    }
   });
 
   it('every Tailwind color is a plain var(--name) defined by the Lumen token sheet', () => {
-    const defined = new Set(
-      [...readFileSync(TOKENS, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/(--[\w-]+)\s*:/g)].map((m) => m[1])
-    );
+    const defined = definedVars(readFileSync(TOKENS, 'utf8'));
     const colors: Record<string, unknown> = config.theme.extend.colors;
     expect(Object.keys(colors).length).toBeGreaterThan(10);
     // Nothing in theme.colors would override the bridge with a non-var palette.
@@ -162,17 +241,34 @@ describe('AC2 (issue #64): alpha-modifier drift ratchet', () => {
   });
 
   it('the font and radius bridges point at tokens the sheet defines', () => {
-    const defined = new Set(
-      [...readFileSync(TOKENS, 'utf8').matchAll(/(--[\w-]+)\s*:/g)].map((m) => m[1])
-    );
-    const refs = [
-      ...Object.values(config.theme.extend.fontFamily as Record<string, string[]>).flat(),
-      ...Object.values(config.theme.extend.borderRadius as Record<string, string>),
-    ];
-    for (const ref of refs) {
-      const m = /^var\((--[\w-]+)\)$/.exec(ref);
-      expect(m, `${ref} must be a plain var(--name)`).not.toBeNull();
-      expect(defined.has((m as RegExpExecArray)[1]), `${ref} must be defined in lumen-tokens.css`).toBe(true);
-    }
+    expect(Object.keys(config.theme.extend.fontFamily).length + Object.keys(config.theme.extend.borderRadius).length).toBeGreaterThan(3);
+    expect(bridgeProblems(readFileSync(TOKENS, 'utf8'), config)).toEqual([]);
+  });
+
+  it('the whole bridge guard reports a font and a radius whose tokens are declared only inside comments', () => {
+    const sheet = ':root { --font-sans: sans-serif; --r-live: 4px; }\n/* --r-card: 8px; --font-mono: x; */\n';
+    const theme = {
+      theme: {
+        extend: {
+          fontFamily: { sans: ['var(--font-sans)'], mono: ['var(--font-mono)'] },
+          borderRadius: { live: 'var(--r-live)', card: 'var(--r-card)' },
+        },
+      },
+    };
+    expect(bridgeProblems(sheet, theme)).toEqual([
+      'var(--font-mono) is not defined in lumen-tokens.css',
+      'var(--r-card) is not defined in lumen-tokens.css',
+    ]);
+  });
+
+  it('self-test: a variable that appears only inside a /* */ comment counts as undefined', () => {
+    const sheet = ':root { --r-live: 4px; }\n/* --r-card: 8px; */\n';
+    const defined = definedVars(sheet);
+    expect(defined.has('--r-live')).toBe(true);
+    expect(defined.has('--r-card')).toBe(false);
+    expect(undefinedRefs(defined, ['var(--r-live)', 'var(--r-card)', 'serif'])).toEqual([
+      'var(--r-card) is not defined in lumen-tokens.css',
+      'serif is not a plain var(--name)',
+    ]);
   });
 });

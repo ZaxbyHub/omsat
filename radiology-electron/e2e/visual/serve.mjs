@@ -2,7 +2,7 @@
 // build (out/renderer) on 127.0.0.1 only. No proxying, no network beyond loopback.
 // Usage: node e2e/visual/serve.mjs   (port from OMSAT_SMOKE_PORT, default 4319)
 import { createServer } from 'node:http';
-import { createReadStream, existsSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, realpathSync, statSync } from 'node:fs';
 import { extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -19,6 +19,8 @@ const TYPES = {
 
 /** The request handler's server for `root` (not yet listening); exported for the unit test. */
 export function createStaticServer(ROOT) {
+  const realRoot = realpathSync(ROOT);
+  const realRootPrefix = realRoot.endsWith(sep) ? realRoot : realRoot + sep; // a drive root already ends in sep
   return createServer((req, res) => {
     let path;
     try {
@@ -39,6 +41,17 @@ export function createStaticServer(ROOT) {
     }
     if (!existsSync(file) || !statSync(file).isFile()) {
       res.writeHead(404).end();
+      return;
+    }
+    // A symlink/junction inside the root must not lead outside it.
+    try {
+      const realFile = realpathSync(file);
+      if (realFile !== realRoot && !realFile.startsWith(realRootPrefix)) {
+        res.writeHead(403).end();
+        return;
+      }
+    } catch (e) {
+      res.writeHead(e && e.code === 'ENOENT' ? 404 : 500).end();
       return;
     }
     res.writeHead(200, { 'Content-Type': TYPES[extname(file)] ?? 'application/octet-stream', 'Cache-Control': 'no-store' });

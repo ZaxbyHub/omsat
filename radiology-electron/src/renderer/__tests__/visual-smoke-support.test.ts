@@ -4,7 +4,7 @@
  * port, and the route guard's origin check (e2e/visual/origin.ts).
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { request, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -27,10 +27,29 @@ function status(port: number, target: string): Promise<number> {
   });
 }
 
+/** Try a file symlink, then (Windows without privilege) a directory junction; null if neither works. */
+function makeEscapeLink(dir: string, root: string): string | null {
+  try {
+    symlinkSync(join(dir, 'secret.txt'), join(root, 'link.txt'), 'file');
+    return '/link.txt';
+  } catch {
+    /* EPERM on Windows without symlink privilege: fall through to a junction */
+  }
+  try {
+    mkdirSync(join(dir, 'outdir'));
+    writeFileSync(join(dir, 'outdir', 'secret.txt'), 'outside the root');
+    symlinkSync(join(dir, 'outdir'), join(root, 'linkdir'), 'junction');
+    return '/linkdir/secret.txt';
+  } catch {
+    return null;
+  }
+}
+
 describe('e2e/visual/serve.mjs', () => {
   let dir: string;
   let server: Server;
   let port: number;
+  let escapeTarget: string | null = null;
 
   beforeAll(async () => {
     dir = realpathSync(mkdtempSync(join(tmpdir(), 'omsat-serve-')));
@@ -38,6 +57,7 @@ describe('e2e/visual/serve.mjs', () => {
     mkdirSync(root);
     writeFileSync(join(root, 'index.html'), '<!doctype html>ok');
     writeFileSync(join(dir, 'secret.txt'), 'outside the root');
+    escapeTarget = makeEscapeLink(dir, root);
     const mod = (await import(/* @vite-ignore */ `file:///${SERVE.split('\\').join('/')}`)) as {
       createStaticServer: (root: string) => Server;
     };
@@ -74,6 +94,11 @@ describe('e2e/visual/serve.mjs', () => {
     expect(await status(port, '/..%2fsecret.txt')).toBe(403);
   });
 
+  it('403s a symlink/junction inside the root that points outside it', (ctx) => {
+    if (escapeTarget === null) ctx.skip(); // neither symlink nor junction could be created here
+    return status(port, escapeTarget as string).then((code) => expect(code).toBe(403));
+  });
+
   it('404s a missing file', async () => {
     expect(await status(port, '/nope.js')).toBe(404);
   });
@@ -87,6 +112,12 @@ describe('e2e/visual/origin.ts isLocalUrl (route guard)', () => {
     expect(isLocalUrl('http://127.0.0.1:4319', base)).toBe(true);
     expect(isLocalUrl('data:text/plain;base64,AAAA', base)).toBe(true);
     expect(isLocalUrl('blob:http://127.0.0.1:4319/uuid', base)).toBe(true);
+  });
+
+  it('rejects a blob: URL whose embedded origin is not base', () => {
+    expect(isLocalUrl('blob:https://evil.example/uuid', base)).toBe(false);
+    expect(isLocalUrl('blob:null/uuid', base)).toBe(false);
+    expect(isLocalUrl('blob:', base)).toBe(false);
   });
 
   it('rejects look-alike origins that a startsWith check would let through', () => {
