@@ -107,6 +107,7 @@ Installed by bundle-python from `radiology-electron/python/requirements.txt`
 ```
 python-runtime/                <- produced by bundle-python.js
 ├── omsat-runtime-packed.json  <- installer builds only: the runtime ships packed
+├── omsat-runtime-files.txt    <- installer builds only: what a failed install removes
 ├── omsat-payload-manifest.json <- written by the installer once it is unpacked
 ├── Scripts/
 │   ├── python.exe             <- bundled interpreter
@@ -145,8 +146,10 @@ for more than a few seconds, the install still succeeds and the archive
 (about 270 MB, never read again) stays in `python-runtime/` until
 OMSAT-C is uninstalled. If the unpack fails, the install is rolled back
 (the files it copied, its shortcuts and its uninstall entry are removed;
-other files in the install folder are left alone) and the installer exits
-with code 2. If the installer is stopped before the unpack finishes,
+other files in the install folder are left alone, inside `python-runtime/`
+too: nothing is deleted recursively, and the runtime files are removed by
+the list `python-runtime/omsat-runtime-files.txt` that the pack step
+writes) and the installer exits with code 2. If the installer is stopped before the unpack finishes,
 `omsat-runtime-packed.json` without `omsat-payload-manifest.json` tells
 the app, which then reports an incomplete installation instead of starting
 the engine. The installed tree is the layout above; `--dir` and non-Windows

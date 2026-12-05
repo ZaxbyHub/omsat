@@ -117,14 +117,19 @@ FunctionEnd
 ; directory page only appends \OMSAT-C when the name is not already in the
 ; path, so $INSTDIR can be a folder that holds other files (e.g. /D= pointed
 ; at Documents). It does not run the just-written uninstaller either: that
-; ends in RMDir /r $INSTDIR (electron-builder uninstaller.nsh). Removed: the
-; registry entries and shortcuts the install section wrote; the runtime tree
-; (resources\python-runtime, created by this install); every file the app
-; archive placed, listed from electron-builder's extraction folder
-; $PLUGINSDIR\7z-out (extractAppPackage.nsh copies it into $INSTDIR), and
-; then each of its directories only if that left it empty; the uninstaller
-; and the installer copy kept for updates. $INSTDIR itself is removed only if
-; empty. Then: error message, exit code 2 (an elevated inner instance's exit
+; ends in RMDir /r $INSTDIR (electron-builder uninstaller.nsh). Nothing here
+; deletes a directory recursively, so a file this install did not write
+; survives wherever it is - resources\python-runtime included. Removed: the
+; registry entries and shortcuts the install section wrote; every file and
+; directory the unpack step and the embedded .zip files can create, listed at
+; build time in python-runtime\omsat-runtime-files.txt (runtime_payload.py
+; ROLLBACK_LIST; omsatRemoveListed); every file the app archive placed,
+; listed from electron-builder's extraction folder $PLUGINSDIR\7z-out
+; (extractAppPackage.nsh copies it into $INSTDIR; omsatRemoveCopied);
+; directories only if that left them empty; the uninstaller and the
+; installer copy kept for updates. $INSTDIR itself is removed only if empty.
+; If nsExec's timeout ended the unpacker, its workers notice (their stdin
+; pipe from it closes) and exit; the rollback waits a few seconds for that. Then: error message, exit code 2 (an elevated inner instance's exit
 ; code reaches the outer one through the UAC plugin: UAC.nsh, UAC_RunElevated
 ; "$2 ... ExitCode of the elevated fork process (The NSIS errlvl is also
 ; set)"). On an upgrade the previous version was already uninstalled before
@@ -135,6 +140,52 @@ FunctionEnd
 ; Python-side deadline (runtime_payload.py DEFAULT_TIMEOUT_S = 1800 s) plus
 ; two minutes for its own cleanup, counted from the unpacker's last output.
 !define OMSAT_UNPACK_TIMEOUT_MS 1920000
+; runtime_payload.py ROLLBACK_LIST (written by pack, shipped in the app archive)
+!define OMSAT_ROLLBACK_LIST "omsat-runtime-files.txt"
+
+; omsatRemoveListed: remove what ROLLBACK_LIST names ("F <path>": Delete,
+; "D <path>": non-recursive RMDir; paths relative to the runtime root, files
+; first, directories deepest first). A missing list removes nothing.
+Function omsatRemoveListed
+  Push $R0
+  Push $R1
+  Push $R2
+  Push $R3
+  ClearErrors
+  FileOpen $R0 "${OMSAT_RUNTIME_DIR}\${OMSAT_ROLLBACK_LIST}" r
+  ${IfNot} ${Errors}
+    ${Do}
+      ClearErrors
+      FileReadUTF16LE $R0 $R1
+      ${If} ${Errors}
+        ${ExitDo}
+      ${EndIf}
+      ${Do}
+        StrCpy $R3 $R1 1 -1
+        ${If} $R3 == "$\r"
+        ${OrIf} $R3 == "$\n"
+          StrCpy $R1 $R1 -1
+        ${Else}
+          ${ExitDo}
+        ${EndIf}
+      ${Loop}
+      StrCpy $R2 $R1 2
+      StrCpy $R1 $R1 "" 2
+      ${If} $R1 != ""
+        ${If} $R2 == "F "
+          Delete "${OMSAT_RUNTIME_DIR}\$R1"
+        ${ElseIf} $R2 == "D "
+          RMDir "${OMSAT_RUNTIME_DIR}\$R1"
+        ${EndIf}
+      ${EndIf}
+    ${Loop}
+    FileClose $R0
+  ${EndIf}
+  Pop $R3
+  Pop $R2
+  Pop $R1
+  Pop $R0
+FunctionEnd
 
 ; omsatRemoveCopied: Push "" (the root) or "\sub\dir", then Call. For each
 ; entry under "$PLUGINSDIR\7z-out<rel>": a file -> Delete "$INSTDIR<rel>\name";
@@ -194,9 +245,16 @@ FunctionEnd
     !endif
     DeleteRegKey SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}"
     System::Call 'shell32::SHChangeNotify(i, i, i, i) v (0x08000000, 0, 0, 0)'
-    ; Files: the runtime tree, then exactly what the app archive placed.
+    ${If} $0 == "timeout"
+      ; nsExec ended the unpacker only; give its workers time to see their
+      ; stdin pipe close and exit before their files are removed.
+      Sleep 5000
+    ${EndIf}
+    ; Files: exactly what the unpack step could write (the build-time list,
+    ; itself shipped in the app archive, so it goes before the archive's
+    ; files), then exactly what the app archive placed.
     SetDetailsPrint none
-    RMDir /r "${OMSAT_RUNTIME_DIR}"
+    Call omsatRemoveListed
     ${If} ${FileExists} "$PLUGINSDIR\7z-out\*.*"
       Push ""
       Call omsatRemoveCopied

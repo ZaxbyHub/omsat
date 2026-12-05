@@ -10,7 +10,10 @@ Pins the behaviour the installer relies on:
   * any failure - a worker's non-zero exit, a corrupted member, a timeout,
     a tampered manifest - makes unpack exit non-zero AND removes every
     payload file it wrote (no partial tree), leaving the archive in place;
-  * paths in the manifest cannot escape the runtime root.
+  * paths in the manifest cannot escape the runtime root;
+  * the build-time rollback list names every file and directory an unpack
+    can create, and nothing else (the installer's rollback deletes only
+    what it names, never recursively).
 """
 
 import hashlib
@@ -129,7 +132,8 @@ def test_pack_moves_only_the_payload(packed):
     root, files, stats = packed
     assert stats["files"] == len(files)
     left = _tree(root)
-    assert set(left) == {"Scripts/python.exe", rp.ARCHIVE_NAME, rp.PACKED_MARKER, "Lib/site-packages/keep.zip",
+    assert set(left) == {"Scripts/python.exe", rp.ARCHIVE_NAME, rp.PACKED_MARKER, rp.ROLLBACK_LIST,
+                         "Lib/site-packages/keep.zip",
                          *(f"Lib/site-packages/{n}" for n in rp.KEEP_LOOSE_NAMES)}
     marker = json.loads(left[rp.PACKED_MARKER])
     assert marker["installed_manifest"] == rp.INSTALLED_MANIFEST and marker["files"] == len(files)
@@ -647,6 +651,158 @@ def test_a_failure_to_write_the_installed_manifest_rolls_the_unpack_back(packed,
     assert rp.INSTALLED_MANIFEST not in tree
     assert not any(rel in tree for rel in files if rel.startswith("Lib/site-packages/pkg"))
     assert rp.ARCHIVE_NAME in tree  # kept: the installer rolls back the whole runtime
+
+
+def _read_rollback_list(root: Path) -> list[str]:
+    data = (root / rp.ROLLBACK_LIST).read_bytes()
+    assert not data.startswith(b"\xff\xfe")  # no BOM: NSIS FileReadUTF16LE reads it as text
+    text = data.decode("utf-16-le")
+    assert text.endswith("\r\n") and "\n" not in text.replace("\r\n", "")
+    return text[:-2].split("\r\n")
+
+
+def _apply_rollback_list(root: Path, lines: list[str]) -> None:
+    """What build/installer.nsh omsatRemoveListed does: Delete each "F"
+    entry, non-recursive RMDir each "D" entry, in order; failures ignored."""
+    for line in lines:
+        kind, rel = line[:2], line[2:]
+        path = root.joinpath(*rel.split("\\"))
+        if kind == "F ":
+            if path.is_file():
+                path.unlink()
+        elif kind == "D ":
+            try:
+                path.rmdir()
+            except OSError:
+                pass
+
+
+def test_pack_writes_a_rollback_list_of_everything_an_unpack_can_create(packed):
+    root, files, _ = packed
+    lines = _read_rollback_list(root)
+    with zipfile.ZipFile(root / rp.ARCHIVE_NAME) as zf:
+        manifest = rp.read_manifest(zf)
+    assert lines == rp.rollback_entries(manifest)
+    kinds = [line[:2] for line in lines]
+    assert set(kinds) == {"F ", "D "} and kinds == sorted(kinds, key=lambda k: k != "F ")  # files first
+    listed_files = [line[2:].replace("\\", "/") for line in lines if line.startswith("F ")]
+    listed_dirs = [line[2:].replace("\\", "/") for line in lines if line.startswith("D ")]
+    for rel in listed_files + listed_dirs:
+        rp.check_rel_path(rel)
+    expected = {e["path"] for e in manifest["files"]} | {e["path"] for e in manifest["loose"]}
+    expected |= {rp.ARCHIVE_NAME, rp.INSTALLED_MANIFEST}
+    expected |= {f"{rp.STATUS_DIR}/{os.path.basename(rp.done_marker('x', k))}" for k in range(rp.DEFAULT_MAX_JOBS)}
+    assert set(listed_files) == expected and len(listed_files) == len(expected)
+    # directories deepest first, every parent of a payload file up to its payload root
+    depths = [d.count("/") for d in listed_dirs]
+    assert depths == sorted(depths, reverse=True)
+    for rel in (e["path"] for e in manifest["files"]):
+        d = rel.rsplit("/", 1)[0]
+        while d != "Lib":
+            assert d in listed_dirs, d
+            d = d.rsplit("/", 1)[0]
+    assert "Lib" not in listed_dirs and rp.STATUS_DIR in listed_dirs
+    # The core runtime and the list itself come from the app archive, not the unpack.
+    assert not {"Scripts/python.exe", rp.PACKED_MARKER, rp.ROLLBACK_LIST} & set(listed_files)
+
+
+def test_the_rollback_list_removes_every_unpacked_file_and_no_user_file(packed):
+    """The R1 rollback, in miniature: after an unpack (plus the leftovers a
+    killed unpacker can leave), applying the list removes everything the
+    unpack wrote, keeps every file it did not write - inside the payload
+    directory too - and removes a directory only when it ends up empty."""
+    root, files, _ = packed
+    assert rp.unpack(str(root), jobs=2, keep_archive=True) == 0
+    status = root / rp.STATUS_DIR
+    status.mkdir()
+    (status / "done-1.json").write_text("{}")  # as left by a killed unpacker
+    user = {
+        "notes.txt": b"user file in python-runtime",
+        "Lib/site-packages/keep.txt": b"user file in site-packages",
+        "Lib/site-packages/pkg0/sub0/user-notes.txt": b"user file inside a payload package",
+    }
+    for rel, data in user.items():
+        (root / rel).write_bytes(data)
+    lines = _read_rollback_list(root)
+    _apply_rollback_list(root, lines)
+    left = _tree(root)
+    core = {"Scripts/python.exe", rp.PACKED_MARKER, rp.ROLLBACK_LIST}  # removed via $PLUGINSDIR\7z-out
+    assert set(left) == set(user) | core, sorted(set(left) - set(user) - core)
+    for rel, data in user.items():
+        assert left[rel] == data
+    assert (root / "Lib/site-packages/pkg0/sub0").is_dir()  # still holds a user file
+    assert not (root / "Lib/site-packages/pkg1").exists()  # emptied, so removed
+    assert not status.exists()
+
+
+def test_unpack_gives_each_worker_a_pipe_whose_end_tells_it_the_parent_is_gone(packed):
+    root, _, _ = packed
+    seen = []
+    real_popen = subprocess.Popen
+
+    def spy(cmd, *a, **kw):
+        seen.append((cmd, kw))
+        return real_popen(cmd, *a, **kw)
+
+    assert rp.unpack(str(root), jobs=2, spawn=spy) == 0
+    assert len(seen) == 2
+    for cmd, kw in seen:
+        assert "--parent-pipe" in cmd and kw.get("stdin") is subprocess.PIPE
+
+
+def test_a_worker_exits_when_its_parent_pipe_closes(packed, tmp_path):
+    # The installer's nsExec /TIMEOUT terminates only the unpacker; its
+    # workers must not keep writing into a tree that is being rolled back.
+    # Here the worker blocks in the trace barrier (it waits up to 60 s for a
+    # peer that never starts) until its parent's end of the pipe closes.
+    root, _, _ = packed
+    trace = tmp_path / "trace"
+    trace.mkdir()
+    cmd = rp.worker_command(str(root), 0, 2, str(trace), None, parent_pipe=True)
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        deadline = time.monotonic() + 30
+        while not (trace / "started-0").exists():
+            assert time.monotonic() < deadline and proc.poll() is None, "worker did not start"
+            time.sleep(0.05)
+        t0 = time.monotonic()
+        proc.stdin.close()
+        rc = proc.wait(timeout=15)
+        assert rc == rp.EXIT_WORKER and time.monotonic() - t0 < 15
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+
+
+def test_a_worker_without_parent_pipe_ignores_its_stdin(packed, tmp_path):
+    # Only workers started by unpack watch their stdin: a worker run by hand
+    # with stdin at end-of-file still does its job.
+    root, files, _ = packed
+    status = tmp_path / "status"
+    status.mkdir()
+    cmd = rp.worker_command(str(root), 0, 1, None, str(status))
+    assert "--parent-pipe" not in cmd
+    assert subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=120).returncode == 0
+    assert (status / "done-0.json").exists()
+
+
+def test_unpack_clears_only_its_own_markers_from_the_status_directory(packed):
+    # A stale marker must not vouch for this run, and the status directory
+    # is never deleted recursively: anything else in it stays.
+    root, _, _ = packed
+    status = root / rp.STATUS_DIR
+    status.mkdir()
+    with zipfile.ZipFile(root / rp.ARCHIVE_NAME) as zf:
+        shard = rp.assign_shards(rp.read_manifest(zf)["files"], 1)[0]
+    (status / "done-0.json").write_text(json.dumps(  # a marker that WOULD match this shard
+        {"k": 0, "n": 1, "files": len(shard), "bytes": sum(e["size"] for e in shard)}))
+    (status / "not-ours.txt").write_text("keep")
+    assert rp.unpack(str(root), jobs=1, spawn=lambda *a, **kw: _FakeProc(0)) == rp.EXIT_FAILED  # stale marker ignored
+    assert (status / "not-ours.txt").read_text() == "keep" and not (status / "done-0.json").exists()
+    (status / "not-ours.txt").unlink()
+    assert rp.unpack(str(root), jobs=2) == 0
+    assert not status.exists()
 
 
 def test_a_worker_failure_is_reported_as_exit_1_not_3(packed):

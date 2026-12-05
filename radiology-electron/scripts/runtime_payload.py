@@ -20,8 +20,11 @@ the just-installed interpreter to extract it with several worker processes.
           files that reach the install outside the archive) and every empty
           directory, test-reads the archive, writes
           <runtime-root>/omsat-runtime-packed.json (tells the app that this
-          runtime must be unpacked before it can run), then deletes the
-          loose originals. Symlinks and junctions in the payload fail it.
+          runtime must be unpacked before it can run) and
+          <runtime-root>/omsat-runtime-files.txt (every file and directory
+          the install-time unpack can create, for the installer's rollback),
+          then deletes the loose originals. Symlinks and junctions in the
+          payload fail it.
 
   unpack  (install time, build/installer.nsh customInstall)
           python -I -B runtime_payload.py unpack <runtime-root>
@@ -45,7 +48,9 @@ the just-installed interpreter to extract it with several worker processes.
           hash/size mismatch, a missing file, the --timeout deadline):
           removes every payload file and directory it may have written and
           exits non-zero, so the installer can fail loudly instead of
-          shipping a partial tree.
+          shipping a partial tree. Each worker also exits as soon as its
+          parent is gone (killed by the installer's timeout, or crashed),
+          so nothing keeps writing into a tree the installer rolls back.
 
 Stdlib only: it runs from the installed runtime before any payload file
 exists (with site enabled - the zipped stdlib is put on sys.path by a .pth).
@@ -64,6 +69,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import threading
 import time
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
@@ -86,6 +92,15 @@ KEEP_LOOSE_NAMES = ("00-omsat-stdlib.pth", "omsat-pure-packages.pth")
 # unpack; removed when it ends.
 STATUS_DIR = ".omsat-payload-status"
 DEFAULT_MAX_JOBS = 4
+# Written by pack next to PACKED_MARKER and shipped as a plain file: every
+# file and directory an install-time unpack (and the .zip files the installer
+# embeds) can create under the runtime root, so the installer's rollback
+# (build/installer.nsh omsatRemoveListed) removes exactly those and never
+# deletes a directory recursively. UTF-16LE without BOM (NSIS
+# FileReadUTF16LE), CRLF lines: "F <path>" for files, then "D <path>" for
+# directories, deepest first; paths relative to the runtime root with
+# backslashes. The unpacker runs with -B, so it writes no bytecode.
+ROLLBACK_LIST = "omsat-runtime-files.txt"
 DEFAULT_TIMEOUT_S = 1800
 # Fixed per-file cost (bytes-equivalent) used when balancing shards: creating
 # and closing a file (and the on-access scan that follows) costs about as much
@@ -365,6 +380,38 @@ def collect_loose(root: str, payload_dirs=PAYLOAD_DIRS, keep_loose=KEEP_LOOSE_NA
     return sorted(set(rels))
 
 
+def rollback_entries(manifest: dict, payload_dirs=PAYLOAD_DIRS) -> list[str]:
+    """The lines of ROLLBACK_LIST for this manifest (see ROLLBACK_LIST).
+    Files: every payload file, every file that reaches the install outside
+    the archive (the .zip/.pth files), the archive itself, the installed
+    manifest and the workers' completion markers. Directories: the status
+    directory, every recorded empty directory, and every directory between a
+    payload file and its payload root (the root included), deepest first.
+    Raises PayloadError on an unsafe path."""
+    files = [e["path"] for e in manifest["files"]] + [e["path"] for e in manifest["loose"]]
+    files += [ARCHIVE_NAME, INSTALLED_MANIFEST]
+    files += [f"{STATUS_DIR}/done-{k}.json" for k in range(DEFAULT_MAX_JOBS)]
+    dirs = {STATUS_DIR}
+    for rel in [e["path"] for e in manifest["files"]] + list(manifest["dirs"]):
+        d = rel if rel in manifest["dirs"] else rel.rsplit("/", 1)[0]
+        while any(d == pd or d.startswith(pd + "/") for pd in payload_dirs):
+            dirs.add(d)
+            if "/" not in d:
+                break
+            d = d.rsplit("/", 1)[0]
+    for rel in files + sorted(dirs):
+        check_rel_path(rel)
+    ordered = sorted(dirs, key=lambda d: (-d.count("/"), d))
+    return [f"F {rel.replace('/', chr(92))}" for rel in files] + \
+           [f"D {rel.replace('/', chr(92))}" for rel in ordered]
+
+
+def write_rollback_list(root: str, manifest: dict) -> None:
+    data = "".join(line + "\r\n" for line in rollback_entries(manifest)).encode("utf-16-le")
+    with open(os.path.join(root, ROLLBACK_LIST), "wb") as f:
+        f.write(data)
+
+
 def pack(root: str, payload_dirs=PAYLOAD_DIRS,
          exclude_suffixes=DEFAULT_EXCLUDE_SUFFIXES, remove_loose: bool = True) -> dict:
     """Move the payload under root into root/ARCHIVE_NAME. Returns stats."""
@@ -423,6 +470,7 @@ def pack(root: str, payload_dirs=PAYLOAD_DIRS,
     with open(os.path.join(root, PACKED_MARKER), "w", encoding="utf-8") as f:
         json.dump({"format": FORMAT, "archive": ARCHIVE_NAME, "installed_manifest": INSTALLED_MANIFEST,
                    "files": len(entries)}, f, indent=0, sort_keys=True)
+    write_rollback_list(root, manifest)
     if remove_loose:
         for e in entries:
             os.remove(os.path.join(root, *e["path"].split("/")))
@@ -490,6 +538,26 @@ def _wait_for_peers(trace_dir: str, n: int, timeout: float = 60.0) -> None:
 
 def done_marker(status_dir: str, k: int) -> str:
     return os.path.join(status_dir, f"done-{k}.json")
+
+
+def clear_status_dir(status_dir: str, n: int, strict: bool = False) -> None:
+    """Remove the completion markers an unpack with n workers (or the
+    default maximum) writes, then the directory if that leaves it empty -
+    never anything else, and never recursively. strict: a marker that
+    exists but cannot be removed raises OSError."""
+    for k in range(max(n, DEFAULT_MAX_JOBS)):
+        try:
+            os.remove(done_marker(status_dir, k))
+        except FileNotFoundError:
+            pass
+        except OSError:
+            if strict:
+                raise
+    if not strict:
+        try:
+            os.rmdir(status_dir)
+        except OSError:
+            pass
 
 
 def run_worker(root: str, k: int, n: int, trace_dir: str | None = None, status_dir: str | None = None,
@@ -564,7 +632,24 @@ def verify_loose(root: str, loose: list[dict]) -> list[str]:
     return problems
 
 
-def worker_command(root: str, k: int, n: int, trace_dir: str | None, status_dir: str | None = None) -> list[str]:
+def _exit_when_parent_is_gone() -> None:
+    """--parent-pipe: the parent holds the write end of this worker's stdin
+    and never writes to it, so end-of-file means the parent is gone (it
+    finished, crashed, or the installer's nsExec /TIMEOUT terminated it -
+    which ends that one process, not its children). A worker must not keep
+    writing into a tree the installer is about to roll back. Reads the raw
+    descriptor: a daemon thread blocked in sys.stdin's buffered reader can
+    abort interpreter shutdown."""
+    try:
+        while os.read(0, 4096):
+            pass
+    except OSError:
+        pass
+    os._exit(EXIT_WORKER)
+
+
+def worker_command(root: str, k: int, n: int, trace_dir: str | None, status_dir: str | None = None,
+                   parent_pipe: bool = False) -> list[str]:
     # -I: ignore PYTHON* variables, user site and the script's directory.
     # Not -S: the runtime's stdlib archive is put on sys.path by a .pth file
     # (runtime_zip_layout.py), so site must run.
@@ -573,6 +658,8 @@ def worker_command(root: str, k: int, n: int, trace_dir: str | None, status_dir:
         cmd += ["--trace-dir", trace_dir]
     if status_dir:
         cmd += ["--status-dir", status_dir]
+    if parent_pipe:
+        cmd.append("--parent-pipe")
     return cmd
 
 
@@ -658,17 +745,19 @@ def unpack(root: str, jobs: int | None = None, max_jobs: int = DEFAULT_MAX_JOBS,
     log(f"unpacking {len(files)} files ({manifest['total_bytes'] / 1e6:.1f} MB) with {n} worker process(es) "
         f"(cpu_count={cpu_count()}, max_jobs={max_jobs})")
     status_dir = os.path.join(root, STATUS_DIR)
-    shutil.rmtree(status_dir, ignore_errors=True)
     failures = []
     try:
-        os.makedirs(status_dir)
+        # Stale markers from an earlier run must not vouch for this one.
+        clear_status_dir(status_dir, n, strict=True)
+        os.makedirs(status_dir, exist_ok=True)
         # Even a single worker runs as a child process, so the timeout below
         # always applies.
         deadline = time.monotonic() + timeout
         procs = []
         try:
             for k in range(n):
-                procs.append(spawn(worker_command(root, k, n, trace_dir, status_dir)))
+                procs.append(spawn(worker_command(root, k, n, trace_dir, status_dir, parent_pipe=True),
+                                   stdin=subprocess.PIPE))
         except OSError as exc:
             # Cannot start more processes: finish in this process instead of
             # failing the install (correctness does not depend on parallelism).
@@ -709,7 +798,7 @@ def unpack(root: str, jobs: int | None = None, max_jobs: int = DEFAULT_MAX_JOBS,
     except OSError as exc:
         failures.append(f"unpack error: {exc}")
     finally:
-        shutil.rmtree(status_dir, ignore_errors=True)
+        clear_status_dir(status_dir, n)
     if failures:
         log("ERROR: " + "; ".join(failures))
         log("removing the partially unpacked payload")
@@ -780,6 +869,8 @@ def main(argv: list[str] | None = None) -> int:
     w.add_argument("n", type=int)
     w.add_argument("--trace-dir", default=None)
     w.add_argument("--status-dir", default=None)
+    w.add_argument("--parent-pipe", action="store_true",
+                   help="exit when stdin (a pipe the parent holds) reaches end-of-file")
     a = ap.parse_args(argv)
     if a.cmd == "pack":
         try:
@@ -796,6 +887,8 @@ def main(argv: list[str] | None = None) -> int:
                       trace_dir=a.trace_dir, keep_archive=a.keep_archive)
     if not 0 <= a.k < a.n:
         return EXIT_USAGE
+    if a.parent_pipe:
+        threading.Thread(target=_exit_when_parent_is_gone, daemon=True).start()
     return run_worker(os.path.abspath(a.root), a.k, a.n, a.trace_dir, a.status_dir)
 
 

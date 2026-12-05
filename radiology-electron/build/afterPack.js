@@ -43,16 +43,22 @@ function shouldPack(context) {
 // the configuration does not set the option.
 const DEFAULT_PRECOMPRESSED = ['.avi', '.mov', '.m4v', '.mp4', '.m4p', '.qt', '.mkv', '.webm', '.vmdk'];
 
+// runtime_payload.py ROLLBACK_LIST: what the installer's rollback may remove
+// under python-runtime besides the app archive's own files.
+const ROLLBACK_LIST = 'omsat-runtime-files.txt';
+
 /**
- * Files electron-builder would embed outside its app archive and that are
- * not under resources/python-runtime. It writes every file under
+ * Pre-compressed files: electron-builder writes every file under
  * <appOutDir>/resources whose name ends with a pre-compressed extension
  * straight into $INSTDIR (NsisTarget.js generateForPreCompressed, which
- * skips node_modules directories). The installer's rollback removes the
- * runtime tree and what the app archive placed ($PLUGINSDIR\7z-out), so a
- * pre-compressed file anywhere else would survive a failed install.
+ * skips node_modules directories), outside its app archive. The installer's
+ * rollback removes only what the app archive placed ($PLUGINSDIR\7z-out)
+ * and what ROLLBACK_LIST names, never a directory recursively, so each of
+ * these files must be named in that list or it would survive a failed
+ * install. Returns paths relative to appOutDir; with insideRuntime false it
+ * skips resources/python-runtime, with true it walks only that folder.
  */
-function preCompressedOutsideRuntime(appOutDir, extensions, fsImpl = fs) {
+function preCompressedFiles(appOutDir, extensions, insideRuntime, fsImpl = fs) {
   const resources = path.join(appOutDir, 'resources');
   const runtime = path.join(resources, 'python-runtime');
   const found = [];
@@ -67,14 +73,35 @@ function preCompressedOutsideRuntime(appOutDir, extensions, fsImpl = fs) {
     for (const e of entries) {
       const p = path.join(dir, e.name);
       if (e.isDirectory()) {
-        if (p !== runtime && e.name !== 'node_modules') walk(p);
+        if ((insideRuntime || p !== runtime) && e.name !== 'node_modules') walk(p);
       } else if (extensions.some((ext) => p.endsWith(ext))) {
         found.push(path.relative(appOutDir, p));
       }
     }
   };
-  walk(resources);
+  walk(insideRuntime ? runtime : resources);
   return found;
+}
+
+function preCompressedOutsideRuntime(appOutDir, extensions, fsImpl = fs) {
+  return preCompressedFiles(appOutDir, extensions, false, fsImpl);
+}
+
+/**
+ * Pre-compressed files under resources/python-runtime that the runtime's
+ * ROLLBACK_LIST (written by `runtime_payload.py pack`) does not name as a
+ * file. Reads the list only when there is something to check.
+ */
+function unlistedPreCompressedInRuntime(appOutDir, extensions, fsImpl = fs) {
+  const runtime = path.join(appOutDir, 'resources', 'python-runtime');
+  const files = preCompressedFiles(appOutDir, extensions, true, fsImpl);
+  if (!files.length) return [];
+  const text = fsImpl.readFileSync(path.join(runtime, ROLLBACK_LIST)).toString('utf16le');
+  const listed = new Set(
+    text.split('\r\n').filter((l) => l.startsWith('F ')).map((l) => l.slice(2).toLowerCase()),
+  );
+  const rel = (f) => path.relative(runtime, path.join(appOutDir, f)).split(path.sep).join('\\');
+  return files.filter((f) => !listed.has(rel(f).toLowerCase()));
 }
 
 /**
@@ -104,6 +131,13 @@ function packRuntimePayload(context, exec = execFileSync) {
     windowsHide: true,
     env: buildValidationEnv(true),
   });
+  const unlisted = unlistedPreCompressedInRuntime(context.appOutDir, [].concat(extensions));
+  if (unlisted.length) {
+    throw new Error(
+      `afterPack: ${unlisted.join(', ')} would be embedded outside the app archive but is not in ` +
+        `python-runtime/${ROLLBACK_LIST}, so a failed install could not roll it back (build/installer.nsh)`,
+    );
+  }
   return true;
 }
 
@@ -116,4 +150,6 @@ module.exports.default = afterPack;
 module.exports.packRuntimePayload = packRuntimePayload;
 module.exports.shouldPack = shouldPack;
 module.exports.preCompressedOutsideRuntime = preCompressedOutsideRuntime;
+module.exports.unlistedPreCompressedInRuntime = unlistedPreCompressedInRuntime;
+module.exports.ROLLBACK_LIST = ROLLBACK_LIST;
 module.exports.PAYLOAD_SCRIPT = PAYLOAD_SCRIPT;

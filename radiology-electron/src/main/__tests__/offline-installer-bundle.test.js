@@ -368,6 +368,33 @@ describe('install-speed: runtime payload wiring', () => {
     expect(() => afterPack.packRuntimePayload({ ...ctx, packager: undefined }, () => {})).toThrow(/intro\.mp4/);
   });
 
+  it('a pre-compressed file in python-runtime that the rollback list does not name fails the build', () => {
+    const out = makeTempDir();
+    const runtime = path.join(out, 'resources', 'python-runtime');
+    const put = (rel) => {
+      fs.mkdirSync(path.dirname(path.join(runtime, rel)), { recursive: true });
+      fs.writeFileSync(path.join(runtime, rel), 'x');
+    };
+    put('omsat-runtime-payload.zip');
+    put('Lib/python311-stdlib.zip');
+    put('Lib/site-packages/node_modules/skipped.zip');
+    const list = ['F omsat-runtime-payload.zip', 'F Lib\\python311-stdlib.zip', 'D Lib\\site-packages'];
+    fs.writeFileSync(path.join(runtime, afterPack.ROLLBACK_LIST), Buffer.from(list.map((l) => `${l}\r\n`).join(''), 'utf16le'));
+    const exts = builder.nsis.preCompressedFileExtensions;
+    expect(afterPack.unlistedPreCompressedInRuntime(out, exts)).toEqual([]);
+    put('DLLs/clip.mp4'); // not named: would be left behind by a failed install
+    put('Lib/extra.zip');
+    expect(afterPack.unlistedPreCompressedInRuntime(out, exts).sort()).toEqual(
+      [path.join('resources', 'python-runtime', 'DLLs', 'clip.mp4'),
+        path.join('resources', 'python-runtime', 'Lib', 'extra.zip')].sort(),
+    );
+    const ctx = { electronPlatformName: 'win32', appOutDir: out, targets: [{ name: 'nsis' }], packager: { config: builder } };
+    expect(() => afterPack.packRuntimePayload(ctx, () => {})).toThrow(/clip\.mp4.*not in python-runtime\/omsat-runtime-files\.txt/);
+    // Same list name as the script that writes it.
+    const pySrc = fs.readFileSync(path.join(APP_DIR, 'scripts', 'runtime_payload.py'), 'utf8');
+    expect(pySrc.match(/^ROLLBACK_LIST = "([^"]+)"$/m)[1]).toBe(afterPack.ROLLBACK_LIST);
+  });
+
   it('the installer unpacks with the bundled interpreter, bounded by a timeout, and rolls back on a non-zero result', () => {
     const body = nsh.match(/!macro customInstall\b([\s\S]*?)!macroend/)[1];
     expect(body).toContain('File "/oname=$PLUGINSDIR\\omsat_runtime_payload.py" "${PROJECT_DIR}\\scripts\\runtime_payload.py"');
@@ -391,15 +418,40 @@ describe('install-speed: runtime payload wiring', () => {
     expect(failure.indexOf('SetOutPath "$TEMP"')).toBeLessThan(failure.indexOf('RMDir "$INSTDIR"'));
   });
 
-  it('the rollback never deletes the install directory wholesale (it may be a shared folder such as Documents)', () => {
+  it('the rollback never deletes a directory recursively (the install folder may be a shared folder such as Documents)', () => {
     const body = nsh.match(/!macro customInstall\b([\s\S]*?)!macroend/)[1];
     const failure = body.match(/\$\{If\} \$0 != "0"([\s\S]*?)SetErrorLevel 2\s*Abort /)[1];
     // No recursive delete of $INSTDIR, and no run of the electron-builder
     // uninstaller, whose uninstall section ends in RMDir /r $INSTDIR.
     expect(failure).not.toMatch(/RMDir \/r "?\$INSTDIR"?\s/);
     expect(failure).not.toMatch(/ExecWait|UNINSTALL_FILENAME\}" \/S/);
-    const recursive = [...failure.matchAll(/RMDir \/r "?([^"\n]+)"?/g)].map((m) => m[1]);
-    expect(recursive).toEqual(['${OMSAT_RUNTIME_DIR}']);
+    // No recursive delete anywhere in the rollback (a user file under
+    // resources\python-runtime must survive too) or in the helpers it calls.
+    expect(failure).not.toMatch(/RMDir\s+\/r/i);
+    expect(failure).not.toMatch(/\bRMDir\b[^\n]*\/REBOOTOK[^\n]*\/r/i);
+    for (const name of ['omsatRemoveListed', 'omsatRemoveCopied']) {
+      expect(nsh.match(new RegExp(`Function ${name}([\\s\\S]*?)FunctionEnd`))[1]).not.toMatch(/RMDir\s+\/r/i);
+    }
+    // Runtime files: exactly those the build-time list names, listed by the
+    // same constant runtime_payload.py writes, before the app archive's files
+    // (the list itself ships in the app archive).
+    const pySrc = fs.readFileSync(path.join(APP_DIR, 'scripts', 'runtime_payload.py'), 'utf8');
+    const listName = pySrc.match(/^ROLLBACK_LIST = "([^"]+)"$/m)[1];
+    expect(nsh).toContain(`!define OMSAT_ROLLBACK_LIST "${listName}"`);
+    expect(failure.indexOf('Call omsatRemoveListed')).toBeGreaterThan(-1);
+    expect(failure.indexOf('Call omsatRemoveListed')).toBeLessThan(failure.indexOf('Call omsatRemoveCopied'));
+    // After an nsExec timeout, wait for the orphaned workers to exit first.
+    expect(failure).toMatch(/\$\{If\} \$0 == "timeout"\s*(;[^\n]*\n\s*)*Sleep \d+\s*\$\{EndIf\}[\s\S]*Call omsatRemoveListed/);
+    const listed = nsh.match(/Function omsatRemoveListed([\s\S]*?)FunctionEnd/)[1];
+    expect(listed).toContain('FileOpen $R0 "${OMSAT_RUNTIME_DIR}\\${OMSAT_ROLLBACK_LIST}" r');
+    expect(listed).toContain('FileReadUTF16LE $R0 $R1');
+    expect(listed).toMatch(/\$\{If\} \$R2 == "F "\s*Delete "\$\{OMSAT_RUNTIME_DIR\}\\\$R1"/);
+    expect(listed).toMatch(/\$\{ElseIf\} \$R2 == "D "\s*RMDir "\$\{OMSAT_RUNTIME_DIR\}\\\$R1"/);
+    const lstatements = listed.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith(';'));
+    expect(lstatements.slice(0, 4)).toEqual(['Push $R0', 'Push $R1', 'Push $R2', 'Push $R3']);
+    expect(lstatements.slice(-4)).toEqual(['Pop $R3', 'Pop $R2', 'Pop $R1', 'Pop $R0']);
+    // The file is read as UTF-16LE: the installer must stay a Unicode build.
+    expect(builder.nsis.unicode).not.toBe(false);
     // The install directory itself: non-recursive, so it goes only if empty.
     expect(failure).toMatch(/\n\s*RMDir "\$INSTDIR"\r?\n/);
     // App files: exactly the ones the archive placed, as listed by
