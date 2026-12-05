@@ -894,9 +894,13 @@ describe("engine supervision (issue #73)", { timeout: 120_000 }, () => {
 		process.env.TRANSFORMERS_OFFLINE = "0";
 		process.env.HTTPS_PROXY = "http://proxy.invalid:8080";
 		process.env.OMSAT_SPELL_CORRECT = "1";
+		process.env.PYTHONNOUSERSITE = "0";
 		await boot();
 
 		const env = h.spawnOptions[0].env ?? {};
+		// The bundled runtime is no longer a venv: user site-packages stay off
+		// by an explicit setting that a parent value cannot override.
+		expect(env.PYTHONNOUSERSITE).toBe("1");
 		const names = Object.keys(env).map((k) => k.toUpperCase());
 		expect(names).not.toContain("PYTHONPATH");
 		expect(names).not.toContain("PYTHONHOME");

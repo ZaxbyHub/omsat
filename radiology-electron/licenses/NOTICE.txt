@@ -1,0 +1,37 @@
+OMSAT-C third-party model notice
+================================
+
+HAI-DEF is provided under and subject to the Health AI Developer Foundations Terms of Use found at https://developers.google.com/health-ai-developer-foundations/terms
+
+The speech recognition model files shipped with OMSAT-C are Model Derivatives
+of Google's MedASR model, which is part of Health AI Developer Foundations
+(HAI-DEF):
+
+  resources/data/models/medasr-onnx/model.int8.onnx
+  resources/data/models/medasr-onnx/tokens.txt
+      Source: https://huggingface.co/csukuangfj/sherpa-onnx-medasr-ctc-en-int8-2025-12-25
+      (revision 780221e413159bd82fcbd728632213cdf1b2bc81), derived from
+      https://github.com/Google-Health/medasr. MODIFIED: the sherpa-onnx
+      maintainer converted the original model to ONNX and quantized it to
+      INT8; the files are redistributed here unchanged from that source.
+      Model card: MODEL-CARD-sherpa-onnx-medasr-ctc-en-int8.md (this folder).
+
+  resources/data/models/medasr-openvino/ (openvino_model.xml, config.json,
+  processor_config.json, tokenizer.json, tokenizer_config.json)
+      MODIFIED: exported from MedASR to the OpenVINO format by the OMSAT-C
+      maintainers.
+
+Use restrictions (Section 3.2 of the Terms of Use). HAI-DEF and Model
+Derivatives, including the files above, are subject to these use
+restrictions. You must not use them:
+  - for the restricted uses described in the Health AI Developer Foundations
+    Prohibited Use Policy (HAI-DEF-PROHIBITED-USE-POLICY.txt, this folder;
+    https://developers.google.com/health-ai-developer-foundations/prohibited-use-policy);
+  - for any use that could cause a Health Regulatory Authority to deem Google
+    to be a "manufacturer" of a medical device;
+  - in violation of applicable laws and regulations.
+
+A copy of the Terms of Use is provided in HAI-DEF-TERMS-OF-USE.txt (this
+folder). The copies of the Terms of Use and the Prohibited Use Policy in this
+folder were taken from the URLs above (pages last modified November 15, 2024
+and November 14, 2024 respectively); the versions at those URLs govern.

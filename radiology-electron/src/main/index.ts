@@ -1432,6 +1432,11 @@ async function spawnWorkerRoutine(ctx: SpawnRoutineContext): Promise<void> {
 			TRANSFORMERS_OFFLINE: "1",
 			PYTHONUNBUFFERED: "1", // belt-and-suspenders with -u flag
 			PYTHONUTF8: "1", // Force UTF-8 file I/O on Windows (fixes charmap error reading tokenizer.json)
+			// The bundled runtime is a relocated interpreter, not a venv
+			// (bundle-python.js drops pyvenv.cfg), so nothing else keeps a
+			// user's own %APPDATA%\Python\Python3xx\site-packages off the
+			// worker's sys.path, ahead of the bundled packages.
+			PYTHONNOUSERSITE: "1",
 			// Issue #25 (F-090): CPU-derived pool budget (was frozen at 2/2/2/2/2/1).
 			// INTER_OP stays 1 — deliberate constant, see deriveThreadCount above.
 			OMP_NUM_THREADS: String(DERIVED_THREADS), // OpenMP thread pool (numpy, scipy)
