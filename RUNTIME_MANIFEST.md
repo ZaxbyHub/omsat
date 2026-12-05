@@ -65,9 +65,15 @@ Copied from the system Python home into `Scripts/` and hash-verified against
 - `Lib/` - the Python standard library of the bundled venv. On Windows the
   library is zipped (`radiology-electron/scripts/runtime_zip_layout.py`): the
   modules live in `Lib/python311-stdlib.zip` as source plus precompiled
-  `.pyc`, and only `Lib/os.py` (the landmark the interpreter uses to find
-  its prefix), `Lib/encodings/` (needed before `site` runs) and `Lib/lib2to3/`
-  (loads its grammar files by path) stay loose.
+  `.pyc`. Loose: `Lib/os.py` (the landmark the interpreter uses to find its
+  prefix), `Lib/site.py` (it processes the `.pth` files, so it must be
+  importable before any of them runs), `Lib/encodings/` (needed before
+  `site` runs), `Lib/lib2to3/` (loads its grammar files by path), and the
+  source of every frozen module (`abc`, `codecs`, `io`, `os`, `stat`,
+  `ntpath`, `runpy`, `zipimport`, `importlib/`, ...: the interpreter runs
+  their built-in copy but sets `__file__` to `Lib/<name>.py`, which must
+  exist for tracebacks and `inspect`) together with any other module a plain
+  interpreter start loads.
   `Lib/site-packages/00-omsat-stdlib.pth` puts the archive on `sys.path`
   directly after `Lib/`, so the runtime needs `site` (do not start it with
   `-S`).
@@ -100,6 +106,8 @@ Installed by bundle-python from `radiology-electron/python/requirements.txt`
 
 ```
 python-runtime/                <- produced by bundle-python.js
+├── omsat-runtime-packed.json  <- installer builds only: the runtime ships packed
+├── omsat-payload-manifest.json <- written by the installer once it is unpacked
 ├── Scripts/
 │   ├── python.exe             <- bundled interpreter
 │   ├── python311.dll          <- core interpreter DLL (hash-verified)
@@ -109,6 +117,9 @@ python-runtime/                <- produced by bundle-python.js
 │   └── ...                    <- venv launcher scripts
 └── Lib/
     ├── os.py                  <- prefix landmark (loose)
+    ├── site.py                <- processes the .pth files (loose)
+    ├── abc.py, codecs.py, ... <- sources of the frozen modules (loose)
+    ├── importlib/             <- holds frozen modules too (loose)
     ├── encodings/             <- codecs needed before site runs (loose)
     ├── lib2to3/               <- reads its grammar by path (loose)
     ├── python311-stdlib.zip   <- rest of the standard library (Windows)
@@ -119,17 +130,27 @@ python-runtime/                <- produced by bundle-python.js
 ```
 
 In the Windows installer, everything under `Lib/site-packages/` except
-those three files travels as one archive,
+those three files travels as one deflate archive (zlib level 6),
 `python-runtime/omsat-runtime-payload.zip`, packed by
 `radiology-electron/build/afterPack.js` and carrying a manifest of every
-file's size and SHA-256. The installer unpacks it with the bundled
-interpreter and up to four worker processes
-(`radiology-electron/scripts/runtime_payload.py`), checks every file
-against the manifest, deletes the archive and writes
-`python-runtime/omsat-payload-manifest.json`. If the unpack fails, the
-install is rolled back and the installer exits with code 2. The installed
-tree is the layout above; `--dir` and non-Windows builds keep the loose
-runtime.
+file's size and SHA-256 and of every empty directory; electron-builder
+embeds it as-is, without re-compressing it. The installer unpacks it with
+the bundled interpreter and up to four worker processes
+(`radiology-electron/scripts/runtime_payload.py`): each worker checks every
+file it writes against the manifest, then the unpacker re-checks the whole
+tree (every file present with its size, every empty directory recreated)
+and writes `python-runtime/omsat-payload-manifest.json`. It then deletes
+the archive, best effort: if security software keeps the archive locked
+for more than a few seconds, the install still succeeds and the archive
+(about 270 MB, never read again) stays in `python-runtime/` until
+OMSAT-C is uninstalled. If the unpack fails, the install is rolled back
+(the files it copied, its shortcuts and its uninstall entry are removed;
+other files in the install folder are left alone) and the installer exits
+with code 2. If the installer is stopped before the unpack finishes,
+`omsat-runtime-packed.json` without `omsat-payload-manifest.json` tells
+the app, which then reports an incomplete installation instead of starting
+the engine. The installed tree is the layout above; `--dir` and non-Windows
+builds keep the loose runtime.
 
 ## Installation Procedure
 
@@ -151,8 +172,11 @@ bundle-python.js performs:
 6. Strips caches/tests/dist-info from `site-packages`.
 7. On Windows, zips the standard library and the zip-safe pure-Python
    packages (see Standard Library above). An import census taken before and
-   after must match (every module that imported before still imports), the
-   moved modules must load from their archives as `.pyc`, and a bare
+   after must match (every module that imported before still imports);
+   every module whose source went into an archive and that imports must
+   load from that archive as a `.pyc` (modules a `.pth` meta-path finder
+   serves instead, such as setuptools' `distutils`, are reported, not
+   checked), and every frozen module's `__file__` must exist; a bare
    interpreter start must print nothing to stderr; otherwise the build fails.
 8. Validates the bundle by importing `sherpa_onnx`, `openvino`, `numpy`,
    `scipy`, `soundfile`, `torch`, and `transformers` (must print

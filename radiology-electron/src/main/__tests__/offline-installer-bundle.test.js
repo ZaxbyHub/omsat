@@ -277,8 +277,10 @@ describe('HAI-DEF licence notice ships with the installer', () => {
 });
 
 /**
- * Install-speed design: the runtime's site-packages travel as one stored
- * .zip that the installer unpacks with several worker processes
+ * Install-speed design: the runtime's site-packages travel as one deflate
+ * .zip (zlib level 6), which electron-builder embeds as-is - it does not
+ * re-compress it into its LZMA archive - and the installer unpacks with
+ * several worker processes
  * (scripts/runtime_payload.py), and the stdlib/pure packages are zipped in
  * the runtime itself (scripts/runtime_zip_layout.py). The behaviour of both
  * scripts is pinned in python/test_runtime_payload.py and
@@ -292,7 +294,8 @@ describe('install-speed: runtime payload wiring', () => {
   it('electron-builder packs the payload after packing and embeds .zip files outside its LZMA archive', () => {
     expect(builder.afterPack).toBe('build/afterPack.js');
     // differentialPackage (default true) forces the 7z route and ignores the
-    // installer-side options; the payload must be stored, not re-compressed.
+    // installer-side options; the deflate payload must be embedded as-is,
+    // not re-compressed into electron-builder's LZMA archive.
     expect(builder.nsis.differentialPackage).toBe(false);
     expect(builder.nsis.preCompressedFileExtensions).toContain('.zip');
     // The electron-builder defaults stay in the list (the option replaces them).
@@ -334,25 +337,104 @@ describe('install-speed: runtime payload wiring', () => {
     expect(() => afterPack.packRuntimePayload(ctx, boom)).toThrow('pack exited 1');
   });
 
-  it('the installer unpacks with the bundled interpreter and rolls back on a non-zero result', () => {
+  it('a pre-compressed file outside python-runtime fails the build (the rollback could not remove it)', () => {
+    // electron-builder writes every resources/** file with a pre-compressed
+    // extension straight into $INSTDIR, outside its app archive; the rollback
+    // only covers the runtime tree and $PLUGINSDIR\7z-out.
+    const out = makeTempDir();
+    const res = path.join(out, 'resources');
+    const put = (rel) => {
+      fs.mkdirSync(path.dirname(path.join(res, rel)), { recursive: true });
+      fs.writeFileSync(path.join(res, rel), 'x');
+    };
+    put('python-runtime/omsat-runtime-payload.zip');
+    put('python-runtime/Lib/site-packages/omsat-pure-packages.zip');
+    put('data/models/readme.txt');
+    put('app.asar');
+    put('node_modules/skipped.zip'); // electron-builder skips node_modules too
+    const exts = builder.nsis.preCompressedFileExtensions;
+    expect(afterPack.preCompressedOutsideRuntime(out, exts)).toEqual([]);
+    put('data/clips/demo.zip');
+    put('data/intro.mp4');
+    expect(afterPack.preCompressedOutsideRuntime(out, exts).sort()).toEqual(
+      [path.join('resources', 'data', 'clips', 'demo.zip'), path.join('resources', 'data', 'intro.mp4')].sort(),
+    );
+    const calls = [];
+    const ctx = { electronPlatformName: 'win32', appOutDir: out, targets: [{ name: 'nsis' }],
+      packager: { config: builder } };
+    expect(() => afterPack.packRuntimePayload(ctx, (...a) => calls.push(a))).toThrow(/demo\.zip.*cannot roll it back/);
+    expect(calls).toHaveLength(0);
+    // Without a configured list, electron-builder's defaults apply (.mp4 is one).
+    expect(() => afterPack.packRuntimePayload({ ...ctx, packager: undefined }, () => {})).toThrow(/intro\.mp4/);
+  });
+
+  it('the installer unpacks with the bundled interpreter, bounded by a timeout, and rolls back on a non-zero result', () => {
     const body = nsh.match(/!macro customInstall\b([\s\S]*?)!macroend/)[1];
     expect(body).toContain('File "/oname=$PLUGINSDIR\\omsat_runtime_payload.py" "${PROJECT_DIR}\\scripts\\runtime_payload.py"');
-    expect(body).toMatch(/nsExec::ExecToLog '"\$\{OMSAT_RUNTIME_DIR\}\\Scripts\\python\.exe" -I -B "\$PLUGINSDIR\\omsat_runtime_payload\.py" unpack "\$\{OMSAT_RUNTIME_DIR\}"'\s*Pop \$0/);
+    expect(body).toMatch(/nsExec::ExecToLog \/TIMEOUT=\$\{OMSAT_UNPACK_TIMEOUT_MS\} '"\$\{OMSAT_RUNTIME_DIR\}\\Scripts\\python\.exe" -I -B "\$PLUGINSDIR\\omsat_runtime_payload\.py" unpack "\$\{OMSAT_RUNTIME_DIR\}"'\s*Pop \$0/);
     expect(nsh).toContain('!define OMSAT_RUNTIME_DIR "$INSTDIR\\resources\\python-runtime"');
+    // A hung unpacker must still reach the rollback. nsExec's /TIMEOUT counts
+    // from the last output line, and the unpacker's deadline starts right
+    // after its first line, so the Python deadline (and its cleanup) must fit
+    // inside it.
+    const timeoutMs = Number(nsh.match(/!define OMSAT_UNPACK_TIMEOUT_MS (\d+)/)[1]);
+    const pyTimeoutS = Number(fs.readFileSync(path.join(APP_DIR, 'scripts', 'runtime_payload.py'), 'utf8')
+      .match(/^DEFAULT_TIMEOUT_S = (\d+)$/m)[1]);
+    expect(timeoutMs).toBeGreaterThan(pyTimeoutS * 1000);
+    expect(timeoutMs).toBeLessThanOrEqual((pyTimeoutS + 300) * 1000);
     // Any result other than exactly "0" (incl. "error"/"timeout" from nsExec) fails.
-    const failure = body.match(/\$\{If\} \$0 != "0"([\s\S]*?)\$\{EndIf\}\s*DetailPrint ""/)[1];
-    expect(failure).toContain('ExecWait \'"$INSTDIR\\${UNINSTALL_FILENAME}" /S $1 _?=$INSTDIR\' $2');
-    // If the uninstaller cannot run or fails, its registry and shortcut
-    // removal happens here instead.
-    const fallback = failure.match(/\$\{If\} \$\{Errors\}\s*\$\{OrIf\} \$2 != "0"([\s\S]*?)\$\{EndIf\}/)[1];
-    expect(fallback).toContain('DeleteRegKey SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}"');
-    expect(fallback).toContain('DeleteRegKey SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}"');
-    expect(fallback).toContain('Delete "$newDesktopLink"');
-    expect(fallback).toContain('Delete "$newStartMenuLink"');
-    expect(failure.indexOf('ClearErrors')).toBeLessThan(failure.indexOf('ExecWait'));
-    expect(failure).toContain('RMDir /r "$INSTDIR"');
-    expect(failure).toMatch(/SetErrorLevel 2\s*Abort /);
-    expect(failure.indexOf('SetOutPath "$TEMP"')).toBeLessThan(failure.indexOf('RMDir /r'));
+    const failure = body.match(/\$\{If\} \$0 != "0"([\s\S]*?)SetErrorLevel 2\s*Abort /)[1];
+    expect(failure).toContain('DeleteRegKey SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}"');
+    expect(failure).toContain('DeleteRegKey SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}"');
+    expect(failure).toContain('Delete "$newDesktopLink"');
+    expect(failure).toContain('Delete "$newStartMenuLink"');
+    expect(failure.indexOf('SetOutPath "$TEMP"')).toBeLessThan(failure.indexOf('RMDir "$INSTDIR"'));
+  });
+
+  it('the rollback never deletes the install directory wholesale (it may be a shared folder such as Documents)', () => {
+    const body = nsh.match(/!macro customInstall\b([\s\S]*?)!macroend/)[1];
+    const failure = body.match(/\$\{If\} \$0 != "0"([\s\S]*?)SetErrorLevel 2\s*Abort /)[1];
+    // No recursive delete of $INSTDIR, and no run of the electron-builder
+    // uninstaller, whose uninstall section ends in RMDir /r $INSTDIR.
+    expect(failure).not.toMatch(/RMDir \/r "?\$INSTDIR"?\s/);
+    expect(failure).not.toMatch(/ExecWait|UNINSTALL_FILENAME\}" \/S/);
+    const recursive = [...failure.matchAll(/RMDir \/r "?([^"\n]+)"?/g)].map((m) => m[1]);
+    expect(recursive).toEqual(['${OMSAT_RUNTIME_DIR}']);
+    // The install directory itself: non-recursive, so it goes only if empty.
+    expect(failure).toMatch(/\n\s*RMDir "\$INSTDIR"\r?\n/);
+    // App files: exactly the ones the archive placed, as listed by
+    // electron-builder's extraction folder, directories only when empty.
+    expect(failure).toMatch(/Push ""\s*Call omsatRemoveCopied/);
+    const fn = nsh.match(/Function omsatRemoveCopied([\s\S]*?)FunctionEnd/)[1];
+    expect(fn).toContain('FindFirst $R1 $R2 "$PLUGINSDIR\\7z-out$R0\\*.*"');
+    expect(fn).toContain('Delete "$INSTDIR$R0\\$R2"');
+    expect(fn).toContain('RMDir "$INSTDIR$R0\\$R2"');
+    expect(fn).not.toMatch(/RMDir \/r/);
+    // The recursion depends on $R0 (relative path), $R1 (find handle) and
+    // $R2 (entry name) being saved on entry and restored on exit in reverse
+    // order; a lost restore would delete entries at the wrong $INSTDIR path.
+    const statements = fn.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith(';'));
+    expect(statements.slice(0, 3)).toEqual(['Exch $R0', 'Push $R1', 'Push $R2']);
+    expect(statements.slice(-4)).toEqual(['FindClose $R1', 'Pop $R2', 'Pop $R1', 'Pop $R0']);
+    expect(statements.filter((l) => /^(Push|Pop|Exch)\b/.test(l))).toEqual(
+      ['Exch $R0', 'Push $R1', 'Push $R2', 'Push "$R0\\$R2"', 'Pop $R2', 'Pop $R1', 'Pop $R0'],
+    );
+    expect(statements).toContain('Call omsatRemoveCopied');
+    expect(failure).toContain('Delete "$INSTDIR\\${UNINSTALL_FILENAME}"');
+    expect(failure).toContain('WinShell::UninstShortcut "$newDesktopLink"');
+  });
+
+  it("the rollback's list of app files is electron-builder's own extraction folder (pin against template drift)", () => {
+    // extractAppPackage.nsh (app-builder-lib) extracts the app archive into
+    // $PLUGINSDIR\7z-out and copies that folder into $INSTDIR; the rollback
+    // enumerates the same folder. If an electron-builder upgrade changes
+    // this, the rollback would leave app files behind (never delete more):
+    // this pin makes the change visible.
+    const tpl = fs.readFileSync(require.resolve('app-builder-lib/templates/nsis/include/extractAppPackage.nsh'), 'utf8');
+    expect(tpl).toContain('SetOutPath "$PLUGINSDIR\\7z-out"');
+    expect(tpl).toContain('CopyFiles /SILENT "$PLUGINSDIR\\7z-out\\*" $OUTDIR');
+    const uninst = fs.readFileSync(require.resolve('app-builder-lib/templates/nsis/uninstaller.nsh'), 'utf8');
+    expect(uninst).toMatch(/RMDir \/r \$INSTDIR/); // why the rollback does not run it
   });
 });
 

@@ -17,29 +17,41 @@ the just-installed interpreter to extract it with several worker processes.
           that put the zipped stdlib/pure packages on sys.path) into
           <runtime-root>/omsat-runtime-payload.zip, with a manifest member
           recording size and SHA-256 of each file (and of the .zip/.pth
-          files that reach the install outside the archive), test-reads the
-          archive, then deletes the loose originals.
+          files that reach the install outside the archive) and every empty
+          directory, test-reads the archive, writes
+          <runtime-root>/omsat-runtime-packed.json (tells the app that this
+          runtime must be unpacked before it can run), then deletes the
+          loose originals. Symlinks and junctions in the payload fail it.
 
   unpack  (install time, build/installer.nsh customInstall)
           python -I -B runtime_payload.py unpack <runtime-root>
-          Checks the .zip/.pth files that came outside the archive, then
-          extracts it with N worker processes, N = min(--max-jobs (4),
-          os.cpu_count()), at least 1 (if a process cannot be started, its
-          shard is extracted in-process); each worker writes a disjoint,
+          Removes any stale omsat-payload-manifest.json, checks the .zip/.pth
+          files that came outside the archive, then extracts it with N
+          worker processes, N = min(--max-jobs (4), os.cpu_count()), at
+          least 1 and at most one per file. --jobs N overrides that clamp
+          (tests and measurements; the installer never passes it). If a
+          process cannot be started, its shard is extracted in-process,
+          under the same deadline. Each worker writes a disjoint,
           size-balanced shard, checks the size and SHA-256 of every file it
           writes, re-checks its whole shard on disk (exists, size) and
           writes a completion record that the parent checks against the
-          shard (an exit code of 0 alone does not count).
-          Success: writes omsat-payload-manifest.json, deletes the archive
-          (kept with a warning if a scanner keeps it locked), exit 0. Any failure (a worker's non-zero exit, a hash/size
-          mismatch, a missing file, a timeout): removes every payload file
-          it may have written and exits non-zero, so the installer can fail
-          loudly instead of shipping a partial tree.
+          shard (an exit code of 0 alone does not count). The parent then
+          recreates the empty directories and re-checks the whole tree on
+          disk (every file exists with its size, every directory exists).
+          Success: writes omsat-payload-manifest.json, then deletes the
+          archive - best effort: if a scanner keeps it locked it stays
+          (with a warning) until the uninstaller removes the install
+          directory - and exits 0. Any failure (a worker's non-zero exit, a
+          hash/size mismatch, a missing file, the --timeout deadline):
+          removes every payload file and directory it may have written and
+          exits non-zero, so the installer can fail loudly instead of
+          shipping a partial tree.
 
 Stdlib only: it runs from the installed runtime before any payload file
 exists (with site enabled - the zipped stdlib is put on sys.path by a .pth).
-Exit codes: 0 ok, 1 unpack/pack failed, 2 bad usage or bad archive/manifest,
-3 worker failure (worker exit code).
+Exit codes of `unpack` and `pack`: 0 ok; 1 failed (any worker failure
+included); 2 bad usage or an unusable archive/manifest. A `_worker` process
+exits 3 on failure; the parent reports that as 1.
 """
 
 from __future__ import annotations
@@ -49,16 +61,21 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import time
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 
-FORMAT = 1
+FORMAT = 2  # 2: the manifest records empty directories ("dirs")
 ARCHIVE_NAME = "omsat-runtime-payload.zip"
 MANIFEST_MEMBER = ".omsat-payload-manifest.json"
 INSTALLED_MANIFEST = "omsat-payload-manifest.json"
+# Written next to the archive by pack and shipped as a plain file: a runtime
+# that has this marker but no INSTALLED_MANIFEST was never completely
+# unpacked (the app refuses to start it; src/main/runtime-integrity.ts).
+PACKED_MARKER = "omsat-runtime-packed.json"
 PAYLOAD_DIRS = ("Lib/site-packages",)
 DEFAULT_EXCLUDE_SUFFIXES = (".zip",)
 # The .pth files runtime_zip_layout.py adds (its LAYOUT_FILES): they put the
@@ -79,7 +96,12 @@ CHUNK = 1 << 20
 EXIT_OK = 0
 EXIT_FAILED = 1
 EXIT_USAGE = 2
-EXIT_WORKER = 3
+EXIT_WORKER = 3  # a _worker process's own failure code; unpack reports it as EXIT_FAILED
+
+FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+# Characters Windows does not allow in a file name (besides / \ : and NUL,
+# which check_rel_path rejects on their own).
+_BAD_NAME_CHARS = set('<>"|?*') | {chr(c) for c in range(1, 32)}
 
 
 class PayloadError(Exception):
@@ -107,9 +129,45 @@ def check_rel_path(rel: str) -> str:
     parts = rel.split("/")
     if any(p in ("", ".", "..") for p in parts):
         raise PayloadError(f"bad payload path {rel!r}")
+    # A trailing dot/space is stripped by Win32 path parsing but kept under
+    # the \\?\ prefix fs_path uses: a name nothing else could delete.
+    if any(p[-1] in ". " or _BAD_NAME_CHARS.intersection(p) for p in parts):
+        raise PayloadError(f"bad payload path {rel!r}")
     if rel == MANIFEST_MEMBER:
         raise PayloadError(f"bad payload path {rel!r}")
     return rel
+
+
+def _in_payload_dir(rel: str) -> str | None:
+    """The payload dir rel lies strictly inside, or None."""
+    return next((pd for pd in PAYLOAD_DIRS if rel.startswith(pd + "/")), None)
+
+
+def check_payload_entry(rel: str) -> str:
+    """A manifest file entry must be a file the archive may write: inside a
+    payload dir, and neither a .zip (those reach the install outside the
+    archive and are verified there) nor one of the layout .pth files kept
+    loose - so a crafted manifest cannot overwrite what the installer
+    already verified, or anything outside the payload."""
+    pd = _in_payload_dir(rel)
+    if pd is None:
+        raise PayloadError(f"payload entry {rel} is outside {', '.join(PAYLOAD_DIRS)}")
+    if rel.lower().endswith(".zip"):
+        raise PayloadError(f"payload entry {rel} is a .zip (those ship outside the archive)")
+    if "/" not in rel[len(pd) + 1:] and rel[len(pd) + 1:].lower() in {n.lower() for n in KEEP_LOOSE_NAMES}:
+        raise PayloadError(f"payload entry {rel} is a layout file that ships outside the archive")
+    return rel
+
+
+def check_loose_entry(rel: str) -> str:
+    """A manifest loose entry: a .zip under the runtime (not the payload
+    archive itself) or a layout .pth file directly in a payload dir."""
+    if rel.endswith(".zip") and rel not in (ARCHIVE_NAME, ARCHIVE_NAME + ".tmp"):
+        return rel
+    pd = _in_payload_dir(rel)
+    if pd is not None and rel[len(pd) + 1:] in KEEP_LOOSE_NAMES:
+        return rel
+    raise PayloadError(f"loose entry {rel} is neither an embedded .zip nor a layout .pth file")
 
 
 def fs_path(root: str, rel: str) -> str:
@@ -145,7 +203,8 @@ def assign_shards(files: list[dict], n: int) -> list[list[dict]]:
 
 
 def resolve_jobs(requested: int | None, max_jobs: int, n_files: int, cpu_count: int | None) -> int:
-    """Worker count: the request if given, else min(max_jobs, cpu_count);
+    """Worker count: the request if given (an explicit override: neither
+    max_jobs nor the CPU count caps it), else min(max_jobs, cpu_count);
     never more than the number of files, never less than 1. An unknown CPU
     count (None) means 1, so a machine that reports nothing still installs."""
     if requested is not None:
@@ -174,19 +233,32 @@ def read_manifest(zf: zipfile.ZipFile) -> dict:
     loose = manifest.get("loose")
     if not isinstance(loose, list):
         raise PayloadError("manifest has no list of loose files")
+    dirs = manifest.get("dirs")
+    if not isinstance(dirs, list):
+        raise PayloadError("manifest has no list of empty directories")
     seen = set()
-    for e in files + loose:
+    for e, confine in [(x, check_payload_entry) for x in files] + [(x, check_loose_entry) for x in loose]:
         if not isinstance(e, dict):
             raise PayloadError(f"bad manifest entry {e!r}")
-        rel = check_rel_path(e.get("path"))
+        rel = confine(check_rel_path(e.get("path")))
         key = rel.lower()  # Windows paths are case-insensitive
         if key in seen:
             raise PayloadError(f"duplicate manifest entry {rel}")
         seen.add(key)
-        if not isinstance(e.get("size"), int) or e["size"] < 0:
+        if type(e.get("size")) is not int or e["size"] < 0:  # bool is an int subclass: refused
             raise PayloadError(f"bad size for {rel}")
         if not isinstance(e.get("sha256"), str) or len(e["sha256"]) != 64:
             raise PayloadError(f"bad sha256 for {rel}")
+    for d in dirs:
+        rel = check_rel_path(d)
+        if _in_payload_dir(rel) is None:
+            raise PayloadError(f"empty directory {rel} is outside {', '.join(PAYLOAD_DIRS)}")
+        if rel.lower() in seen:
+            raise PayloadError(f"duplicate manifest entry {rel}")
+        seen.add(rel.lower())
+    total = manifest.get("total_bytes")
+    if type(total) is not int or total != sum(e["size"] for e in files):
+        raise PayloadError(f"manifest total_bytes {total!r} is not the sum of the file sizes")
     members = {i.filename for i in zf.infolist()} - {MANIFEST_MEMBER}
     listed = {e["path"] for e in files}
     if members != listed:
@@ -211,6 +283,21 @@ def _sha256_file(path: str) -> str:
     return h.hexdigest()
 
 
+def is_link_or_junction(path: str) -> bool:
+    """A symlink, a junction or any other reparse point (os.path.islink
+    misses junctions; os.path.isjunction exists only from 3.12)."""
+    if os.path.islink(path):
+        return True
+    isjunction = getattr(os.path, "isjunction", None)
+    if isjunction is not None and isjunction(path):
+        return True
+    try:
+        attrs = getattr(os.lstat(path), "st_file_attributes", 0)
+    except OSError:
+        return False
+    return bool(attrs & FILE_ATTRIBUTE_REPARSE_POINT)
+
+
 def collect_payload(root: str, payload_dirs=PAYLOAD_DIRS, exclude_suffixes=DEFAULT_EXCLUDE_SUFFIXES,
                     keep_loose=KEEP_LOOSE_NAMES) -> list[str]:
     """Sorted archive-relative paths of every payload file under root."""
@@ -221,12 +308,12 @@ def collect_payload(root: str, payload_dirs=PAYLOAD_DIRS, exclude_suffixes=DEFAU
             raise PayloadError(f"payload directory {base} not found")
         for dirpath, dirnames, filenames in os.walk(base):
             for d in dirnames:
-                if os.path.islink(os.path.join(dirpath, d)):
+                if is_link_or_junction(os.path.join(dirpath, d)):
                     raise PayloadError(f"symlink/junction in payload: {os.path.join(dirpath, d)}")
             dirnames.sort()
             for name in sorted(filenames):
                 full = os.path.join(dirpath, name)
-                if os.path.islink(full):
+                if is_link_or_junction(full):
                     raise PayloadError(f"symlink in payload: {full}")
                 if name.lower().endswith(tuple(s.lower() for s in exclude_suffixes)):
                     continue
@@ -235,6 +322,20 @@ def collect_payload(root: str, payload_dirs=PAYLOAD_DIRS, exclude_suffixes=DEFAU
                 rel = os.path.relpath(full, root).replace(os.sep, "/")
                 rels.append(check_rel_path(rel))
     return rels
+
+
+def collect_empty_dirs(root: str, payload_dirs=PAYLOAD_DIRS) -> list[str]:
+    """Sorted archive-relative paths of the directories under the payload
+    dirs that hold nothing at all (a zip records files, not directories, so
+    these are listed in the manifest and recreated by unpack)."""
+    rels = []
+    for pd in payload_dirs:
+        base = os.path.join(root, *pd.split("/"))
+        for dirpath, dirnames, filenames in os.walk(base):
+            dirnames.sort()
+            if dirpath != base and not dirnames and not filenames:
+                rels.append(check_rel_path(os.path.relpath(dirpath, root).replace(os.sep, "/")))
+    return sorted(rels)
 
 
 def collect_loose(root: str, payload_dirs=PAYLOAD_DIRS, keep_loose=KEEP_LOOSE_NAMES) -> list[str]:
@@ -274,6 +375,7 @@ def pack(root: str, payload_dirs=PAYLOAD_DIRS,
     rels = collect_payload(root, payload_dirs, exclude_suffixes)
     if not rels:
         raise PayloadError("payload is empty")
+    empty_dirs = collect_empty_dirs(root, payload_dirs)
     t0 = time.perf_counter()
     fulls = [os.path.join(root, *rel.split("/")) for rel in rels]
     # The first read of each file is dominated by on-access scanning latency,
@@ -287,7 +389,7 @@ def pack(root: str, payload_dirs=PAYLOAD_DIRS,
              for rel in collect_loose(root, payload_dirs)
              for full in [os.path.join(root, *rel.split("/"))]]
     manifest = {"format": FORMAT, "root": os.path.basename(root), "files": entries, "loose": loose,
-                "total_bytes": sum(e["size"] for e in entries)}
+                "dirs": empty_dirs, "total_bytes": sum(e["size"] for e in entries)}
     tmp = archive + ".tmp"
     stamp = (1980, 1, 1, 0, 0, 0)  # reproducible archive; extraction does not restore times
     try:
@@ -318,6 +420,9 @@ def pack(root: str, payload_dirs=PAYLOAD_DIRS,
         if os.path.exists(tmp):
             os.remove(tmp)
         raise
+    with open(os.path.join(root, PACKED_MARKER), "w", encoding="utf-8") as f:
+        json.dump({"format": FORMAT, "archive": ARCHIVE_NAME, "installed_manifest": INSTALLED_MANIFEST,
+                   "files": len(entries)}, f, indent=0, sort_keys=True)
     if remove_loose:
         for e in entries:
             os.remove(os.path.join(root, *e["path"].split("/")))
@@ -326,7 +431,7 @@ def pack(root: str, payload_dirs=PAYLOAD_DIRS,
             for dirpath, dirnames, filenames in os.walk(base, topdown=False):
                 if dirpath != base and not os.listdir(dirpath):
                     os.rmdir(dirpath)
-    stats = {"files": len(entries), "bytes": manifest["total_bytes"],
+    stats = {"files": len(entries), "bytes": manifest["total_bytes"], "empty_dirs": len(empty_dirs),
              "archive_bytes": os.path.getsize(archive), "seconds": round(time.perf_counter() - t0, 1)}
     log(f"packed {stats['files']} files ({stats['bytes'] / 1e6:.1f} MB) into {ARCHIVE_NAME} "
         f"({stats['archive_bytes'] / 1e6:.1f} MB) in {stats['seconds']} s")
@@ -336,13 +441,20 @@ def pack(root: str, payload_dirs=PAYLOAD_DIRS,
 # ---------------------------------------------------------------- unpack ----
 
 
-def extract_shard(root: str, archive: str, shard: list[dict]) -> tuple[int, int]:
+def _check_deadline(deadline: float | None) -> None:
+    if deadline is not None and time.monotonic() > deadline:
+        raise PayloadError("deadline passed (unpack timeout)")
+
+
+def extract_shard(root: str, archive: str, shard: list[dict], deadline: float | None = None) -> tuple[int, int]:
     """Extract the given manifest entries; verify size and SHA-256 of what is
-    written. Returns (files, bytes). Raises PayloadError on any mismatch."""
+    written. Returns (files, bytes). Raises PayloadError on any mismatch, and
+    once time.monotonic() passes deadline (checked per file and per MiB)."""
     n_bytes = 0
     made = set()
     with zipfile.ZipFile(archive) as zf:
         for e in shard:
+            _check_deadline(deadline)
             dest = fs_path(root, e["path"])
             parent = os.path.dirname(dest)
             if parent not in made:
@@ -355,6 +467,7 @@ def extract_shard(root: str, archive: str, shard: list[dict]) -> tuple[int, int]
                     block = src.read(CHUNK)
                     if not block:
                         break
+                    _check_deadline(deadline)
                     h.update(block)
                     size += len(block)
                     dst.write(block)
@@ -379,7 +492,8 @@ def done_marker(status_dir: str, k: int) -> str:
     return os.path.join(status_dir, f"done-{k}.json")
 
 
-def run_worker(root: str, k: int, n: int, trace_dir: str | None = None, status_dir: str | None = None) -> int:
+def run_worker(root: str, k: int, n: int, trace_dir: str | None = None, status_dir: str | None = None,
+               deadline: float | None = None) -> int:
     """One worker: extract shard k of n. On success it writes its completion
     marker into status_dir; the parent trusts the marker, not the exit code
     alone, so a worker that is terminated with exit code 0 (or a launcher
@@ -394,7 +508,7 @@ def run_worker(root: str, k: int, n: int, trace_dir: str | None = None, status_d
         with zipfile.ZipFile(archive) as zf:
             manifest = read_manifest(zf)
         shard = assign_shards(manifest["files"], n)[k]
-        files, n_bytes = extract_shard(root, archive, shard)
+        files, n_bytes = extract_shard(root, archive, shard, deadline)
         # Re-check this shard on disk after writing all of it (in parallel,
         # one shard per worker): catches a file that something - e.g. an
         # anti-malware quarantine - removed or truncated after it was closed.
@@ -462,10 +576,15 @@ def worker_command(root: str, k: int, n: int, trace_dir: str | None, status_dir:
     return cmd
 
 
-def remove_payload_files(root: str, files: list[dict]) -> None:
-    """Best-effort removal of every payload file (and payload dirs that end
-    up empty) after a failed unpack."""
+def remove_payload_files(root: str, files: list[dict], empty_dirs: list[str] = ()) -> None:
+    """Best-effort removal of every payload file and recorded empty
+    directory (and payload dirs that end up empty) after a failed unpack."""
     dirs = set()
+    for rel in empty_dirs:
+        d = rel
+        while d:
+            dirs.add(d)
+            d = os.path.dirname(d)
     for e in files:
         p = fs_path(root, e["path"])
         try:
@@ -485,15 +604,18 @@ def remove_payload_files(root: str, files: list[dict]) -> None:
             pass
 
 
-def verify_on_disk(root: str, files: list[dict]) -> list[str]:
-    """Paths whose on-disk file is missing or has the wrong size."""
+def verify_on_disk(root: str, files: list[dict], empty_dirs: list[str] = ()) -> list[str]:
+    """Paths whose on-disk file is missing, not a regular file or has the
+    wrong size, and recorded directories that are missing."""
     bad = []
     for e in files:
         try:
-            if os.stat(fs_path(root, e["path"])).st_size != e["size"]:
+            st = os.stat(fs_path(root, e["path"]))
+            if not stat.S_ISREG(st.st_mode) or st.st_size != e["size"]:
                 bad.append(e["path"])
         except OSError:
             bad.append(e["path"])
+    bad += [d for d in empty_dirs if not os.path.isdir(fs_path(root, d))]
     return bad
 
 
@@ -506,6 +628,16 @@ def unpack(root: str, jobs: int | None = None, max_jobs: int = DEFAULT_MAX_JOBS,
     if not os.path.isfile(archive):
         log(f"ERROR: {archive} not found")
         return EXIT_USAGE
+    # A manifest left by an earlier install must not vouch for this one,
+    # whatever happens next (even an unusable archive).
+    installed = os.path.join(root, INSTALLED_MANIFEST)
+    try:
+        os.remove(installed)
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        log(f"ERROR: cannot remove the stale {INSTALLED_MANIFEST}: {exc}")
+        return EXIT_FAILED
     try:
         with zipfile.ZipFile(archive) as zf:
             manifest = read_manifest(zf)
@@ -513,6 +645,7 @@ def unpack(root: str, jobs: int | None = None, max_jobs: int = DEFAULT_MAX_JOBS,
         log(f"ERROR: unusable payload archive: {exc}")
         return EXIT_USAGE
     files = manifest["files"]
+    empty_dirs = manifest["dirs"]
     # The files that reach the install outside this archive (the embedded
     # .zip files, the layout .pth files) are checked first: a quarantined or
     # truncated pure-package zip would otherwise only show up when the app
@@ -526,9 +659,9 @@ def unpack(root: str, jobs: int | None = None, max_jobs: int = DEFAULT_MAX_JOBS,
         f"(cpu_count={cpu_count()}, max_jobs={max_jobs})")
     status_dir = os.path.join(root, STATUS_DIR)
     shutil.rmtree(status_dir, ignore_errors=True)
-    os.makedirs(status_dir)
     failures = []
     try:
+        os.makedirs(status_dir)
         # Even a single worker runs as a child process, so the timeout below
         # always applies.
         deadline = time.monotonic() + timeout
@@ -541,7 +674,7 @@ def unpack(root: str, jobs: int | None = None, max_jobs: int = DEFAULT_MAX_JOBS,
             # failing the install (correctness does not depend on parallelism).
             log(f"could not start worker {len(procs) + 1}/{n} ({exc}); extracting its shards in-process")
             for k in range(len(procs), n):
-                rc = run_worker(root, k, n, None, status_dir)
+                rc = run_worker(root, k, n, None, status_dir, deadline=deadline)
                 if rc != EXIT_OK:
                     failures.append(f"in-process shard {k + 1}/{n} failed")
         for k, p in enumerate(procs):
@@ -562,27 +695,44 @@ def unpack(root: str, jobs: int | None = None, max_jobs: int = DEFAULT_MAX_JOBS,
                 failures.append(f"worker {k + 1}/{n} exited {rc}")
         if not failures:
             failures = check_done_markers(status_dir, assign_shards(files, n))
+        if not failures:
+            # Every worker vouched for its own shard; now the whole tree, as
+            # one pass, after all of them have finished.
+            for d in empty_dirs:
+                os.makedirs(fs_path(root, d), exist_ok=True)
+            bad = verify_on_disk(root, files, empty_dirs)
+            if bad:
+                failures.append(f"final check: {len(bad)} path(s) missing or wrong size, e.g. {bad[:3]}")
+        if not failures:
+            with open(installed, "w", encoding="utf-8") as f:
+                json.dump(manifest, f, indent=0, sort_keys=True)
+    except OSError as exc:
+        failures.append(f"unpack error: {exc}")
     finally:
         shutil.rmtree(status_dir, ignore_errors=True)
     if failures:
         log("ERROR: " + "; ".join(failures))
         log("removing the partially unpacked payload")
-        remove_payload_files(root, files)
+        remove_payload_files(root, files, empty_dirs)
+        try:
+            os.remove(installed)
+        except OSError:
+            pass
         return EXIT_FAILED
-    with open(os.path.join(root, INSTALLED_MANIFEST), "w", encoding="utf-8") as f:
-        json.dump(manifest, f, indent=0, sort_keys=True)
     if not keep_archive:
         remove_archive(archive)
-    log(f"OK: {len(files)} files verified (size + SHA-256) in {time.perf_counter() - t0:.1f} s")
+    log(f"OK: {len(files)} files verified (size + SHA-256), {len(empty_dirs)} empty directories, "
+        f"in {time.perf_counter() - t0:.1f} s")
     return EXIT_OK
 
 
 def remove_archive(archive: str, attempts: int = 10, delay: float = 0.5, remove=os.remove) -> bool:
-    """Delete the archive once the payload is verified. An on-access scanner
-    can still hold it open for a moment, so retry; if it stays locked, keep
-    it and warn - the runtime is complete and verified, and the uninstaller
-    removes the whole install directory - rather than roll back a good
-    install. Returns True when the archive is gone."""
+    """Delete the archive once the payload is verified - best effort. An
+    on-access scanner can still hold it open for a moment, so retry for
+    about 5 s; if it stays locked, keep it and warn rather than roll back a
+    good install: the runtime is complete and verified, and the archive
+    stays (taking disk space, never read again) until the uninstaller
+    removes the install directory. Returns True when the archive is gone."""
     for attempt in range(attempts):
         try:
             remove(archive)
@@ -617,7 +767,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--keep-loose", action="store_true", help="do not delete the loose originals")
     u = sub.add_parser("unpack", help="install time: extract the archive in parallel")
     u.add_argument("root")
-    u.add_argument("--jobs", type=int, default=None, help="worker count (default: min(--max-jobs, CPUs))")
+    u.add_argument("--jobs", type=int, default=None,
+                   help="worker count, overriding the min(--max-jobs, CPUs) default (tests, measurements); "
+                        "still at most one per file")
     u.add_argument("--max-jobs", type=int, default=DEFAULT_MAX_JOBS)
     u.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_S)
     u.add_argument("--keep-archive", action="store_true")

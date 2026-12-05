@@ -10,9 +10,20 @@ run time.
           Must run under the runtime's OWN interpreter (Scripts/python.exe),
           so every precompiled .pyc carries that interpreter's magic number.
           1. stdlib  Lib/** (except site-packages)  ->  Lib/pythonXY-stdlib.zip
-             The interpreter derives sys.prefix from the Lib/os.py landmark,
-             so os.py stays loose, and so does Lib/encodings/ (the codecs
-             are looked up while the interpreter starts, before site runs).
+             Stays loose (see loose_stdlib_entries): Lib/os.py (the
+             interpreter derives sys.prefix from that landmark); site.py,
+             which processes the .pth files and so must be importable before
+             any of them runs; Lib/encodings/ (codecs are looked up while
+             the interpreter starts); lib2to3/ (loads its grammar by file
+             path - the census below caught it); the source of every frozen
+             module (3.11+: os, site, codecs, io, abc, stat, importlib, ...),
+             whose __file__ the interpreter sets to Lib/<name>.py although
+             the code comes from the executable - keeping the file there
+             keeps that __file__ real for tracebacks, inspect and linecache;
+             and the source of every other standard-library module a plain
+             interpreter start loads before site has processed the .pth
+             files (on 3.10, where os/codecs/io/... are not frozen, this is
+             what keeps the interpreter startable).
              Everything else moves into the archive, which
              Lib/site-packages/00-omsat-stdlib.pth inserts into sys.path
              directly after Lib/ - the same precedence the loose files had.
@@ -40,23 +51,32 @@ run time.
           importing.
 
   verify  python -I -B runtime_zip_layout.py verify <runtime-root> [--packages a,b]
-          Checks that standard-library modules and the named packages are
-          really loaded from their archives (as .pyc, not compiled source).
+          Imports every module whose source is in either archive (minus the
+          census exclusions) and checks that each one that imports is
+          loaded from its archive as a precompiled .pyc (not from a loose
+          copy elsewhere on sys.path, not compiled from source); that the
+          named packages import from the pure archive; that every frozen
+          module's __file__ exists; and that the stdlib archive sits on
+          sys.path directly after Lib/. Modules that do not import at all
+          are the census's business (it proves none was lost by the move).
 """
 
 from __future__ import annotations
 
 import argparse
 import importlib
+import importlib.machinery
 import json
 import os
 import pkgutil
 import py_compile
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import zipfile
+import zipimport
 
 PURE_ZIP = "omsat-pure-packages.zip"
 PURE_PTH = "omsat-pure-packages.pth"
@@ -64,10 +84,13 @@ PURE_PTH = "omsat-pure-packages.pth"
 # stdlib is importable before any other .pth import line runs.
 STDLIB_PTH = "00-omsat-stdlib.pth"
 STDLIB_LANDMARK = "os.py"
-# Loose stdlib entries (relative to Lib/): the prefix landmark; the codec
-# package the interpreter imports before site processes .pth files; lib2to3,
-# which loads its grammar by file path (the census below caught it).
-STDLIB_LOOSE = ("os.py", "encodings", "lib2to3")
+# Always-loose stdlib entries (relative to Lib/): the prefix landmark; site,
+# which must be importable before any .pth file (the stdlib one included) has
+# run - on 3.11+ it is frozen, on 3.10 it is not; the codec package the
+# interpreter imports before site runs; lib2to3, which loads its grammar by
+# file path (the census caught it). apply() adds the frozen modules' sources
+# and the stdlib modules a plain start loads (loose_stdlib_entries).
+STDLIB_LOOSE = ("os.py", "site.py", "encodings", "lib2to3")
 # Files this layout adds to Lib/site-packages; the installer must ship them
 # as plain files (runtime_payload.py keeps them out of its archive).
 LAYOUT_FILES = (STDLIB_PTH, PURE_PTH)
@@ -243,6 +266,68 @@ def stdlib_pth_line(zip_name: str) -> str:
             "paths.index(lib) + 1 if lib in paths else len(sys.path), zp)\n")
 
 
+def frozen_module_origins() -> dict[str, str]:
+    """{frozen module: module its code was frozen from} for this interpreter
+    (e.g. '_frozen_importlib' -> 'importlib._bootstrap'). Empty where _imp
+    cannot list frozen modules (before 3.11); frozen-only modules with no
+    source (origin None) are left out."""
+    import _imp
+    names = getattr(_imp, "_frozen_module_names", None)
+    find = getattr(_imp, "find_frozen", None)
+    if names is None or find is None:
+        return {}
+    out = {}
+    for name in names():
+        info = find(name)
+        origin = info[2] if info is not None else None
+        if origin:
+            out[name] = origin.lstrip("<")  # '<pkg' marks a package's __init__
+    return out
+
+
+# Run in a child interpreter: the __file__ of every module loaded by a plain
+# start (site and .pth files included), captured before the probe imports
+# anything itself.
+STARTUP_PROBE = ("import sys; _f = [getattr(m, '__file__', None) or '' for m in list(sys.modules.values())]; "
+                 "import json; print(json.dumps(sorted(set(_f))))")
+
+
+def startup_module_files(python: str | None = None) -> list[str]:
+    """__file__ of every module a plain `python -I` start loads."""
+    r = subprocess.run([python or sys.executable, "-I", "-B", "-c", STARTUP_PROBE],
+                       capture_output=True, text=True, timeout=120)
+    if r.returncode != 0:
+        raise SystemExit(f"could not list the modules the interpreter loads at startup: {r.stderr.strip()}")
+    return json.loads(r.stdout)
+
+
+def loose_stdlib_entries(lib: str, frozen: dict[str, str], startup_files: list[str]) -> set[str]:
+    """Top-level Lib/ entries (as listed on disk) that must stay loose:
+    STDLIB_LOOSE, the entry holding each frozen module's source, and every
+    entry holding a module a plain start loads from Lib/ itself."""
+    entries = {os.path.normcase(e): e for e in os.listdir(lib)}
+    out = {e for e in STDLIB_LOOSE if os.path.normcase(e) in entries}
+
+    def add_module(module: str) -> None:
+        top = module.split(".")[0]
+        for cand in (top, top + ".py"):  # a package directory wins, as on import
+            e = entries.get(os.path.normcase(cand))
+            if e is not None and (cand == top) == os.path.isdir(os.path.join(lib, e)):
+                out.add(e)
+                return
+
+    for origin in frozen.values():
+        add_module(origin)
+    lib_n = os.path.normcase(os.path.abspath(lib)) + os.sep
+    for f in startup_files:
+        n = os.path.normcase(os.path.abspath(f)) if f else ""
+        if n.startswith(lib_n):
+            first = n[len(lib_n):].split(os.sep)[0]
+            if first not in ("site-packages", "__pycache__") and first in entries:
+                out.add(entries[first])
+    return out
+
+
 def apply(root: str) -> dict:
     root = os.path.abspath(root)
     scripts = os.path.join(root, "Scripts")
@@ -260,9 +345,10 @@ def apply(root: str) -> dict:
     # 1. standard library
     if not os.path.isfile(os.path.join(lib, STDLIB_LANDMARK)):
         raise SystemExit(f"{lib} has no {STDLIB_LANDMARK}: not a standard library")
+    loose = loose_stdlib_entries(lib, frozen_module_origins(), startup_module_files())
     std_members = []
     for entry in sorted(os.listdir(lib)):
-        if entry in ("site-packages", "__pycache__") or entry in STDLIB_LOOSE:
+        if entry in ("site-packages", "__pycache__") or entry in loose:
             continue
         for f in _package_files(os.path.join(lib, entry)):
             std_members.append((f, os.path.relpath(f, lib).replace(os.sep, "/")))
@@ -285,7 +371,7 @@ def apply(root: str) -> dict:
             f.write(PURE_ZIP + "\n")
         log(f"pure packages: {', '.join(selected)} ({len(pure_members)} files) -> {PURE_ZIP}")
 
-    # 3. remove the loose originals (STDLIB_LOOSE was never archived)
+    # 3. remove the loose originals (the loose entries were never archived)
     _remove_files_and_empty_dirs([f for f, _ in std_members], lib)
     for name in selected:
         full = os.path.join(site_packages, name)
@@ -298,7 +384,7 @@ def apply(root: str) -> dict:
             if d == "__pycache__":
                 shutil.rmtree(os.path.join(dirpath, d), ignore_errors=True)
     summary = {"stdlib_zip": os.path.relpath(zip_path, root), "stdlib_files": len(std_members),
-               "stdlib": std_stats, "pure_zip": PURE_ZIP if pure_members else None,
+               "stdlib": std_stats, "stdlib_loose": sorted(loose), "pure_zip": PURE_ZIP if pure_members else None,
                "pure_packages": selected, "pure_modules": [module_name(n) for n in selected],
                "pure_files": len(pure_members), "pure": pure_stats,
                "rejected": rejected}
@@ -352,35 +438,116 @@ def compare_census(before: dict, after: dict) -> list[str]:
 # ----------------------------------------------------------------- verify ----
 
 
-def verify(root: str, packages: list[str]) -> list[str]:
-    """Problems with where modules load from (empty list = fine)."""
+def archived_modules(zip_path: str) -> list[str]:
+    """Importable names of the .py sources in an archive ('a/b/__init__.py'
+    -> 'a.b', 'a/c.py' -> 'a.c')."""
+    names = set()
+    with zipfile.ZipFile(zip_path) as zf:
+        for member in zf.namelist():
+            if not member.endswith(".py"):
+                continue
+            mod = member[:-3]
+            if mod.endswith("/__init__"):
+                mod = mod[: -len("/__init__")]
+            if mod and mod != "__init__":
+                names.add(mod.replace("/", "."))
+    return sorted(names)
+
+
+def frozen_file_problems(frozen: dict[str, str] | None = None, importer=importlib.import_module) -> list[str]:
+    """Frozen modules whose __file__ names a file that does not exist (the
+    interpreter sets it to Lib/<name>.py whether or not that file is there).
+    The test-only frozen modules (__hello__, __phello__, ...) are skipped."""
+    problems = []
+    for name in sorted(frozen_module_origins() if frozen is None else frozen):
+        if name.startswith("__") or _skip(name):
+            continue
+        try:
+            mod = importer(name)
+        except BaseException as exc:
+            problems.append(f"frozen module {name} does not import: {exc!r}")
+            continue
+        f = getattr(mod, "__file__", None)
+        if f and not os.path.isfile(f):
+            problems.append(f"frozen module {name} has __file__ {f}, which does not exist")
+    return problems
+
+
+PATH_LOADERS = (zipimport.zipimporter, importlib.machinery.SourceFileLoader,
+                importlib.machinery.SourcelessFileLoader, importlib.machinery.ExtensionFileLoader)
+
+
+def _path_loaded(mod) -> bool:
+    """True if a sys.path-based loader (zip or file) loaded mod."""
+    spec = getattr(mod, "__spec__", None)
+    return spec is not None and isinstance(spec.loader, PATH_LOADERS)
+
+
+def verify(root: str, packages: list[str], *, importer=importlib.import_module,
+           frozen: dict[str, str] | None = None, stats: dict | None = None) -> list[str]:
+    """Problems with where modules load from (empty list = fine). Every
+    module whose source is in an archive and that imports must come from
+    that archive as a .pyc; `packages` must import (from the pure archive).
+    stats, if given, receives {archive name: modules checked}."""
     root = os.path.abspath(root)
     problems = []
-    std_zip = os.path.normcase(os.path.join(root, "Lib", stdlib_zip_name()))
-    pure_zip = os.path.normcase(os.path.join(root, "Lib", "site-packages", PURE_ZIP))
+    std_zip = os.path.join(root, "Lib", stdlib_zip_name())
+    pure_zip = os.path.join(root, "Lib", "site-packages", PURE_ZIP)
     landmark = os.path.join(root, "Lib", STDLIB_LANDMARK)
     if not os.path.isfile(landmark):
         problems.append(f"missing stdlib landmark {landmark}")
     if os.path.normcase(os.path.abspath(sys.prefix)) != os.path.normcase(root):
         problems.append(f"sys.prefix is {sys.prefix}, expected {root}")
-    for name, archive in [(n, std_zip) for n in ("json", "email.mime.text", "asyncio", "ctypes", "importlib.metadata")] + \
-                         [(n, pure_zip) for n in packages]:
-        try:
-            mod = importlib.import_module(name)
-        except BaseException as exc:
-            problems.append(f"import {name} failed: {exc!r}")
-            continue
-        f = os.path.normcase(getattr(mod, "__file__", "") or "")
-        if not f.startswith(archive + os.sep):
-            problems.append(f"{name} loaded from {mod.__file__}, not from {archive}")
-        elif not f.endswith(".pyc"):
-            problems.append(f"{name} was compiled from source ({mod.__file__}); its .pyc was not used")
     if sys.flags.no_site:
         problems.append("verify must run with site enabled (no -S)")
     lib = os.path.normcase(os.path.join(root, "Lib"))
     entries = [os.path.normcase(e) for e in sys.path]
-    if std_zip not in entries or lib not in entries or entries.index(std_zip) != entries.index(lib) + 1:
+    std_n = os.path.normcase(std_zip)
+    if std_n not in entries or lib not in entries or entries.index(std_n) != entries.index(lib) + 1:
         problems.append(f"stdlib archive is not on sys.path directly after Lib/: {sys.path}")
+    for archive, required in ((std_zip, ()), (pure_zip, tuple(packages))):
+        if not os.path.isfile(archive):
+            if archive == std_zip or required:
+                problems.append(f"missing archive {archive}")
+            continue
+        names = [n for n in archived_modules(archive) if not _skip(n)]
+        inside = os.path.normcase(archive) + os.sep
+        checked = 0
+        redirected = []
+        for name in sorted(set(names) | set(required)):  # a package sorts before its submodules
+            if any(name.startswith(r + ".") for r in redirected):
+                continue
+            try:
+                mod = importer(name)
+            except BaseException as exc:  # SystemExit included
+                if name in required:
+                    problems.append(f"import {name} failed: {exc!r}")
+                continue  # does not import here at all: the census proves the move lost nothing
+            spec = getattr(mod, "__spec__", None)
+            if spec is not None and spec.loader is importlib.machinery.FrozenImporter:
+                problems.append(f"{name} is frozen, but its source was moved into {archive} "
+                                "(keep frozen modules' sources loose)")
+                continue
+            if name not in required and not _path_loaded(mod):
+                # Served by a meta-path finder ahead of sys.path, before the
+                # move as after it (setuptools' distutils-precedence.pth
+                # hands out setuptools._distutils as `distutils`): not a
+                # layout question, and neither are its submodules.
+                redirected.append(name)
+                continue
+            f = getattr(mod, "__file__", None) or ""
+            if not os.path.normcase(f).startswith(inside):
+                problems.append(f"{name} loaded from {f or '(no file)'}, not from {archive}")
+            elif not os.path.normcase(f).endswith(".pyc"):
+                problems.append(f"{name} was compiled from source ({f}); its .pyc was not used")
+            else:
+                checked += 1
+        if names and checked == 0:
+            problems.append(f"no module of {archive} was loaded from it")
+        if stats is not None:
+            stats[os.path.basename(archive)] = checked
+            stats[os.path.basename(archive) + " (redirected by a meta-path finder)"] = redirected
+    problems += frozen_file_problems(frozen, importer)
     return problems
 
 
@@ -417,11 +584,13 @@ def main(argv=None) -> int:
         selected, rejected = select_pure(a.site_packages)
         print(json.dumps({"selected": selected, "rejected": rejected}, indent=1))
         return 0
-    problems = verify(a.root, pk)
+    stats = {}
+    problems = verify(a.root, pk, stats=stats)
     for p in problems:
         log(f"PROBLEM: {p}")
     if not problems:
-        log("stdlib and pure packages load from their archives as precompiled .pyc")
+        log("every module that imports from the archives loads from them as precompiled .pyc "
+            f"({', '.join(f'{k}: {v}' for k, v in stats.items())}); frozen modules' files exist")
     return 1 if problems else 0
 
 

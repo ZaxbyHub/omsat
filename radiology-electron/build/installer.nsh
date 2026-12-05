@@ -1,8 +1,9 @@
 ; installer.nsh — Custom NSIS installer hooks for OMSAT-C
 ; Provides progress feedback during the ~1.5 GB installation and unpacks
 ; the Python runtime in parallel (customInstall below). Measured on a
-; Core Ultra 7 258V laptop with Defender real-time protection on: about
-; 41 s for a silent install (v1.0.23's single-threaded install: ~306 s).
+; AMD Ryzen 9 5950X desktop (16 cores) with Defender real-time protection
+; on: 35-41 s for a silent install (v1.0.23's single-threaded install:
+; 232-306 s).
 ;
 ; IMPORTANT: This file is included via computeCommonInstallerScriptHeader()
 ; which runs BEFORE common.nsh, MUI2.nsh, LogicLib.nsh, and nsDialogs.nsh.
@@ -15,6 +16,7 @@
 !include "nsDialogs.nsh"
 !include "LogicLib.nsh"
 !include "WinMessages.nsh"
+!include "FileFunc.nsh"
 
 ;----------------------------------------------------------------------
 ; customHeader — inserted at top of installer.nsi, before .onInit
@@ -99,55 +101,131 @@ FunctionEnd
 ; scripts/runtime_payload.py, run here by the just-installed interpreter,
 ; checks the .zip/.pth files embedded outside the archive, extracts it with
 ; min(4, CPUs) worker processes (at least 1), checks the size and SHA-256 of
-; every file against the archive's manifest, deletes the archive and exits 0.
-; On any failure it removes what it extracted and exits non-zero; the install
-; then rolls back - the just-written uninstaller runs silently in place
-; (files, shortcuts, registry; removed here directly if it cannot run), the
-; install directory is removed - and aborts (exit code 2), so a partial
-; runtime is never shipped. On an upgrade the previous version was already
-; uninstalled before this point (installSection.nsh), so a failed upgrade
-; leaves no version installed.
+; every file against the archive's manifest, re-checks the whole tree,
+; deletes the archive (best effort) and exits 0. On any failure it removes
+; what it extracted and exits non-zero (its own deadline: 1800 s). nsExec's
+; /TIMEOUT is a limit on silence, not on run time: it restarts at every line
+; of output (Contrib/nsExec/nsexec.c, dwLastOutput) and then terminates the
+; unpacker process only, not its workers. The unpacker's deadline starts
+; right after its first line, and any later line only pushes /TIMEOUT further
+; out, so its own deadline always comes first; /TIMEOUT only ends an
+; unpacker that hangs, and the result "timeout" then leads to the rollback.
 ; -I: ignore PYTHON* variables, user site and the script's directory.
+;
+; Rollback (unpack failed): remove exactly what this install wrote, never
+; the install directory as a whole - silent /D= is used verbatim and the
+; directory page only appends \OMSAT-C when the name is not already in the
+; path, so $INSTDIR can be a folder that holds other files (e.g. /D= pointed
+; at Documents). It does not run the just-written uninstaller either: that
+; ends in RMDir /r $INSTDIR (electron-builder uninstaller.nsh). Removed: the
+; registry entries and shortcuts the install section wrote; the runtime tree
+; (resources\python-runtime, created by this install); every file the app
+; archive placed, listed from electron-builder's extraction folder
+; $PLUGINSDIR\7z-out (extractAppPackage.nsh copies it into $INSTDIR), and
+; then each of its directories only if that left it empty; the uninstaller
+; and the installer copy kept for updates. $INSTDIR itself is removed only if
+; empty. Then: error message, exit code 2 (an elevated inner instance's exit
+; code reaches the outer one through the UAC plugin: UAC.nsh, UAC_RunElevated
+; "$2 ... ExitCode of the elevated fork process (The NSIS errlvl is also
+; set)"). On an upgrade the previous version was already uninstalled before
+; this point (installSection.nsh), so a failed upgrade leaves no version
+; installed.
 ;----------------------------------------------------------------------
 !define OMSAT_RUNTIME_DIR "$INSTDIR\resources\python-runtime"
+; Python-side deadline (runtime_payload.py DEFAULT_TIMEOUT_S = 1800 s) plus
+; two minutes for its own cleanup, counted from the unpacker's last output.
+!define OMSAT_UNPACK_TIMEOUT_MS 1920000
+
+; omsatRemoveCopied: Push "" (the root) or "\sub\dir", then Call. For each
+; entry under "$PLUGINSDIR\7z-out<rel>": a file -> Delete "$INSTDIR<rel>\name";
+; a directory -> recurse, then a NON-recursive RMDir (removed only if what
+; this install put there was all it held).
+Function omsatRemoveCopied
+  Exch $R0
+  Push $R1
+  Push $R2
+  ClearErrors
+  FindFirst $R1 $R2 "$PLUGINSDIR\7z-out$R0\*.*"
+  ${DoUntil} ${Errors}
+    ${If} $R2 != "."
+    ${AndIf} $R2 != ".."
+      ${If} ${FileExists} "$PLUGINSDIR\7z-out$R0\$R2\*.*"
+        Push "$R0\$R2"
+        Call omsatRemoveCopied
+        RMDir "$INSTDIR$R0\$R2"
+      ${Else}
+        Delete "$INSTDIR$R0\$R2"
+      ${EndIf}
+    ${EndIf}
+    ClearErrors
+    FindNext $R1 $R2
+  ${Loop}
+  FindClose $R1
+  Pop $R2
+  Pop $R1
+  Pop $R0
+FunctionEnd
 
 !macro customInstall
   SetDetailsPrint both
   DetailPrint "Unpacking the Python runtime (parallel)..."
   File "/oname=$PLUGINSDIR\omsat_runtime_payload.py" "${PROJECT_DIR}\scripts\runtime_payload.py"
-  nsExec::ExecToLog '"${OMSAT_RUNTIME_DIR}\Scripts\python.exe" -I -B "$PLUGINSDIR\omsat_runtime_payload.py" unpack "${OMSAT_RUNTIME_DIR}"'
+  nsExec::ExecToLog /TIMEOUT=${OMSAT_UNPACK_TIMEOUT_MS} '"${OMSAT_RUNTIME_DIR}\Scripts\python.exe" -I -B "$PLUGINSDIR\omsat_runtime_payload.py" unpack "${OMSAT_RUNTIME_DIR}"'
   Pop $0
   ${If} $0 != "0"
     DetailPrint "The Python runtime could not be unpacked (unpacker result: $0). Rolling back."
     ; Leave the install directory first: it is the current directory, which
     ; would keep RMDir from removing it.
     SetOutPath "$TEMP"
-    ${If} $installMode == "all"
-      StrCpy $1 "/allusers"
+    ; Registry entries and shortcuts: the same keys and links the
+    ; uninstall section deletes.
+    ReadRegStr $1 SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}" MenuDirectory
+    WinShell::UninstAppUserModelId "${APP_ID}"
+    WinShell::UninstShortcut "$newStartMenuLink"
+    WinShell::UninstShortcut "$newDesktopLink"
+    Delete "$newDesktopLink"
+    Delete "$newStartMenuLink"
+    ${If} $1 != ""
+      RMDir "$SMPROGRAMS\$1"
+    ${EndIf}
+    DeleteRegKey SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}"
+    !ifdef UNINSTALL_REGISTRY_KEY_2
+      DeleteRegKey SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY_2}"
+    !endif
+    DeleteRegKey SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}"
+    System::Call 'shell32::SHChangeNotify(i, i, i, i) v (0x08000000, 0, 0, 0)'
+    ; Files: the runtime tree, then exactly what the app archive placed.
+    SetDetailsPrint none
+    RMDir /r "${OMSAT_RUNTIME_DIR}"
+    ${If} ${FileExists} "$PLUGINSDIR\7z-out\*.*"
+      Push ""
+      Call omsatRemoveCopied
     ${Else}
-      StrCpy $1 "/currentuser"
+      SetDetailsPrint both
+      DetailPrint "The list of extracted application files is not available; they were left in $INSTDIR."
+      SetDetailsPrint none
     ${EndIf}
-    ClearErrors
-    ExecWait '"$INSTDIR\${UNINSTALL_FILENAME}" /S $1 _?=$INSTDIR' $2
-    ${If} ${Errors}
-    ${OrIf} $2 != "0"
-      ; The uninstaller could not run or did not finish: remove what it
-      ; would have removed (registry entries, shortcuts) here, the same
-      ; keys and links its uninstall section deletes.
-      DetailPrint "The uninstaller did not complete (result $2); removing the registry entries and shortcuts directly."
-      DeleteRegKey SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}"
-      !ifdef UNINSTALL_REGISTRY_KEY_2
-        DeleteRegKey SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY_2}"
-      !endif
-      DeleteRegKey SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}"
-      Delete "$newDesktopLink"
-      Delete "$newStartMenuLink"
+    Delete "$INSTDIR\${UNINSTALL_FILENAME}"
+    !ifdef UNINSTALLER_ICON
+      Delete "$INSTDIR\uninstallerIcon.ico"
+    !endif
+    !ifdef APP_INSTALLER_STORE_FILE
+      ${If} $installMode == "all"
+        SetShellVarContext current
+      ${EndIf}
+      Delete "$LOCALAPPDATA\${APP_INSTALLER_STORE_FILE}"
+      ${GetParent} "$LOCALAPPDATA\${APP_INSTALLER_STORE_FILE}" $1
+      RMDir "$1"
+      ${If} $installMode == "all"
+        SetShellVarContext all
+      ${EndIf}
+    !endif
+    RMDir "$INSTDIR"
+    SetDetailsPrint both
+    ${If} ${FileExists} "$INSTDIR\*.*"
+      DetailPrint "$INSTDIR was kept: it holds files this installer did not put there."
     ${EndIf}
-    ; With _?= the uninstaller cannot delete itself; this also removes the
-    ; files if it did not run. Like the uninstaller's own RMDir /r, it
-    ; removes the whole install directory.
-    RMDir /r "$INSTDIR"
-    MessageBox MB_OK|MB_ICONSTOP "OMSAT-C could not be installed: the Python runtime failed to unpack (result $0).$\r$\nNothing was left installed. Check free disk space and that no security software blocked the installer, then run it again." /SD IDOK
+    MessageBox MB_OK|MB_ICONSTOP "OMSAT-C could not be installed: the Python runtime failed to unpack (result $0).$\r$\nThe files this installer copied, its shortcuts and its uninstall entry were removed; nothing else was touched. Check free disk space and that no security software blocked the installer, then run it again." /SD IDOK
     SetErrorLevel 2
     Abort "Installation failed: the Python runtime could not be unpacked."
   ${EndIf}

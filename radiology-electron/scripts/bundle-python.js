@@ -146,8 +146,9 @@ function compareCensus(before, after) {
  *      submodule of the packages about to move (scrubbed env, no bytecode);
  *   2. apply the layout with the runtime's own interpreter (.pyc magic);
  *   3. census after: every module that imported before must still import;
- *   4. verify: the moved modules really load from their archives as .pyc
- *      and the stdlib archive sits on sys.path directly after Lib/;
+ *   4. verify: every moved module that imports loads from its archive as
+ *      .pyc, every frozen module's __file__ exists, and the stdlib archive
+ *      sits on sys.path directly after Lib/;
  *   5. a bare interpreter start writes nothing to stderr (a broken .pth
  *      line is reported there by site, not raised).
  * Any failure throws and aborts the build.

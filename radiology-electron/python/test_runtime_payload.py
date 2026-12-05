@@ -18,6 +18,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import zipfile
 from pathlib import Path
 
@@ -115,7 +116,7 @@ def test_resolve_jobs(requested, cpus, n_files, expected):
 
 
 @pytest.mark.parametrize("bad", ["", "/abs", "C:/x", "a\\b", "a/../b", "./a", "a//b", "a/./b", "..", "a\0b",
-                                 rp.MANIFEST_MEMBER])
+                                 rp.MANIFEST_MEMBER, "a/b.", "a /b", "a/b?", "a/<b>", "a\x01b", 'a/"b'])
 def test_check_rel_path_rejects_escapes(bad):
     with pytest.raises(rp.PayloadError):
         rp.check_rel_path(bad)
@@ -128,8 +129,10 @@ def test_pack_moves_only_the_payload(packed):
     root, files, stats = packed
     assert stats["files"] == len(files)
     left = _tree(root)
-    assert set(left) == {"Scripts/python.exe", rp.ARCHIVE_NAME, "Lib/site-packages/keep.zip",
+    assert set(left) == {"Scripts/python.exe", rp.ARCHIVE_NAME, rp.PACKED_MARKER, "Lib/site-packages/keep.zip",
                          *(f"Lib/site-packages/{n}" for n in rp.KEEP_LOOSE_NAMES)}
+    marker = json.loads(left[rp.PACKED_MARKER])
+    assert marker["installed_manifest"] == rp.INSTALLED_MANIFEST and marker["files"] == len(files)
     with zipfile.ZipFile(root / rp.ARCHIVE_NAME) as zf:
         manifest = rp.read_manifest(zf)
         assert {e["path"] for e in manifest["files"]} == set(files)
@@ -389,7 +392,7 @@ def test_manifest_path_escape_is_refused(tmp_path):
     entry = {"path": "../evil.txt", "size": 1, "sha256": hashlib.sha256(b"x").hexdigest()}
     with zipfile.ZipFile(root / rp.ARCHIVE_NAME, "w") as zf:
         zf.writestr(rp.MANIFEST_MEMBER, json.dumps({"format": rp.FORMAT, "files": [entry], "loose": [],
-                                                    "total_bytes": 1}))
+                                                    "dirs": [], "total_bytes": 1}))
         zf.writestr("../evil.txt", b"x")
     assert rp.main(["unpack", str(root), "--jobs", "1"]) == rp.EXIT_USAGE
     assert not (tmp_path / "evil.txt").exists()
@@ -416,3 +419,268 @@ def test_worker_exit_code_reaches_the_installer(packed):
     assert "FAILED" in r.stderr and "removing the partially unpacked payload" in r.stdout
     assert blocker.is_dir()  # a directory is not a payload file: left alone
     assert not any((root / rel).is_file() for rel in files)
+
+
+# ------------------------------------------- review round 2 (PR #84) pins ----
+
+
+def _rewrite_manifest(root: Path, edit, extra_members=None):
+    """Re-write the archive with edit(manifest) applied (members unchanged
+    unless extra_members adds some)."""
+    archive = root / rp.ARCHIVE_NAME
+    with zipfile.ZipFile(archive) as zf:
+        manifest = json.loads(zf.read(rp.MANIFEST_MEMBER))
+        members = {i.filename: zf.read(i.filename) for i in zf.infolist() if i.filename != rp.MANIFEST_MEMBER}
+    edit(manifest)
+    members.update(extra_members or {})
+    archive.unlink()
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(rp.MANIFEST_MEMBER, json.dumps(manifest))
+        for name, data in members.items():
+            zf.writestr(name, data)
+
+
+def _entry(rel: str, data: bytes) -> dict:
+    return {"path": rel, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+
+
+@pytest.mark.parametrize("rel", ["Scripts/python.exe", "Lib/os.py", rp.INSTALLED_MANIFEST, rp.PACKED_MARKER,
+                                 "Lib/site-packages/keep.zip", "Lib/site-packages/sub/other.ZIP",
+                                 "Lib/site-packages/00-omsat-stdlib.pth", "Lib/site-packages/OMSAT-PURE-PACKAGES.PTH",
+                                 "Lib/site-packagesX/a.py", "Lib/site-packages"])
+def test_manifest_entries_are_confined_to_the_payload(packed, rel):
+    """A crafted manifest cannot make the unpacker overwrite the interpreter,
+    the loose files it has just verified, or its own bookkeeping."""
+    root, _, _ = packed
+    data = b"evil"
+    before = (root / rel).read_bytes() if (root / rel).is_file() else None
+
+    def add(m):
+        m["files"].append(_entry(rel, data))
+        m["total_bytes"] += len(data)
+
+    _rewrite_manifest(root, add, {rel: data})
+    with zipfile.ZipFile(root / rp.ARCHIVE_NAME) as zf, pytest.raises(rp.PayloadError):
+        rp.read_manifest(zf)
+    assert rp.main(["unpack", str(root), "--jobs", "1"]) == rp.EXIT_USAGE
+    if before is not None:
+        assert (root / rel).read_bytes() == before
+
+
+@pytest.mark.parametrize("rel", ["Scripts/python.exe", "Lib/site-packages/pkg0/x.py", rp.ARCHIVE_NAME])
+def test_manifest_loose_entries_are_confined(packed, rel):
+    root, _, _ = packed
+    _rewrite_manifest(root, lambda m: m["loose"].append(_entry(rel, b"x")))
+    with zipfile.ZipFile(root / rp.ARCHIVE_NAME) as zf, pytest.raises(rp.PayloadError, match="loose entry"):
+        rp.read_manifest(zf)
+
+
+@pytest.mark.parametrize("edit, match", [
+    (lambda m: m.update(total_bytes=m["total_bytes"] + 1), "total_bytes"),
+    (lambda m: m.update(total_bytes=str(m["total_bytes"])), "total_bytes"),
+    (lambda m: m.update(total_bytes=True), "total_bytes"),
+    (lambda m: m.pop("total_bytes"), "total_bytes"),
+    (lambda m: m["files"][0].update(size=True), "bad size"),
+    (lambda m: m["files"][0].update(size=-1), "bad size"),
+    (lambda m: m["files"][0].update(size=1.0), "bad size"),
+    (lambda m: m.pop("dirs"), "empty directories"),
+    (lambda m: m.update(dirs=["Scripts/new"]), "outside"),
+    (lambda m: m.update(dirs=["Lib/site-packages/pkg0/sub0/mod0.py"]), "duplicate"),
+])
+def test_manifest_numbers_and_dirs_are_validated(packed, edit, match):
+    root, _, _ = packed
+    _rewrite_manifest(root, edit)
+    with zipfile.ZipFile(root / rp.ARCHIVE_NAME) as zf, pytest.raises(rp.PayloadError, match=match):
+        rp.read_manifest(zf)
+    assert rp.main(["unpack", str(root), "--jobs", "1"]) == rp.EXIT_USAGE
+
+
+def test_empty_directories_are_recorded_and_recreated(tmp_path):
+    root = tmp_path / "python-runtime"
+    files = _make_runtime(root)
+    sp = root / "Lib" / "site-packages"
+    (sp / "pkg1" / "empty").mkdir()
+    (sp / "hollow" / "deep" / "er").mkdir(parents=True)
+    stats = rp.pack(str(root))
+    assert stats["empty_dirs"] == 2
+    assert not (sp / "hollow").exists() and not (sp / "pkg1" / "empty").exists()
+    with zipfile.ZipFile(root / rp.ARCHIVE_NAME) as zf:
+        assert rp.read_manifest(zf)["dirs"] == ["Lib/site-packages/hollow/deep/er", "Lib/site-packages/pkg1/empty"]
+    assert rp.main(["unpack", str(root), "--jobs", "2"]) == 0
+    assert (sp / "pkg1" / "empty").is_dir() and (sp / "hollow" / "deep" / "er").is_dir()
+    assert all((root / rel).read_bytes() == data for rel, data in files.items())
+
+
+def test_a_failed_unpack_also_removes_the_empty_directories(tmp_path):
+    root = tmp_path / "python-runtime"
+    files = _make_runtime(root)
+    (root / "Lib" / "site-packages" / "hollow" / "deep").mkdir(parents=True)
+    rp.pack(str(root))
+    real_popen = subprocess.Popen
+    calls = []
+
+    def one_bad(cmd, *a, **kw):
+        calls.append(cmd)
+        return _FakeProc(5) if len(calls) == 1 else real_popen(cmd, *a, **kw)
+
+    assert rp.unpack(str(root), jobs=2, spawn=one_bad) == rp.EXIT_FAILED
+    _assert_rolled_back(root, files)
+    assert not (root / "Lib" / "site-packages" / "hollow").exists()
+
+
+def test_check_done_markers_rejects_a_record_that_does_not_match_its_shard(tmp_path):
+    files = [{"path": f"Lib/site-packages/f{i}", "size": 10 * i, "sha256": "0" * 64} for i in range(6)]
+    shards = rp.assign_shards(files, 2)
+    good = [{"k": k, "n": 2, "files": len(sh), "bytes": sum(e["size"] for e in sh)} for k, sh in enumerate(shards)]
+
+    def write(recs):
+        for k, rec in enumerate(recs):
+            with open(rp.done_marker(str(tmp_path), k), "w", encoding="utf-8") as f:
+                f.write(rec if isinstance(rec, str) else json.dumps(rec))
+
+    write(good)
+    assert rp.check_done_markers(str(tmp_path), shards) == []
+    for bad in (dict(good[1], files=good[1]["files"] - 1), dict(good[1], bytes=good[1]["bytes"] + 1),
+                dict(good[1], k=0), dict(good[1], n=3), [good[1]], "not json", {}):
+        write([good[0], bad])
+        problems = rp.check_done_markers(str(tmp_path), shards)
+        assert len(problems) == 1 and problems[0].startswith("worker 2/2"), (bad, problems)
+
+
+def test_a_worker_whose_completion_record_lies_is_caught(packed):
+    """End to end: a 'worker' exits 0 and leaves a well-formed record that
+    claims the wrong shard size - the unpack fails and rolls back."""
+    root, files, _ = packed
+    real_popen = subprocess.Popen
+    calls = []
+
+    def liar(cmd, *a, **kw):
+        calls.append(cmd)
+        if len(calls) == 1:
+            status = cmd[cmd.index("--status-dir") + 1]
+            k, n = int(cmd[cmd.index("_worker") + 2]), int(cmd[cmd.index("_worker") + 3])
+            with open(rp.done_marker(status, k), "w", encoding="utf-8") as f:
+                json.dump({"k": k, "n": n, "files": 1, "bytes": 1}, f)
+            return _FakeProc(0)
+        return real_popen(cmd, *a, **kw)
+
+    assert rp.unpack(str(root), jobs=2, spawn=liar) == rp.EXIT_FAILED
+    _assert_rolled_back(root, files)
+
+
+def test_the_parent_rechecks_the_whole_tree_after_the_workers(packed):
+    """A file removed after its worker vouched for it (e.g. quarantined a
+    moment later) is caught by the parent's final pass."""
+    root, files, _ = packed
+    real_popen = subprocess.Popen
+    victim = root / "Lib/site-packages/pkg0/lib/big.dll"
+
+    class Proc:
+        def __init__(self, inner):
+            self.inner = inner
+
+        def wait(self, timeout=None):
+            rc = self.inner.wait(timeout)
+            if victim.exists():
+                victim.unlink()
+            return rc
+
+        def poll(self):
+            return self.inner.poll()
+
+        def kill(self):
+            self.inner.kill()
+
+    assert rp.unpack(str(root), jobs=2, spawn=lambda cmd, *a, **kw: Proc(real_popen(cmd, *a, **kw))) == rp.EXIT_FAILED
+    _assert_rolled_back(root, files)
+
+
+def test_the_in_process_fallback_honours_the_deadline(packed):
+    root, files, _ = packed
+
+    def cannot_spawn(*a, **kw):
+        raise OSError("process creation blocked")
+
+    assert rp.unpack(str(root), jobs=2, timeout=0, spawn=cannot_spawn) == rp.EXIT_FAILED
+    _assert_rolled_back(root, files)
+
+
+def test_extract_shard_stops_at_the_deadline(packed, tmp_path):
+    root, _, _ = packed
+    with zipfile.ZipFile(root / rp.ARCHIVE_NAME) as zf:
+        shard = rp.read_manifest(zf)["files"]
+    with pytest.raises(rp.PayloadError, match="deadline"):
+        rp.extract_shard(str(root), str(root / rp.ARCHIVE_NAME), shard, deadline=time.monotonic() - 1)
+
+
+def test_a_stale_installed_manifest_never_survives_a_failed_unpack(packed):
+    root, files, _ = packed
+    (root / rp.INSTALLED_MANIFEST).write_text("{}")  # left by an earlier install
+    assert rp.unpack(str(root), jobs=1, spawn=lambda *a, **kw: _FakeProc(9)) == rp.EXIT_FAILED
+    assert not (root / rp.INSTALLED_MANIFEST).exists()
+
+
+def test_a_stale_installed_manifest_is_removed_even_when_the_archive_is_unusable(packed):
+    root, _, _ = packed
+    (root / rp.INSTALLED_MANIFEST).write_text("{}")
+    (root / rp.ARCHIVE_NAME).write_bytes(b"not a zip")
+    assert rp.unpack(str(root), jobs=1) == rp.EXIT_USAGE
+    assert not (root / rp.INSTALLED_MANIFEST).exists()
+
+
+def test_a_failure_to_write_the_installed_manifest_rolls_the_unpack_back(packed, monkeypatch):
+    # Everything extracted and verified, then the manifest cannot be written
+    # (disk full): exit 1 with the payload removed and no partial manifest,
+    # never a traceback that leaves the extracted files behind.
+    root, files, _ = packed
+    real_dump = rp.json.dump
+
+    def dump(obj, f, *args, **kwargs):
+        if isinstance(obj, dict) and "files" in obj and "total_bytes" in obj:
+            f.write("{")
+            raise OSError(28, "No space left on device")
+        return real_dump(obj, f, *args, **kwargs)
+
+    monkeypatch.setattr(rp.json, "dump", dump)
+    assert rp.unpack(str(root), jobs=2) == rp.EXIT_FAILED
+    tree = _tree(root)
+    assert rp.INSTALLED_MANIFEST not in tree
+    assert not any(rel in tree for rel in files if rel.startswith("Lib/site-packages/pkg"))
+    assert rp.ARCHIVE_NAME in tree  # kept: the installer rolls back the whole runtime
+
+
+def test_a_worker_failure_is_reported_as_exit_1_not_3(packed):
+    """The docstring's exit-code contract: a _worker exits 3; unpack exits 1."""
+    root, _, _ = packed
+    assert rp.unpack(str(root), jobs=1, spawn=lambda *a, **kw: _FakeProc(rp.EXIT_WORKER)) == rp.EXIT_FAILED
+    assert rp.EXIT_FAILED == 1 and rp.EXIT_WORKER == 3
+
+
+def test_a_symlinked_payload_entry_fails_the_pack(tmp_path):
+    root = tmp_path / "python-runtime"
+    _make_runtime(root)
+    target = tmp_path / "outside.txt"
+    target.write_text("x")
+    try:
+        os.symlink(target, root / "Lib" / "site-packages" / "link.txt")
+    except (OSError, NotImplementedError):
+        pytest.skip("cannot create symlinks here")
+    with pytest.raises(rp.PayloadError, match="symlink"):
+        rp.pack(str(root))
+
+
+@pytest.mark.skipif(os.name != "nt", reason="junctions are a Windows feature")
+def test_a_junction_in_the_payload_fails_the_pack(tmp_path):
+    import _winapi
+    root = tmp_path / "python-runtime"
+    _make_runtime(root)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("x")
+    junction = root / "Lib" / "site-packages" / "pkg1" / "jn"
+    _winapi.CreateJunction(str(outside), str(junction))
+    assert not os.path.islink(junction)  # what the old check relied on
+    assert rp.is_link_or_junction(str(junction))
+    with pytest.raises(rp.PayloadError, match="junction"):
+        rp.pack(str(root))
+    assert not (root / rp.ARCHIVE_NAME).exists()

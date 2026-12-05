@@ -273,8 +273,8 @@ To preserve during uninstall: **Uncheck** "Also delete all user data and setting
 
 ### Installation Takes Too Long
 
-**Expected:** usually 1-5 minutes (about 40 seconds on a current laptop with
-Microsoft Defender on). The last step unpacks the Python runtime with up to
+**Expected:** usually 1-5 minutes (about 40 seconds on a 16-core desktop PC
+with Microsoft Defender on). The last step unpacks the Python runtime with up to
 four processes in parallel; the details pane shows `Unpacking the Python
 runtime (parallel)...` while it runs.  
 **If stuck >15 minutes:**
@@ -286,12 +286,38 @@ runtime (parallel)...` while it runs.
 ### "Installation Failed" Error
 
 If the Python runtime cannot be unpacked (for example the disk is full or
-security software blocks a file), the installer removes everything it
-installed (files, shortcuts and the uninstall entry), shows an error, and a
-silent install (`/S`) exits with code 2, so a partly unpacked runtime is never
-left in place. When upgrading, the previous version has already been removed
-at that point, so OMSAT-C stays uninstalled until the installer succeeds; fix
-the cause and run the installer again.
+security software blocks a file), the installer removes what it installed -
+the files it copied, its shortcuts and its uninstall entry - shows an error,
+and a silent install (`/S`) exits with code 2, so a partly unpacked runtime
+is never left in place. Only those files are removed: if the installation
+folder already held other files (for example `/D=` pointed at an existing
+folder), they are left as they were, and the folder itself is removed only
+if it ends up empty. The unpack step gives up after 30 minutes (the
+installer stops a hung unpack step after 32 minutes without output), which
+also ends in this rollback. When
+upgrading, the previous version has already been removed at that point, so
+OMSAT-C stays uninstalled until the installer succeeds; fix the cause and
+run the installer again.
+
+**Exit code when the installer elevates.** For a per-user installation (the
+default, and what `/S` does unless `/allusers` is given or an all-users
+installation already exists) the installer runs as one process and its exit
+code is the result above. If a user without administrator rights chooses
+"Anyone who uses this computer", or runs `/S` with `/allusers` or over an
+existing all-users installation, the installer starts an elevated copy of itself (UAC
+prompt) and the first process waits for it. The first process's exit code
+then comes from electron-builder's UAC plugin, which documents that it sets
+the waiting process's exit code to the elevated copy's (`UAC.nsh`,
+`UAC_RunElevated`); this path has not been tested here, because it needs a
+UAC prompt. For scripted all-users deployments, start the installer from an
+already elevated prompt: there is then no second process and the exit code
+is the installer's own.
+
+**"Installation incomplete" when starting OMSAT-C.** If the installer was
+stopped (closed from Task Manager, power loss) after registering the app
+but before it finished unpacking the Python runtime, OMSAT-C reports
+`Initialization failed: INSTALLATION_INCOMPLETE` and asks you to run the
+installer again. Do so: it replaces the incomplete installation.
 
 **Check:**
 1. Sufficient disk space
