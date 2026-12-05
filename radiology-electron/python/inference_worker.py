@@ -4233,6 +4233,20 @@ def main() -> None:
         LogRotator.rotate_if_needed()
         logger.info(f"[LOGROTATE] Log rotation configured: {log_file}")
 
+    # Explicit INFERENCE_BACKEND=openvino on a sherpa-only build: fail with the
+    # real cause BEFORE the dependency check (which would import openvino/torch
+    # and report a misleading missing-package list) or any model load.
+    if INFERENCE_BACKEND == "openvino" and not _openvino_weights_available():
+        error_msg = (
+            "INFERENCE_BACKEND=openvino was requested but the OpenVINO engine is "
+            "not available in this build (openvino_model.bin is not bundled; "
+            "release builds ship the sherpa-onnx engine only). Unset "
+            "INFERENCE_BACKEND to use sherpa-onnx."
+        )
+        logger.critical(error_msg)
+        _emit_backend_status("error", error_msg, error="IMPORT_FAILED")
+        sys.exit(1)
+
     # Pre-flight dependency check
     dep_failures = _check_dependencies()
     # Graceful backend fallback: if sherpa_onnx is the ONLY missing package,
@@ -4264,18 +4278,6 @@ def main() -> None:
             # process forwards this to the renderer over backend-status.
             _emit_backend_changed("sherpa", "openvino", "sherpa_onnx import failed")
             dep_failures = _check_dependencies()  # re-check with openvino deps
-    if INFERENCE_BACKEND == "openvino" and not _openvino_weights_available():
-        # Explicit INFERENCE_BACKEND=openvino on a sherpa-only build: fail with
-        # the real cause before the OpenVINO dependency check or model load.
-        error_msg = (
-            "INFERENCE_BACKEND=openvino was requested but the OpenVINO engine is "
-            "not available in this build (openvino_model.bin is not bundled; "
-            "release builds ship the sherpa-onnx engine only). Unset "
-            "INFERENCE_BACKEND to use sherpa-onnx."
-        )
-        logger.critical(error_msg)
-        _emit_backend_status("error", error_msg, error="IMPORT_FAILED")
-        sys.exit(1)
     if dep_failures:
         error_msg = "Missing required dependencies:\n"
         for name, err in dep_failures:

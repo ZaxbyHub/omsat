@@ -2,12 +2,12 @@
 
 **Operational Medicine Speech and Transcription - Clinical**
 
-An offline-capable, secure medical transcription application built with Electron and Python (sherpa-onnx MedASR inference by default, OpenVINO as the secondary backend), designed for clinical environments where privacy, security, and reliability are paramount.
+An offline-capable, secure medical transcription application built with Electron and Python (sherpa-onnx MedASR inference; an OpenVINO backend exists but its weights are not shipped in release builds), designed for clinical environments where privacy, security, and reliability are paramount.
 
 ## Features
 
 - **Offline-First Architecture**: Full transcription capabilities without internet connectivity
-- **sherpa-onnx MedASR Inference (default backend)**: INT8 ONNX CTC speech recognition with an OpenVINO backend as secondary/automatic fallback (`INFERENCE_BACKEND`)
+- **sherpa-onnx MedASR Inference (default backend)**: INT8 ONNX CTC speech recognition. An OpenVINO backend (`INFERENCE_BACKEND`) is a secondary path that works only when `openvino_model.bin` is present; release builds do not ship it
 - **Real-Time Audio Processing**: Live transcription with streaming audio capture
 - **User Vocabulary Management**: Custom medical terminology taught in Training Mode
 - **Spoken Formatting**: Dictated punctuation, line breaks and section headers are rendered as formatting
@@ -38,13 +38,20 @@ An offline-capable, secure medical transcription application built with Electron
 - **Default: sherpa-onnx MedASR.** The worker starts on the sherpa-onnx INT8 CTC
   path (`INFERENCE_BACKEND=sherpa`, the default) using
   `data/models/medasr-onnx/` (`model.int8.onnx`, `tokens.txt`).
-- **Secondary: OpenVINO LASR-CTC.** Set `INFERENCE_BACKEND=openvino` in the
-  worker environment to select the OpenVINO path
-  (`data/models/medasr-openvino/`).
-- **Automatic fallback**: if the sherpa-onnx dependency is missing at worker
-  startup, the worker falls back to the openvino backend automatically and
-  emits the `backend-changed` status event (worker → main → UI), so the flip
-  is visible instead of silent.
+- **Secondary: OpenVINO LASR-CTC (weights not shipped).** Set
+  `INFERENCE_BACKEND=openvino` in the worker environment to select the
+  OpenVINO path (`data/models/medasr-openvino/`). It needs
+  `openvino_model.bin`, which has no public source and is not part of release
+  builds (`openvino_model.xml`, the configs and the `openvino` package still
+  ship). Without the weights, requesting it fails startup with a clear,
+  non-retryable error.
+- **Fallback only when the weights are present**: if the sherpa-onnx
+  dependency is missing at worker startup, the worker falls back to the
+  openvino backend and emits the `backend-changed` status event (worker →
+  main → UI) only when `openvino_model.bin` exists and is non-empty. In a
+  release build (no weights) it instead fails startup with an
+  `IMPORT_FAILED` error that names the sherpa-onnx failure; reinstall the
+  application.
 - **Missing model files are a hard error, never a download**: the installed
   app is offline by construction (`TRANSFORMERS_OFFLINE=1`, `HF_HUB_OFFLINE=1`)
   and cannot download models at runtime; a missing or unreadable model raises
@@ -166,7 +173,8 @@ pip install -r requirements.txt
 
 The repo does not carry large model binaries. The tracked assets are the
 model configs/tokenizers under `data/models/medasr-onnx/` (primary
-sherpa-onnx backend) and `data/models/medasr-openvino/` (fallback backend);
+sherpa-onnx backend) and `data/models/medasr-openvino/` (optional OpenVINO
+backend; its weights are not shipped in release builds);
 the large binaries are provisioned at build time:
 
 ```bash
@@ -466,7 +474,7 @@ ls -l userData/warmup-complete
 
 # Compare with model file modification times
 ls -l data/models/medasr-openvino/openvino_model.xml
-ls -l data/models/medasr-openvino/openvino_model.bin
+ls -l data/models/medasr-openvino/openvino_model.bin   # optional: absent in release builds
 ```
 
 **Validate Migration:**
@@ -675,7 +683,7 @@ Verify microphone permissions in your OS settings. The app requires microphone a
 
 Ensure the MedASR model files are in the correct location:
 - Primary backend (sherpa-onnx): `data/models/medasr-onnx/` (`model.int8.onnx`, `tokens.txt`)
-- Fallback backend (OpenVINO): `data/models/medasr-openvino/` (`openvino_model.xml`, `openvino_model.bin`)
+- Optional OpenVINO backend: `data/models/medasr-openvino/` (`openvino_model.xml` ships; `openvino_model.bin` is optional and not shipped in release builds, so the OpenVINO backend is unavailable without it)
 
 A missing model in an installed app is a repair/reinstall situation: the installed app is offline by construction and never downloads models. Restore missing model binaries on the build machine (or reinstall the application):
 
@@ -777,7 +785,7 @@ For issues, questions, or contributions:
 The Python worker respects these environment variables:
 
 - `LOG_LEVEL` - Logging verbosity (default: INFO)
-- `INFERENCE_BACKEND` - Inference backend selection: `sherpa` (default; sherpa-onnx MedASR) or `openvino` (OpenVINO LASR-CTC secondary; the worker also falls back to it automatically when sherpa-onnx is missing, emitting `backend-changed`)
+- `INFERENCE_BACKEND` - Inference backend selection: `sherpa` (default; sherpa-onnx MedASR) or `openvino` (OpenVINO LASR-CTC secondary; requires the optional `openvino_model.bin`, which release builds do not ship. The worker falls back to it when sherpa-onnx is missing only if those weights are present, emitting `backend-changed`)
 - `OMP_NUM_THREADS` - OpenMP thread pool size (default: CPU-derived, `max(2, min(cores, 8))`)
 - `MKL_NUM_THREADS` - Intel MKL thread pool size (default: same derived budget)
 - `TBB_NUM_THREADS` - Intel TBB thread pool size (default: same derived budget)

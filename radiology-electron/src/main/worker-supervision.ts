@@ -176,6 +176,25 @@ const PASSTHROUGH_UPPER = new Set(WORKER_ENV_PASSTHROUGH.map((name) => name.toUp
 const APP_FLAG_PREFIX = "OMSAT_";
 
 /**
+ * True when `pythonExe` is the interpreter bundled in the install
+ * (`<resources>/python-runtime/...`) rather than a developer or system
+ * Python found on PATH.
+ */
+export function isBundledPythonRuntime(pythonExe: string): boolean {
+	return /[\\/]python-runtime[\\/]/i.test(pythonExe);
+}
+
+/**
+ * Env that only the bundled runtime gets: it is a relocated interpreter, not
+ * a venv (bundle-python.js drops pyvenv.cfg), so nothing else keeps a user's
+ * own %APPDATA%\Python\Python3xx\site-packages ahead of the bundled
+ * packages. A dev or system Python keeps its user site (pip --user packages).
+ */
+export function bundledRuntimeEnv(pythonExe: string): Record<string, string> {
+	return isBundledPythonRuntime(pythonExe) ? { PYTHONNOUSERSITE: "1" } : {};
+}
+
+/**
  * Builds the worker environment: the allow-listed subset of `parent`, then
  * `explicit` on top. An explicit key replaces any parent variable whose name
  * differs only in case, so the worker never sees two spellings of one name.

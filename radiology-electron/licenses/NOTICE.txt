@@ -19,7 +19,14 @@ of Google's MedASR model, which is part of Health AI Developer Foundations
   resources/data/models/medasr-openvino/ (openvino_model.xml, config.json,
   processor_config.json, tokenizer.json, tokenizer_config.json)
       MODIFIED: exported from MedASR to the OpenVINO format by the OMSAT-C
-      maintainers.
+      maintainers. These files ship in every build.
+
+  resources/data/models/medasr-openvino/openvino_model.bin  (OPTIONAL)
+      The OpenVINO weights. Release builds do not include this file (it has
+      no public source); it is present only in a build that adds it. When
+      present it is MODIFIED in the same way (exported from MedASR to the
+      OpenVINO format by the OMSAT-C maintainers) and is subject to the same
+      terms and use restrictions as the files above.
 
 Use restrictions (Section 3.2 of the Terms of Use). HAI-DEF and Model
 Derivatives, including the files above, are subject to these use
@@ -35,3 +42,16 @@ A copy of the Terms of Use is provided in HAI-DEF-TERMS-OF-USE.txt (this
 folder). The copies of the Terms of Use and the Prohibited Use Policy in this
 folder were taken from the URLs above (pages last modified November 15, 2024
 and November 14, 2024 respectively); the versions at those URLs govern.
+
+Bundled third-party runtimes.
+  - Python: the bundled interpreter and standard library are distributed under
+    the Python Software Foundation License; the licence text is in
+    PYTHON-LICENSE.txt (this folder) and python-runtime/LICENSE.txt.
+  - Microsoft Visual C++ runtime: app-local copies of the Microsoft Visual C++
+    runtime DLLs (for example msvcp140.dll, vcruntime140.dll) are
+    redistributed under the Microsoft Visual Studio redistributable terms
+    (the "Distributable Code" terms of the Visual Studio licence), unmodified
+    and Microsoft-signed, with no warranty from Microsoft or the OMSAT-C
+    maintainers.
+  - Python packages: each bundled package keeps its own licence files in its
+    *.dist-info folder under python-runtime/Lib/site-packages.

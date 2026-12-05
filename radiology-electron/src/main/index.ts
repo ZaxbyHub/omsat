@@ -60,6 +60,8 @@ import {
 	StdinDrainTimeoutError,
 	WORKER_STABLE_UPTIME_MS,
 	buildWorkerEnv,
+	bundledRuntimeEnv,
+	isBundledPythonRuntime,
 	createPongTracker,
 	describeWorkerStartupError,
 	isNonRetryableWorkerError,
@@ -312,7 +314,7 @@ function withErrorBoundary<A extends unknown[], T>(
 // The stale placeholder constant that used to sit here is gone: the pin of
 // record is EXPECTED_PYTHON_WORKER_HASH below, rewritten by
 // scripts/inject-worker-hash.js (PIN_PATTERN matches this exact declaration).
-const EXPECTED_PYTHON_WORKER_HASH = "1fde48ae072effad1261b576c2d0a788f87768ba5c177a153dfefade613051ce";
+const EXPECTED_PYTHON_WORKER_HASH = "bb21b34167b55b1357ba31fc73fbfff134bf43f05997cfad1cb286ffacd42532";
 
 // Helper function to verify Python worker script integrity
 async function verifyWorkerScriptIntegrity(
@@ -1393,7 +1395,7 @@ async function spawnWorkerRoutine(ctx: SpawnRoutineContext): Promise<void> {
 
 	const pythonExe = pythonExeResult;
 	// Patch pyvenv.cfg for portable venv (only affects bundled Python)
-	if (pythonExe.includes("python-runtime")) {
+	if (isBundledPythonRuntime(pythonExe)) {
 		patchPyvenvCfg(pythonExe);
 	}
 	console.log(`[Main] Spawning Python worker: ${pythonExe} ${scriptPath}`);
@@ -1432,11 +1434,9 @@ async function spawnWorkerRoutine(ctx: SpawnRoutineContext): Promise<void> {
 			TRANSFORMERS_OFFLINE: "1",
 			PYTHONUNBUFFERED: "1", // belt-and-suspenders with -u flag
 			PYTHONUTF8: "1", // Force UTF-8 file I/O on Windows (fixes charmap error reading tokenizer.json)
-			// The bundled runtime is a relocated interpreter, not a venv
-			// (bundle-python.js drops pyvenv.cfg), so nothing else keeps a
-			// user's own %APPDATA%\Python\Python3xx\site-packages off the
-			// worker's sys.path, ahead of the bundled packages.
-			PYTHONNOUSERSITE: "1",
+			// Bundled runtime only: PYTHONNOUSERSITE=1 keeps a user's own
+			// site-packages off sys.path (see bundledRuntimeEnv).
+			...bundledRuntimeEnv(pythonExe),
 			// Issue #25 (F-090): CPU-derived pool budget (was frozen at 2/2/2/2/2/1).
 			// INTER_OP stays 1 — deliberate constant, see deriveThreadCount above.
 			OMP_NUM_THREADS: String(DERIVED_THREADS), // OpenMP thread pool (numpy, scipy)

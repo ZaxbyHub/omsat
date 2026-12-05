@@ -115,6 +115,9 @@ def test_explicit_openvino_backend_without_weights_is_a_clear_error(worker):
     assert "openvino_model.bin is not bundled" in errors[0]["message"]
     assert "torch" not in errors[0]["message"]  # not the misleading dependency list
     assert worker.calls["load_model"] == 0
+    # The weights check runs BEFORE the dependency check, so the OpenVINO
+    # packages are never even probed (a real check would import openvino/torch).
+    assert worker.calls["dep_checks"] == 0
 
 
 def test_explicit_openvino_backend_with_weights_proceeds(worker):

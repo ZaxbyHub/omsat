@@ -111,6 +111,26 @@ function cleanDirectory(dir, patterns) {
   }
 }
 
+/**
+ * Environment for the validation import. On Windows it is scrubbed (PATH is
+ * System32 only, no PYTHON* variables other than the two below) so the check
+ * cannot lean on the build host. PYTHONDONTWRITEBYTECODE keeps the imports
+ * from recreating the __pycache__ directories stripped before validation.
+ */
+function buildValidationEnv(windows, env = process.env) {
+  if (!windows) return { ...env, PYTHONDONTWRITEBYTECODE: '1' };
+  const systemRoot = env.SystemRoot || 'C:\\Windows';
+  return {
+    SystemRoot: systemRoot,
+    WINDIR: systemRoot,
+    PATH: path.join(systemRoot, 'System32'),
+    TEMP: os.tmpdir(),
+    TMP: os.tmpdir(),
+    PYTHONNOUSERSITE: '1',
+    PYTHONDONTWRITEBYTECODE: '1',
+  };
+}
+
 // Find system Python executable
 function getPythonExecutable() {
   const pythonCommand = isWindows ? 'python' : 'python3';
@@ -210,6 +230,16 @@ try {
     throw new Error('DLL integrity verification failed - build aborted');
   }
   logSuccess('All DLLs verified successfully');
+
+  // The bundled interpreter is redistributed, so its licence (PSF) travels
+  // with it: into the runtime and into licenses/ (shipped via extraResources).
+  const pythonLicense = path.join(systemPythonHome, 'LICENSE.txt');
+  if (!fs.existsSync(pythonLicense)) {
+    throw new Error(`Python LICENSE.txt not found at ${pythonLicense}`);
+  }
+  fs.copyFileSync(pythonLicense, path.join(venvDir, 'LICENSE.txt'));
+  fs.copyFileSync(pythonLicense, path.join(projectRoot, 'licenses', 'PYTHON-LICENSE.txt'));
+  logSuccess('Copied Python LICENSE.txt to python-runtime/ and licenses/PYTHON-LICENSE.txt');
 
   // 1b. Replace venv launchers with the REAL Python executables.
   // The venv creates lightweight launchers in Scripts/ that delegate to the
@@ -315,6 +345,7 @@ try {
     for (const name of stlFiles) {
       const dst = path.join(scriptsDir, name);
       fs.copyFileSync(path.join(crtDir, name), dst);
+      vcRuntime.assertX64Pe(dst);
       const signer = execFileSync('powershell.exe', [
         '-NoProfile', '-NonInteractive', '-Command',
         '$s = Get-AuthenticodeSignature -LiteralPath $env:OMSAT_SIGCHECK; if ($s.Status -eq "Valid") { $s.SignerCertificate.Subject } else { "INVALID:" + $s.Status }',
@@ -409,11 +440,9 @@ try {
         fs.unlinkSync(sourcesFile);
       }
       
-      // Remove license_files directory if it exists
-      const licenseFilesDir = path.join(dirPath, 'license_files');
-      if (fs.existsSync(licenseFilesDir)) {
-        fs.rmSync(licenseFilesDir, { recursive: true, force: true });
-      }
+      // License / notice / copying files (license_files/, licenses/,
+      // LICENSE, NOTICE, COPYING) are deliberately kept: the bundled
+      // wheels are redistributed and their licence texts must travel along.
     }
   }
   
@@ -436,17 +465,7 @@ try {
     : '';
   const validationScript = selfContainedCheck +
     "import sherpa_onnx; import openvino; import numpy; import scipy; import soundfile; import torch; import transformers; print('ALL_IMPORTS_OK')";
-  const systemRoot = process.env.SystemRoot || 'C:\\Windows';
-  const validationEnv = isWindows
-    ? {
-        SystemRoot: systemRoot,
-        WINDIR: systemRoot,
-        PATH: path.join(systemRoot, 'System32'),
-        TEMP: os.tmpdir(),
-        TMP: os.tmpdir(),
-        PYTHONNOUSERSITE: '1',
-      }
-    : process.env;
+  const validationEnv = buildValidationEnv(isWindows);
 
   try {
     const validationOutput = execFileSync(venvPython, ['-c', validationScript, venvDir], {
@@ -486,4 +505,4 @@ if (require.main === module) {
   main();
 }
 
-module.exports = { resolveColors };
+module.exports = { resolveColors, buildValidationEnv };

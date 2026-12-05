@@ -196,8 +196,9 @@ Test-Path "$env:LOCALAPPDATA\Programs\OMSAT-C\OMSAT-C.exe"
 # Check Python runtime
 Test-Path "$env:LOCALAPPDATA\Programs\OMSAT-C\resources\python-runtime\Scripts\python.exe"
 
-# Check AI model
+# Check AI model (both files are required)
 Test-Path "$env:LOCALAPPDATA\Programs\OMSAT-C\resources\data\models\medasr-onnx\model.int8.onnx"
+Test-Path "$env:LOCALAPPDATA\Programs\OMSAT-C\resources\data\models\medasr-onnx\tokens.txt"
 
 # Check vocabulary
 Test-Path "$env:LOCALAPPDATA\Programs\OMSAT-C\resources\data\vocabulary\radlex-core.json"

@@ -35,7 +35,10 @@ import {
 	MISSED_PONGS_BEFORE_HUNG,
 	STDIN_DRAIN_TIMEOUT_MS,
 	WORKER_STABLE_UPTIME_MS,
+	buildWorkerEnv,
+	bundledRuntimeEnv,
 	createPongTracker,
+	isBundledPythonRuntime,
 } from "../worker-supervision";
 import { ProtocolReader } from "../protocol-reader";
 
@@ -147,6 +150,7 @@ const h = vi.hoisted(() => ({
 	userData: "",
 	workers: [] as unknown[],
 	spawnOptions: [] as Array<{ env?: Record<string, string> }>,
+	spawnCommands: [] as string[],
 	onSpawn: null as null | ((worker: unknown, index: number) => void),
 	ipcHandlers: new Map<string, (...args: unknown[]) => unknown>(),
 	statuses: [] as Array<{ status: string; message: string }>,
@@ -236,11 +240,12 @@ vi.mock("node:child_process", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("node:child_process")>();
 	return {
 		...actual,
-		spawn: (_command: string, _args: string[], options: { env?: Record<string, string> }) => {
+		spawn: (command: string, _args: string[], options: { env?: Record<string, string> }) => {
 			const index = h.workers.length;
 			const worker = h.makeWorker!(index);
 			h.workers.push(worker);
 			h.spawnOptions.push(options);
+			h.spawnCommands.push(command);
 			h.onSpawn?.(worker, index);
 			return worker;
 		},
@@ -401,6 +406,7 @@ beforeEach(() => {
 	h.userData = mkdtempSync(join(tmpdir(), "omsat-engine-supervision-"));
 	h.workers = [];
 	h.spawnOptions = [];
+	h.spawnCommands = [];
 	h.onSpawn = null;
 	h.ipcHandlers = new Map();
 	h.statuses = [];
@@ -898,9 +904,11 @@ describe("engine supervision (issue #73)", { timeout: 120_000 }, () => {
 		await boot();
 
 		const env = h.spawnOptions[0].env ?? {};
-		// The bundled runtime is no longer a venv: user site-packages stay off
-		// by an explicit setting that a parent value cannot override.
-		expect(env.PYTHONNOUSERSITE).toBe("1");
+		// This boot resolves the dev/PATH interpreter ("python"): its user
+		// site-packages (pip --user) must stay visible, and a parent value is
+		// not forwarded either.
+		expect(h.spawnCommands[0]).toBe(process.platform === "win32" ? "python" : "python3");
+		expect(Object.keys(env).map((k) => k.toUpperCase())).not.toContain("PYTHONNOUSERSITE");
 		const names = Object.keys(env).map((k) => k.toUpperCase());
 		expect(names).not.toContain("PYTHONPATH");
 		expect(names).not.toContain("PYTHONHOME");
@@ -914,6 +922,22 @@ describe("engine supervision (issue #73)", { timeout: 120_000 }, () => {
 		// What the interpreter genuinely needs still arrives.
 		expect(names).toContain("PATH");
 		if (process.platform === "win32") expect(names).toContain("SYSTEMROOT");
+	});
+
+	it("PYTHONNOUSERSITE is forced only for the bundled runtime, and wins over the parent", () => {
+		const bundled = "C:\\Program Files\\OMSAT\\resources\\python-runtime\\Scripts\\python.exe";
+		const bundledPosix = "/opt/omsat/resources/python-runtime/bin/python3";
+		expect(isBundledPythonRuntime(bundled)).toBe(true);
+		expect(isBundledPythonRuntime(bundledPosix)).toBe(true);
+		for (const dev of ["python", "python3", "C:\\Python311\\python.exe", "/usr/bin/python3"]) {
+			expect(isBundledPythonRuntime(dev)).toBe(false);
+			expect(bundledRuntimeEnv(dev)).toEqual({});
+		}
+		// Same composition index.ts uses: the explicit value replaces a parent "0".
+		const withBundled = buildWorkerEnv({ PYTHONNOUSERSITE: "0" }, { ...bundledRuntimeEnv(bundled) });
+		expect(withBundled.PYTHONNOUSERSITE).toBe("1");
+		const withDev = buildWorkerEnv({ PYTHONNOUSERSITE: "0" }, { ...bundledRuntimeEnv("python") });
+		expect(Object.keys(withDev)).not.toContain("PYTHONNOUSERSITE");
 	});
 
 	it("first launch reports no rotation failure", async () => {

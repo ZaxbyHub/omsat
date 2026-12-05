@@ -6,7 +6,7 @@ This guide is for IT administrators deploying OMSAT-C in clinical environments.
 
 OMSAT-C is a medical speech-to-text application designed for air-gapped deployment. It bundles all dependencies including:
 - Portable Python 3.11 runtime
-- OpenVINO inference engine
+- sherpa-onnx inference engine (OpenVINO weights are not shipped in release builds)
 - MedASR-CTC medical speech model
 - Electron application framework
 
@@ -238,7 +238,8 @@ if (-not (Test-Path $testPath)) {
 $tests = @{
     "Executable" = "$env:LOCALAPPDATA\Programs\OMSAT-C\OMSAT-C.exe"
     "Python Runtime" = "$env:LOCALAPPDATA\Programs\OMSAT-C\resources\python-runtime\Scripts\python.exe"
-    "AI Model" = "$env:LOCALAPPDATA\Programs\OMSAT-C\resources\data\models\medasr-openvino\openvino_model.xml"
+    "AI Model" = "$env:LOCALAPPDATA\Programs\OMSAT-C\resources\data\models\medasr-onnx\model.int8.onnx"
+    "AI Model Tokens" = "$env:LOCALAPPDATA\Programs\OMSAT-C\resources\data\models\medasr-onnx\tokens.txt"
     "Vocabulary" = "$env:LOCALAPPDATA\Programs\OMSAT-C\resources\data\vocabulary\radlex-core.json"
 }
 
@@ -294,8 +295,9 @@ application actually writes under `%APPDATA%\OMSAT-C` are:
 | `temp_audio\` | Worker | `%APPDATA%\OMSAT-C\temp_audio\` |
 
 `hf_cache\` holds the Hugging Face cache the worker directs at
-`%APPDATA%\OMSAT-C\hf_cache` (with OpenVINO compiled kernels under
-`hf_cache\ov_cache\`); `temp_audio\` holds transcription audio during
+`%APPDATA%\OMSAT-C\hf_cache` (`hf_cache\ov_cache\` holds OpenVINO compiled
+kernels and is unused in release builds, which run on sherpa-onnx);
+`temp_audio\` holds transcription audio during
 processing and is swept by the worker (PHI hygiene).
 
 ### Pre-configured Deployment

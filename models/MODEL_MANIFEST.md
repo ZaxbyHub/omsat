@@ -4,21 +4,22 @@ This document describes the model files included in RadiologyApp and provides ve
 
 ## Model Information
 
-**Release builds bundle the sherpa-onnx engine only** (`medasr-onnx`, below).
+**Release builds run on the sherpa-onnx engine** (`medasr-onnx`, below).
 The OpenVINO weights (`openvino_model.bin`) have no public non-gated source,
-so they are optional and are not shipped: without them the OpenVINO fallback
-engine is unavailable, and the worker reports a clear error if sherpa-onnx
+so they are optional and are not shipped (the OpenVINO `.xml`, configs and the
+`openvino` Python package still ship): without the weights the OpenVINO
+backend cannot load, and the worker reports a clear error if sherpa-onnx
 cannot load or if `INFERENCE_BACKEND=openvino` is requested. The asset gate
-(`npm run verify-assets`) warns when the file is absent and still verifies its
-SHA-256 when it is present.
+(`npm run verify-assets`) and `python scripts/verify_models.py` skip the file
+when it is absent and still verify its SHA-256 when it is present.
 
-### MedASR-CTC Model (medasr-openvino) - optional, not shipped in release builds
+### MedASR-CTC Model (medasr-openvino) - weights optional and not shipped (the `.xml` ships)
 
-**Purpose**: Medical ASR model optimized for OpenVINO runtime (fallback engine; unavailable in release builds)
+**Purpose**: Medical ASR model optimized for OpenVINO runtime (secondary backend; its weights are not shipped in release builds)
 
 **Files Required**:
 - `openvino_model.xml` - OpenVINO IR model definition
-- `openvino_model.bin` - OpenVINO binary model weights
+- `openvino_model.bin` - OpenVINO binary model weights (OPTIONAL: not shipped in release builds)
 - `tokenizer.json` - Vocabulary tokenizer configuration
 
 ### MedASR-CTC Model (medasr-onnx, sherpa-onnx primary backend)
@@ -116,7 +117,7 @@ these sources are for build machines only.
    │   ├── models/
    │   │   ├── medasr-openvino/
    │   │   │   ├── openvino_model.xml
-   │   │   │   ├── openvino_model.bin
+   │   │   │   ├── openvino_model.bin      (optional; absent in release builds)
    │   │   │   └── tokenizer.json
    │   │   └── medasr-onnx/
    │   │       ├── model.int8.onnx
@@ -139,11 +140,14 @@ these sources are for build machines only.
 
 2. **Expected Output**:
    - Exit code 0 if every expected file matches its golden hash
-   - Exit code 1 if any file is missing, tampered, or has no golden row
-   - On a clean checkout the fetched-at-build binaries (openvino_model.bin,
-     model.int8.onnx) are absent and check mode exits 1 listing them; that red
-     is the fail-closed contract, not a script fault. Provision them per
-     "Provisioning Sources" above to turn check mode green.
+   - Exit code 1 if any required file is missing, tampered, or has no golden row
+   - `openvino_model.bin` is optional: when it is absent (a sherpa-only tree,
+     as in release builds) it is reported as skipped and does not fail the
+     check; when it is present its hash is still verified
+   - On a clean checkout the fetched-at-build `model.int8.onnx` is absent and
+     check mode exits 1 listing it; that red is the fail-closed contract, not
+     a script fault. Provision it per "Provisioning Sources" above to turn
+     check mode green.
 
 3. **Regenerating the golden manifest** (explicit, maintainers only):
    ```bash

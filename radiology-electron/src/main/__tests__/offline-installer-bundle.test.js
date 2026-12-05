@@ -104,8 +104,26 @@ describe('findUnbundledVcRuntimeImports', () => {
       { dll: 'msvcp140.dll', importers: [path.join('Lib', 'site-packages', 'pkg', '_ext.cp311-win_amd64.pyd')] },
     ]);
 
-    // Bundling it anywhere in the runtime satisfies the gate.
+    // A copy in Scripts/ (the python.exe directory) satisfies the gate.
     fs.writeFileSync(path.join(root, 'Scripts', 'msvcp140.dll'), makePe(['KERNEL32.dll', 'VCRUNTIME140.dll']));
+    expect(vc.findUnbundledVcRuntimeImports(root)).toEqual([]);
+  });
+
+  it('does not count a copy in an unrelated folder, but does count one beside the importer', () => {
+    const root = makeTempDir();
+    const pkg = path.join(root, 'Lib', 'site-packages', 'pkg');
+    const other = path.join(root, 'Lib', 'site-packages', 'other');
+    fs.mkdirSync(path.join(root, 'Scripts'));
+    fs.mkdirSync(pkg, { recursive: true });
+    fs.mkdirSync(other, { recursive: true });
+    fs.writeFileSync(path.join(pkg, '_ext.pyd'), makePe(['MSVCP140.dll']));
+    // Present, but where neither the importer nor python.exe will look.
+    fs.writeFileSync(path.join(other, 'msvcp140.dll'), makePe(['KERNEL32.dll']));
+    expect(vc.findUnbundledVcRuntimeImports(root)).toEqual([
+      { dll: 'msvcp140.dll', importers: [path.join('Lib', 'site-packages', 'pkg', '_ext.pyd')] },
+    ]);
+    // Beside the importer the loader finds it.
+    fs.writeFileSync(path.join(pkg, 'msvcp140.dll'), makePe(['KERNEL32.dll']));
     expect(vc.findUnbundledVcRuntimeImports(root)).toEqual([]);
   });
 
@@ -113,9 +131,37 @@ describe('findUnbundledVcRuntimeImports', () => {
     for (const name of ['ucrtbase.dll', 'api-ms-win-crt-heap-l1-1-0.dll', 'kernel32.dll', 'msvcrt.dll']) {
       expect(vc.VC_RUNTIME_DLL.test(name)).toBe(false);
     }
-    for (const name of ['msvcp140.dll', 'MSVCP140_1.dll', 'msvcp140_atomic_wait.dll', 'vcruntime140_1.dll', 'concrt140.dll', 'vcomp140.dll']) {
+    for (const name of [
+      'msvcp140.dll', 'MSVCP140_1.dll', 'msvcp140_atomic_wait.dll', 'vcruntime140.dll', 'vcruntime140_1.dll',
+      'concrt140.dll', 'vcomp140.dll', 'vccorlib140.dll', 'msvcr120.dll', 'msvcp120.dll', 'vcruntime150.dll',
+      'msvcp145.dll', 'vcomp120.dll', 'concrt120.dll',
+    ]) {
       expect(vc.VC_RUNTIME_DLL.test(name)).toBe(true);
     }
+  });
+});
+
+describe('assertX64Pe', () => {
+  function writeWithMachine(machine) {
+    const file = path.join(makeTempDir(), 'msvcp140.dll');
+    const buf = makePe(['KERNEL32.dll']);
+    buf.writeUInt16LE(machine, 0x40 + 4);
+    fs.writeFileSync(file, buf);
+    return file;
+  }
+
+  it('accepts an x64 image', () => {
+    const file = writeWithMachine(0x8664);
+    expect(vc.peMachine(fs.readFileSync(file))).toBe(0x8664);
+    expect(() => vc.assertX64Pe(file)).not.toThrow();
+  });
+
+  it('rejects x86, ARM64 and non-PE files', () => {
+    expect(() => vc.assertX64Pe(writeWithMachine(0x14c))).toThrow(/not an x64 binary.*0x14c/);
+    expect(() => vc.assertX64Pe(writeWithMachine(0xaa64))).toThrow(/0xaa64/);
+    const junk = path.join(makeTempDir(), 'msvcp140.dll');
+    fs.writeFileSync(junk, 'not a pe');
+    expect(() => vc.assertX64Pe(junk)).toThrow(/not a PE image/);
   });
 });
 
@@ -152,12 +198,49 @@ describe('bundle-python.js wiring', () => {
 
   it('copies the VC++ STL set and fails the build on any unbundled VC++ import', () => {
     expect(src).toMatch(/vcRuntime\.findVcRedistCrtDir\(\)/);
+    // Every copied DLL must be x64 before it is signature-checked (OMSAT_VC_REDIST_DIR override).
+    expect(src).toMatch(/fs\.copyFileSync\(path\.join\(crtDir, name\), dst\);\s*vcRuntime\.assertX64Pe\(dst\);/);
     expect(src).toMatch(/const unbundled = vcRuntime\.findUnbundledVcRuntimeImports\(venvDir\);\s*if \(unbundled\.length > 0\)/);
   });
 
   it('validates imports with a scrubbed environment and a self-containment check', () => {
     expect(src).toContain('RUNTIME_NOT_SELF_CONTAINED');
-    expect(src).toMatch(/execFileSync\(venvPython, \['-c', validationScript, venvDir\]/);
+    expect(src).toMatch(/execFileSync\(venvPython, \['-c', validationScript, venvDir\], \{[^}]*env: validationEnv,/);
+    expect(src).toMatch(/const validationEnv = buildValidationEnv\(isWindows\)/);
+  });
+
+  describe('validation environment', () => {
+    const bundle = require(path.join(APP_DIR, 'scripts', 'bundle-python.js'));
+    const host = {
+      SystemRoot: 'C:/Windows',
+      PATH: 'C:/Python311;C:/tools',
+      PYTHONPATH: 'C:/leak',
+      PYTHONHOME: 'C:/Python311',
+      USERPROFILE: 'C:/Users/x',
+    };
+
+    it('scrubs the host on Windows: System32-only PATH, user site off, no bytecode, no PYTHONPATH/PYTHONHOME', () => {
+      const env = bundle.buildValidationEnv(true, host);
+      expect(env.PATH).toBe(path.join('C:/Windows', 'System32'));
+      expect(env.PYTHONNOUSERSITE).toBe('1');
+      expect(env.PYTHONDONTWRITEBYTECODE).toBe('1');
+      expect(env).not.toHaveProperty('PYTHONPATH');
+      expect(env).not.toHaveProperty('PYTHONHOME');
+      expect(env).not.toHaveProperty('USERPROFILE');
+    });
+
+    it('does not recreate __pycache__ on other platforms either', () => {
+      expect(bundle.buildValidationEnv(false, host).PYTHONDONTWRITEBYTECODE).toBe('1');
+    });
+  });
+
+  it('keeps dist-info licence files (only RECORD and SOURCES.txt are stripped)', () => {
+    expect(src).not.toMatch(/rmSync\(licenseFilesDir/);
+  });
+
+  it('ships the interpreter licence in the runtime and in licenses/', () => {
+    expect(src).toMatch(/path\.join\(venvDir, 'LICENSE\.txt'\)/);
+    expect(src).toMatch(/path\.join\(projectRoot, 'licenses', 'PYTHON-LICENSE\.txt'\)/);
   });
 });
 
@@ -184,5 +267,11 @@ describe('HAI-DEF licence notice ships with the installer', () => {
     expect(policy).toContain('Prohibited Use Policy');
     const card = fs.readFileSync(path.join(dir, 'MODEL-CARD-sherpa-onnx-medasr-ctc-en-int8.md'), 'utf8');
     expect(card).toContain('license_name: health-ai-developer-foundations');
+    expect(card).toContain('library_name: sherpa-onnx');
+    expect(card).toContain('780221e413159bd82fcbd728632213cdf1b2bc81');
+    expect(notice).toMatch(/Visual C\+\+/);
+    expect(notice).toMatch(/openvino_model\.bin/);
+    expect(notice).toMatch(/PYTHON-LICENSE\.txt/);
+    expect(fs.readFileSync(path.join(dir, 'PYTHON-LICENSE.txt'), 'utf8')).toContain('PYTHON SOFTWARE FOUNDATION LICENSE');
   });
 });

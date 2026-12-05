@@ -31,7 +31,7 @@ const path = require('node:path');
  * and is not matched here), so an import of one of them must be satisfied
  * by a bundled copy.
  */
-const VC_RUNTIME_DLL = /^(msvcp140(_\w+)?|vcruntime140(_\w+)?|concrt140|vccorlib140|vcomp140|vcamp140|mfc140\w*)\.dll$/i;
+const VC_RUNTIME_DLL = /^(msvcr\d{3}|msvcp\d{3}(_\w+)?|vcruntime\d{3}(_\w+)?|concrt\d{3}|vccorlib\d{3}|vcomp\d{3}|vcamp\d{3}|mfc\d{3}\w*)\.dll$/i;
 
 /** The C++ standard library DLL set copied app-local from the redist folder. */
 const VC_STL_FILE = /^msvcp140(_\w+)?\.dll$/i;
@@ -112,18 +112,24 @@ function walkPeFiles(rootDir) {
 }
 
 /**
- * Every VC++ runtime DLL that a PE file under rootDir imports but that no
- * file under rootDir provides, as { dll, importers } sorted by name.
- * Empty when the bundle is self-sufficient.
+ * Every VC++ runtime DLL that a PE file under rootDir imports but that the
+ * loader cannot find for it, as { dll, importers } sorted by name. A copy
+ * counts only when it sits in the importer's own directory or in Scripts/
+ * (the python.exe directory, searched first by the process); a copy in an
+ * unrelated folder does not satisfy the loader. Empty when self-sufficient.
  */
 function findUnbundledVcRuntimeImports(rootDir) {
   const files = walkPeFiles(rootDir);
-  const bundled = new Set(files.map((f) => path.basename(f).toLowerCase()));
+  const present = new Set(files.map((f) => path.normalize(f).toLowerCase()));
+  const exeDir = path.join(rootDir, 'Scripts');
   const missing = new Map();
   for (const file of files) {
     for (const name of listPeImports(fs.readFileSync(file))) {
       const lower = name.toLowerCase();
-      if (!VC_RUNTIME_DLL.test(lower) || bundled.has(lower)) continue;
+      if (!VC_RUNTIME_DLL.test(lower)) continue;
+      const nearby = [path.dirname(file), exeDir].some((dir) =>
+        present.has(path.normalize(path.join(dir, lower)).toLowerCase()));
+      if (nearby) continue;
       if (!missing.has(lower)) missing.set(lower, []);
       missing.get(lower).push(path.relative(rootDir, file));
     }
@@ -131,6 +137,26 @@ function findUnbundledVcRuntimeImports(rootDir) {
   return [...missing.entries()]
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([dll, importers]) => ({ dll, importers }));
+}
+
+/** PE Machine value for x64 (IMAGE_FILE_MACHINE_AMD64). */
+const PE_MACHINE_AMD64 = 0x8664;
+
+/** The COFF Machine field of a PE image, or null when it is not a PE. */
+function peMachine(buf) {
+  if (buf.length < 0x40 || buf.readUInt16LE(0) !== 0x5a4d) return null;
+  const pe = buf.readUInt32LE(0x3c);
+  if (pe + 6 > buf.length || buf.readUInt32LE(pe) !== 0x00004550) return null;
+  return buf.readUInt16LE(pe + 4);
+}
+
+/** Throws unless the file is an x64 PE image (guards OMSAT_VC_REDIST_DIR overrides). */
+function assertX64Pe(file) {
+  const machine = peMachine(fs.readFileSync(file));
+  if (machine !== PE_MACHINE_AMD64) {
+    const shown = machine === null ? 'not a PE image' : `Machine 0x${machine.toString(16)}`;
+    throw new Error(`${path.basename(file)} is not an x64 binary (${shown}); the bundled runtime is x64-only`);
+  }
 }
 
 function compareVersions(a, b) {
@@ -189,5 +215,7 @@ module.exports = {
   listPeImports,
   findUnbundledVcRuntimeImports,
   findVcRedistCrtDir,
+  peMachine,
+  assertX64Pe,
   compareVersions,
 };
