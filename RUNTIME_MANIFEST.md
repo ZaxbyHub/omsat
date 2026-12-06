@@ -62,9 +62,27 @@ Copied from the system Python home into `Scripts/` and hash-verified against
 
 ### Standard Library
 
-- `Lib/` - the Python standard library of the bundled venv
+- `Lib/` - the Python standard library of the bundled venv. On Windows the
+  library is zipped (`radiology-electron/scripts/runtime_zip_layout.py`): the
+  modules live in `Lib/python311-stdlib.zip` as source plus precompiled
+  `.pyc`. Loose: `Lib/os.py` (the landmark the interpreter uses to find its
+  prefix), `Lib/site.py` (it processes the `.pth` files, so it must be
+  importable before any of them runs), `Lib/encodings/` (needed before
+  `site` runs), `Lib/lib2to3/` (loads its grammar files by path), and the
+  source of every frozen module (`abc`, `codecs`, `io`, `os`, `stat`,
+  `ntpath`, `runpy`, `zipimport`, `importlib/`, ...: the interpreter runs
+  their built-in copy but sets `__file__` to `Lib/<name>.py`, which must
+  exist for tracebacks and `inspect`) together with any other module a plain
+  interpreter start loads.
+  `Lib/site-packages/00-omsat-stdlib.pth` puts the archive on `sys.path`
+  directly after `Lib/`, so the runtime needs `site` (do not start it with
+  `-S`).
 - `Lib/site-packages/` - installed dependencies (stripped of caches, tests,
-  and dist-info leftovers by bundle-python to reduce size)
+  and dist-info leftovers by bundle-python to reduce size). The pure-Python
+  packages that never read files next to their own source (10 packages, e.g.
+  `requests`, `idna`, `packaging`, `mpmath`) are zipped into
+  `Lib/site-packages/omsat-pure-packages.zip`, added by
+  `omsat-pure-packages.pth`.
 
 ### Package Dependencies
 
@@ -88,6 +106,9 @@ Installed by bundle-python from `radiology-electron/python/requirements.txt`
 
 ```
 python-runtime/                <- produced by bundle-python.js
+├── omsat-runtime-packed.json  <- installer builds only: the runtime ships packed
+├── omsat-runtime-files.txt    <- installer builds only: what a failed install removes
+├── omsat-payload-manifest.json <- written by the installer once it is unpacked
 ├── Scripts/
 │   ├── python.exe             <- bundled interpreter
 │   ├── python311.dll          <- core interpreter DLL (hash-verified)
@@ -96,9 +117,58 @@ python-runtime/                <- produced by bundle-python.js
 │   ├── vcruntime140_1.dll     <- MSVC runtime (hash-verified)
 │   └── ...                    <- venv launcher scripts
 └── Lib/
-    ├── ...                    <- standard library
+    ├── os.py                  <- prefix landmark (loose)
+    ├── site.py                <- processes the .pth files (loose)
+    ├── abc.py, codecs.py, ... <- sources of the frozen modules (loose)
+    ├── importlib/             <- holds frozen modules too (loose)
+    ├── encodings/             <- codecs needed before site runs (loose)
+    ├── lib2to3/               <- reads its grammar by path (loose)
+    ├── python311-stdlib.zip   <- rest of the standard library (Windows)
     └── site-packages/         <- dependencies from requirements.txt
+        ├── 00-omsat-stdlib.pth
+        ├── omsat-pure-packages.pth
+        └── omsat-pure-packages.zip
 ```
+
+In the Windows installer, everything under `Lib/site-packages/` except
+those three files travels as one deflate archive (zlib level 6),
+`python-runtime/omsat-runtime-payload.zip`, packed by
+`radiology-electron/build/afterPack.js` and carrying a manifest of every
+file's size and SHA-256 and of every empty directory; electron-builder
+embeds it as-is, without re-compressing it. The installer unpacks it with
+the bundled interpreter and up to four worker processes
+(`radiology-electron/scripts/runtime_payload.py`): each worker checks every
+file it writes against the manifest, then the unpacker re-checks the whole
+tree (every file present with its size, every empty directory recreated)
+and writes `python-runtime/omsat-payload-manifest.json`. It then deletes
+the archive, best effort: if security software keeps the archive locked
+for more than a few seconds, the install still succeeds and the archive
+(about 270 MB, never read again) stays in `python-runtime/` until
+OMSAT-C is uninstalled. If the unpack fails, the install is rolled back
+(the files it copied, and the shortcuts, uninstall entry and installer
+copy it created, are removed - one that existed before the install is
+left as it was;
+other files in the install folder are left alone, inside `python-runtime/`
+too: nothing is deleted recursively, and the runtime files are removed by
+the list `python-runtime/omsat-runtime-files.txt` that the pack step
+writes - the files the unpack step creates only when its ownership marker
+`omsat-payload-owned.json` holds the token of this installer run) and the
+installer exits with code 2. Before it writes anything into the install
+folder (and after uninstalling a previous version), the installer checks
+that none of the files it writes there exists - every file of the app, the
+`.zip` files embedded beside its archive, the uninstaller - and otherwise
+exits 2 having written nothing, so the files the rollback removes are always
+its own. The unpack step never writes over anything either:
+before writing, it checks that none of the paths it would create exists
+(a leftover copy of OMSAT-C, for example) and otherwise exits 4 having
+written nothing - the installer then says the folder already contains
+OMSAT-C runtime files and rolls back the same way, leaving those files
+alone. Only after that check does it write the marker (it removes it again
+on success). If the installer is stopped before the unpack finishes,
+`omsat-runtime-packed.json` without `omsat-payload-manifest.json` tells
+the app, which then reports an incomplete installation instead of starting
+the engine. The installed tree is the layout above; `--dir` and non-Windows
+builds keep the loose runtime.
 
 ## Installation Procedure
 
@@ -118,7 +188,15 @@ bundle-python.js performs:
 5. Installs `python/requirements.txt` into the venv (build-time network use;
    the installed app itself makes no network connections).
 6. Strips caches/tests/dist-info from `site-packages`.
-7. Validates the bundle by importing `sherpa_onnx`, `openvino`, `numpy`,
+7. On Windows, zips the standard library and the zip-safe pure-Python
+   packages (see Standard Library above). An import census taken before and
+   after must match (every module that imported before still imports);
+   every module whose source went into an archive and that imports must
+   load from that archive as a `.pyc` (modules a `.pth` meta-path finder
+   serves instead, such as setuptools' `distutils`, are reported, not
+   checked), and every frozen module's `__file__` must exist; a bare
+   interpreter start must print nothing to stderr; otherwise the build fails.
+8. Validates the bundle by importing `sherpa_onnx`, `openvino`, `numpy`,
    `scipy`, `soundfile`, `torch`, and `transformers` (must print
    `ALL_IMPORTS_OK`).
 

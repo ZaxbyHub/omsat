@@ -66,6 +66,7 @@ import {
 	describeWorkerStartupError,
 	isNonRetryableWorkerError,
 } from "./worker-supervision";
+import { checkBundledRuntimeComplete } from "./runtime-integrity";
 
 // CRITICAL: Ensure audio input is enabled in Chromium
 // These flags override any defaults that might disable audio
@@ -614,7 +615,8 @@ interface StartupError {
 		| "PYTHON_NOT_FOUND"
 		| "PYTHON_INVALID"
 		| "PYTHON_EXEC_FAILED"
-		| "PYTHON_TIMEOUT";
+		| "PYTHON_TIMEOUT"
+		| "INSTALLATION_INCOMPLETE";
 	detail: string;
 	remediation: string;
 	source: string;
@@ -869,6 +871,15 @@ async function resolvePythonExecutable(): Promise<string | StartupError> {
 	const bundledPaths = isWinLocal
 		? [join(resourcesPath, "python-runtime", "Scripts", "python.exe")]
 		: [join(resourcesPath, "python-runtime", "bin", "python3")];
+
+	// An installer build whose runtime unpack never finished (installer
+	// killed mid-unpack) has the interpreter but not its packages: report
+	// that plainly instead of starting a worker that dies on an import, and
+	// never fall back to a system Python in that state (PR #84 review R3).
+	const incomplete = checkBundledRuntimeComplete(join(resourcesPath, "python-runtime"));
+	if (incomplete) {
+		return incomplete;
+	}
 
 	// Track last validation reason for error reporting
 	let lastValidationReason: string | undefined;

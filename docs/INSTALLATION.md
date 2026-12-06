@@ -9,7 +9,7 @@ This guide covers installing OMSAT-C for clinical use.
 1. Download `OMSAT-C-1.0.23-setup.exe`
 2. Double-click to run
 3. Follow installation wizard
-4. Wait for completion (5-15 minutes)
+4. Wait for completion (usually 1-5 minutes)
 5. Launch OMSAT-C from desktop
 
 ### For IT Administrators
@@ -107,7 +107,7 @@ certutil -hashfile OMSAT-C-1.0.23-setup.exe SHA256
 
 4. **Ready to Install**
    - Review the "Ready to Install" page
-   - **Note:** Installation takes 5-15 minutes
+   - **Note:** Installation usually takes 1-5 minutes
    - Click "Install"
 
 5. **Wait for Installation**
@@ -273,14 +273,75 @@ To preserve during uninstall: **Uncheck** "Also delete all user data and setting
 
 ### Installation Takes Too Long
 
-**Expected:** 5-15 minutes  
-**If stuck >20 minutes:**
+**Expected:** usually 1-5 minutes (about 40 seconds on a 16-core desktop PC
+with Microsoft Defender on). The last step unpacks the Python runtime with up to
+four processes in parallel; the details pane shows `Unpacking the Python
+runtime (parallel)...` while it runs.  
+**If stuck >15 minutes:**
 1. Check disk space (need 2 GB)
 2. Check Task Manager for activity
 3. Cancel and retry
 4. Restart computer and retry
 
 ### "Installation Failed" Error
+
+If the Python runtime cannot be unpacked (for example the disk is full or
+security software blocks a file), the installer removes what it installed -
+the files it copied, and the shortcuts, uninstall entry and installer copy
+it created (a shortcut, registry entry or installer copy that existed
+before the install is left as it was) - shows an error,
+and a silent install (`/S`) exits with code 2, so a partly unpacked runtime
+is never left in place. Only those files are removed: if the installation
+folder already held other files (for example `/D=` pointed at an existing
+folder), they are left as they were, and the folder itself is removed only
+if it ends up empty. The unpack step gives up after 30 minutes (the
+installer stops a hung unpack step after 32 minutes without output), which
+also ends in this rollback. When
+upgrading, the previous version has already been removed at that point, so
+OMSAT-C stays uninstalled until the installer succeeds; fix the cause and
+run the installer again.
+
+**"The installation folder already contains OMSAT-C files."** Before it
+writes anything into the installation folder (and after it has removed a
+previously installed version), the installer checks that none of the files
+it would put there - the application's files, the runtime archives, the
+uninstaller - already exists, for example because a copy of OMSAT-C was
+copied there or left behind without being uninstalled. If one does, it shows
+this message and stops with exit code 2 without changing anything in that
+folder. Choose an empty folder, or uninstall OMSAT-C first, then run the
+installer again.
+
+**"The installation folder already contains OMSAT-C runtime files."** The
+unpack step never writes over an existing file either. Before writing anything it
+checks that none of the files and folders it would create under
+`resources\python-runtime` already exists - for example a copy of OMSAT-C
+that was copied there, or left behind without being uninstalled. If one
+does, it stops without writing anything, the installer rolls back as
+described above (those existing files are left as they were), shows this
+message, and a silent install exits with code 2. Choose an empty folder, or
+uninstall OMSAT-C first, then run the installer again. Upgrading an
+installed version is not affected: the installer removes the previous
+version before this step.
+
+**Exit code when the installer elevates.** For a per-user installation (the
+default, and what `/S` does unless `/allusers` is given or an all-users
+installation already exists) the installer runs as one process and its exit
+code is the result above. If a user without administrator rights chooses
+"Anyone who uses this computer", or runs `/S` with `/allusers` or over an
+existing all-users installation, the installer starts an elevated copy of itself (UAC
+prompt) and the first process waits for it. The first process's exit code
+then comes from electron-builder's UAC plugin, which documents that it sets
+the waiting process's exit code to the elevated copy's (`UAC.nsh`,
+`UAC_RunElevated`); this path has not been tested here, because it needs a
+UAC prompt. For scripted all-users deployments, start the installer from an
+already elevated prompt: there is then no second process and the exit code
+is the installer's own.
+
+**"Installation incomplete" when starting OMSAT-C.** If the installer was
+stopped (closed from Task Manager, power loss) after registering the app
+but before it finished unpacking the Python runtime, OMSAT-C reports
+`Initialization failed: INSTALLATION_INCOMPLETE` and asks you to run the
+installer again. Do so: it replaces the incomplete installation.
 
 **Check:**
 1. Sufficient disk space
