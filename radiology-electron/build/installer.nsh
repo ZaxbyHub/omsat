@@ -420,10 +420,9 @@ FunctionEnd
     ; Registry entries and shortcuts: the same keys and links the
     ; uninstall section deletes, but only those the preflight found absent
     ; (omsatRecordOutsidePaths); one that existed before this run is left.
-    ${If} $omsatHadDesktopLink == "0"
-    ${AndIf} $omsatHadStartMenuLink == "0"
-      WinShell::UninstAppUserModelId "${APP_ID}"
-    ${EndIf}
+    ; Unlike the uninstall section, no WinShell::UninstAppUserModelId: the
+    ; app ID's Jump List history may come from an earlier installation, and
+    ; nothing here proves this run created it. Leaving it is harmless.
     ${If} $omsatHadStartMenuLink == "0"
       WinShell::UninstShortcut "$newStartMenuLink"
       Delete "$newStartMenuLink"

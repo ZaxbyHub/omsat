@@ -800,7 +800,6 @@ describe('install-speed: rollback outside the install folder (only what this run
   it('the rollback removes a path outside $INSTDIR only when the preflight recorded it absent ("0")', () => {
     const G = (v) => `\${If} $${v} == "0"`;
     const expected = {
-      'WinShell::UninstAppUserModelId "${APP_ID}"': [G('omsatHadDesktopLink'), '${AndIf} $omsatHadStartMenuLink == "0"'],
       'WinShell::UninstShortcut "$newStartMenuLink"': [G('omsatHadStartMenuLink')],
       'Delete "$newStartMenuLink"': [G('omsatHadStartMenuLink')],
       'WinShell::UninstShortcut "$newDesktopLink"': [G('omsatHadDesktopLink')],
@@ -834,6 +833,10 @@ describe('install-speed: rollback outside the install folder (only what this run
     for (const v of failure().match(/\$omsatHad\w+/g)) expect(Object.keys(RECORDED)).toContain(v.slice(1));
     expect(failure()).not.toMatch(/ReadRegStr[^\n]*MenuDirectory/);
     expect(failure()).not.toMatch(/\$omsatHad\w+ (!=|S==|==) "1"/);
+    // The app ID's Jump List history is never cleared by the rollback: it may
+    // belong to an earlier installation (shortcut absence proves nothing).
+    expect(statements(failure()).filter((s) => /UninstAppUserModelId/.test(s))).toEqual([]);
+    expect(nsh).not.toMatch(/^\s*WinShell::UninstAppUserModelId/m);
   });
 
   it('electron-builder writes those paths only after the preflight, and the old uninstaller removes its own first', () => {
