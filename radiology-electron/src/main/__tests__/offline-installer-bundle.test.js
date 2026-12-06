@@ -551,3 +551,160 @@ describe('install-speed: zipped runtime layout wiring (bundle-python.js)', () =>
     expect(calls[2].slice(0, 3)).toEqual(['-I', '-S', '-B']);
   });
 });
+
+/**
+ * Review round 6 (PR #84): ownership of everything the installer writes
+ * before customInstall. NSIS lets a File/CopyFiles failure be skipped, so a
+ * pre-existing file at an installer path (e.g. a write-protected
+ * resources\python-runtime\omsat-runtime-payload.zip) could survive the
+ * write and then be deleted by the rollback. The installer now checks every
+ * such path before writing anything (generated per build by afterPack).
+ */
+describe('install-speed: install-folder preflight (no file the installer did not write is ever deleted)', () => {
+  const nsh = fs.readFileSync(path.join(APP_DIR, 'build', 'installer.nsh'), 'utf8');
+  const afterPack = require(path.join(APP_DIR, 'build', 'afterPack.js'));
+  const TEMPLATES = path.join(APP_DIR, 'node_modules', 'app-builder-lib', 'templates', 'nsis');
+  const macro = (name) => {
+    const m = nsh.match(new RegExp(`!macro ${name}\\b[^\\n]*\\n([\\s\\S]*?)!macroend`));
+    expect(m, name).not.toBeNull();
+    return m[1];
+  };
+  const statements = (body) => body.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith(';'));
+
+  const makeOut = () => {
+    const out = makeTempDir();
+    const put = (rel, data = 'x') => {
+      fs.mkdirSync(path.dirname(path.join(out, rel)), { recursive: true });
+      fs.writeFileSync(path.join(out, rel), data);
+    };
+    put('OMSAT-C.exe');
+    put('locales/en-US.pak');
+    put('resources/app.asar');
+    put('resources/python-runtime/Scripts/python.exe');
+    put('resources/python-runtime/omsat-runtime-payload.zip');
+    put('resources/python-runtime/Lib/python311-stdlib.zip');
+    put('resources/python-runtime/Lib/site-packages/a$b.pth');
+    const list = ['I omsat-runtime-payload.zip', 'I Lib\\python311-stdlib.zip', 'I Lib\\site-packages\\a$b.pth',
+      'F Lib\\site-packages\\numpy\\__init__.py', 'D Lib\\site-packages\\numpy'];
+    put(`resources/python-runtime/${afterPack.ROLLBACK_LIST}`, Buffer.from(list.map((l) => `${l}\r\n`).join(''), 'utf16le'));
+    return { out, put };
+  };
+
+  it('afterPack lists every file of the build, plus the late elevate.exe, as NSIS-escaped checks', () => {
+    const { out } = makeOut();
+    const target = path.join(makeTempDir(), 'paths.nsh');
+    const paths = afterPack.writeInstallPathsInclude(out, target);
+    expect(paths).toEqual([
+      'locales\\en-US.pak',
+      'OMSAT-C.exe',
+      'resources\\app.asar',
+      'resources\\elevate.exe',
+      'resources\\python-runtime\\Lib\\python311-stdlib.zip',
+      'resources\\python-runtime\\Lib\\site-packages\\a$b.pth',
+      'resources\\python-runtime\\omsat-runtime-files.txt',
+      'resources\\python-runtime\\omsat-runtime-payload.zip',
+      'resources\\python-runtime\\Scripts\\python.exe',
+    ].sort());
+    const text = fs.readFileSync(target, 'utf8');
+    expect(text.charCodeAt(0)).toBe(0xfeff); // UTF-8 BOM: makensis reads it as UTF-8
+    const body = text.match(/!macro omsatInstallPathChecks\r\n([\s\S]*?)!macroend/)[1];
+    const lines = body.split('\r\n').filter(Boolean);
+    expect(lines).toHaveLength(paths.length);
+    expect(text).toContain(`!define OMSAT_INSTALL_PATHS_COUNT ${paths.length}`);
+    expect(lines).toContain('  !insertmacro omsatCheckInstallPath "resources\\python-runtime\\Lib\\site-packages\\a$$b.pth"');
+    expect(lines).toContain('  !insertmacro omsatCheckInstallPath "resources\\elevate.exe"');
+    expect(afterPack.installPathsNsh(['q"x']).split('\r\n')).toContain('  !insertmacro omsatCheckInstallPath "q$\\"x"');
+  });
+
+  it('afterPack fails the build if a file the rollback always deletes ("I" line) is not a checked path', () => {
+    const { out, put } = makeOut();
+    const list = ['I omsat-runtime-payload.zip', 'I Lib\\not-in-this-build.zip'];
+    put(`resources/python-runtime/${afterPack.ROLLBACK_LIST}`, Buffer.from(list.map((l) => `${l}\r\n`).join(''), 'utf16le'));
+    const target = path.join(makeTempDir(), 'paths.nsh');
+    expect(() => afterPack.writeInstallPathsInclude(out, target)).toThrow(/not-in-this-build\.zip.*not a file of this build/);
+    expect(fs.existsSync(target)).toBe(false);
+  });
+
+  it('the afterPack hook writes the include for every NSIS build, after packing, and only then', () => {
+    const { out } = makeOut();
+    const target = path.join(makeTempDir(), 'paths.nsh');
+    const win = { electronPlatformName: 'win32', appOutDir: out, targets: [{ name: 'nsis' }] };
+    expect(afterPack.runAfterPack({ ...win, targets: [{ name: 'dir' }] }, () => {}, target)).toBe(false);
+    expect(fs.existsSync(target)).toBe(false);
+    const order = [];
+    expect(afterPack.runAfterPack(win, () => order.push(fs.existsSync(target)), target)).toBe(true);
+    expect(order).toEqual([false]); // packed first, include written after
+    expect(fs.readFileSync(target, 'utf8')).toContain('!macro omsatInstallPathChecks');
+    // The hook electron-builder calls is runAfterPack with the real target,
+    // which installer.nsh includes from the build resources folder.
+    const src = fs.readFileSync(path.join(APP_DIR, 'build', 'afterPack.js'), 'utf8');
+    expect(src).toMatch(/async function afterPack\(context\) \{\s*runAfterPack\(context\);\s*\}/);
+    expect(path.dirname(afterPack.INSTALL_PATHS_NSH)).toBe(path.join(APP_DIR, 'build'));
+    expect(nsh).toContain(`!include "\${PROJECT_DIR}\\build\\${path.basename(afterPack.INSTALL_PATHS_NSH)}"`);
+    // Generated per build, never committed.
+    expect(fs.readFileSync(path.join(APP_DIR, '..', '.gitignore'), 'utf8')).toMatch(/^build\/$/m);
+  });
+
+  it('the preflight checks every generated path, the uninstaller, and quits with exit 2 before writing', () => {
+    expect(statements(macro('omsatCheckInstallPath'))).toEqual([
+      '${If} ${FileExists} "$INSTDIR\\${REL}"', 'StrCpy $R9 "${REL}"', '${EndIf}',
+    ]);
+    const pre = statements(macro('omsatInstallDirPreflight'));
+    expect(pre.slice(0, 3)).toEqual(['Push $R9', 'StrCpy $R9 ""', '!insertmacro omsatInstallPathChecks']);
+    expect(pre.slice(-1)).toEqual(['Pop $R9']);
+    const body = macro('omsatInstallDirPreflight');
+    expect(body).toContain('${If} ${FileExists} "$INSTDIR\\${UNINSTALL_FILENAME}"');
+    expect(body).toMatch(/\$\{If\} \$R9 != ""\s*MessageBox MB_OK\|MB_ICONSTOP "[^"\n]*already contains OMSAT-C files \(\$INSTDIR\\\$R9\)[^"\n]*Choose an empty folder, or uninstall OMSAT-C first[^"\n]*Nothing in that folder was changed\." \/SD IDOK\s*SetErrorLevel 2\s*Quit\s*\$\{EndIf\}\s*Pop \$R9/);
+  });
+
+  it('the preflight runs after the previous version is uninstalled and before any file is written', () => {
+    // Per-user (and per-machine without a per-user copy): in customUnInstallCheck.
+    expect(statements(macro('customUnInstallCheck'))).toEqual([
+      '!insertmacro omsatUninstallResult', '${If} $installMode != "all"', '!insertmacro omsatInstallDirPreflight', '${EndIf}',
+    ]);
+    // All users: the per-user copy is uninstalled second, so the check comes after that.
+    expect(statements(macro('customUnInstallCheckCurrentUser'))).toEqual([
+      '!insertmacro omsatUninstallResult', '!insertmacro omsatInstallDirPreflight',
+    ]);
+    // electron-builder's own result checks, which these macros replace, are kept.
+    const util = fs.readFileSync(path.join(TEMPLATES, 'include', 'installUtil.nsh'), 'utf8');
+    const handle = util.match(/Function handleUninstallResult([\s\S]*?)FunctionEnd/)[1];
+    expect(handle).toMatch(/!ifmacrodef customUnInstallCheck\s*!insertmacro customUnInstallCheck\s*Return/);
+    expect(handle).toMatch(/!ifmacrodef customUnInstallCheckCurrentUser\s*!insertmacro customUnInstallCheckCurrentUser\s*Return/);
+    const result = macro('omsatUninstallResult');
+    for (const s of ['DetailPrint `Uninstall was not successful. Not able to launch uninstaller!`',
+      'MessageBox MB_OK|MB_ICONEXCLAMATION "$(uninstallFailed): $R0"',
+      'DetailPrint `Uninstall was not successful. Uninstaller error code: $R0.`']) {
+      expect(handle).toContain(s);
+      expect(result).toContain(s);
+    }
+    expect(statements(result)).toEqual([
+      '${If} ${Errors}', 'DetailPrint `Uninstall was not successful. Not able to launch uninstaller!`',
+      '${ElseIf} $R0 != 0', 'MessageBox MB_OK|MB_ICONEXCLAMATION "$(uninstallFailed): $R0"',
+      'DetailPrint `Uninstall was not successful. Uninstaller error code: $R0.`', 'SetErrorLevel 2', 'Quit', '${EndIf}',
+    ]);
+    // Order in electron-builder's install section: uninstall + check, then
+    // the first write into $INSTDIR (the app archive, the pre-compressed
+    // files, the uninstaller), then customInstall.
+    const section = fs.readFileSync(path.join(TEMPLATES, 'installSection.nsh'), 'utf8');
+    const at = (s) => { const i = section.indexOf(s); expect(i, s).toBeGreaterThan(-1); return i; };
+    expect(at('!insertmacro handleUninstallResult SHELL_CONTEXT')).toBeLessThan(at('SetOutPath $INSTDIR'));
+    expect(at('!insertmacro handleUninstallResult HKEY_CURRENT_USER')).toBeLessThan(at('SetOutPath $INSTDIR'));
+    expect(at('SetOutPath $INSTDIR')).toBeLessThan(at('!insertmacro installApplicationFiles'));
+    expect(at('!insertmacro installApplicationFiles')).toBeLessThan(at('!insertmacro customInstall'));
+    expect(section.slice(0, at('!insertmacro handleUninstallResult SHELL_CONTEXT'))).not.toMatch(/^\s*File (?!\/oname=\$PLUGINSDIR\\)|CopyFiles|SetOutPath \$INSTDIR/m);
+    const installer = fs.readFileSync(path.join(TEMPLATES, 'include', 'installer.nsh'), 'utf8');
+    const files = installer.match(/!macro installApplicationFiles([\s\S]*?)!macroend/)[1];
+    expect(files).toContain('!insertmacro extractEmbeddedAppPackage');
+    expect(files).toContain('File "/oname=${UNINSTALL_FILENAME}" "${UNINSTALLER_OUT_FILE}"');
+  });
+
+  it('the rollback removes app-archive files only from a completed copy ($PLUGINSDIR\\7z-out exists)', () => {
+    // extractAppPackage.nsh's last-resort path deletes 7z-out and extracts in
+    // place ignoring errors; then the rollback leaves the app files alone.
+    const failure = macro('customInstall').match(/\$\{If\} \$0 != "0"([\s\S]*?)SetErrorLevel 2\s*Abort /)[1];
+    expect(failure).toMatch(/\$\{If\} \$\{FileExists\} "\$PLUGINSDIR\\7z-out\\\*\.\*"\s*Push ""\s*Call omsatRemoveCopied/);
+    const extract = fs.readFileSync(path.join(TEMPLATES, 'include', 'extractAppPackage.nsh'), 'utf8');
+    expect(extract).toMatch(/RMDir \/r "\$PLUGINSDIR\\7z-out"\s*Nsis7z::Extract/);
+  });
+});

@@ -151,7 +151,12 @@ too: nothing is deleted recursively, and the runtime files are removed by
 the list `python-runtime/omsat-runtime-files.txt` that the pack step
 writes - the files the unpack step creates only when its ownership marker
 `omsat-payload-owned.json` holds the token of this installer run) and the
-installer exits with code 2. The unpack step never writes over anything:
+installer exits with code 2. Before it writes anything into the install
+folder (and after uninstalling a previous version), the installer checks
+that none of the files it writes there exists - every file of the app, the
+`.zip` files embedded beside its archive, the uninstaller - and otherwise
+exits 2 having written nothing, so the files the rollback removes are always
+its own. The unpack step never writes over anything either:
 before writing, it checks that none of the paths it would create exists
 (a leftover copy of OMSAT-C, for example) and otherwise exits 4 having
 written nothing - the installer then says the folder already contains

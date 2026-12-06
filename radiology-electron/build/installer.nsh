@@ -119,10 +119,19 @@ FunctionEnd
 ; at Documents). It does not run the just-written uninstaller either: that
 ; ends in RMDir /r $INSTDIR (electron-builder uninstaller.nsh). Nothing here
 ; deletes a directory recursively, and nothing deletes a file this install
-; did not write - resources\python-runtime included. Removed: the registry
-; entries and shortcuts the install section wrote; the files the installer
-; itself embedded outside the app archive ("I" lines of the build-time list
-; python-runtime\omsat-runtime-files.txt, runtime_payload.py ROLLBACK_LIST);
+; did not write - resources\python-runtime included. Ownership is proven
+; before anything is written: right after the previous version is
+; uninstalled, and before installApplicationFiles writes its first file,
+; omsatInstallDirPreflight (customUnInstallCheck below) checks every path
+; the installer writes into $INSTDIR before customInstall (generated per
+; build by build/afterPack.js) and quits with exit code 2, having written
+; nothing, if one exists. A file it then cannot write (NSIS lets a File or
+; CopyFiles failure be skipped) is simply absent, so every file at one of
+; those paths when the rollback runs is this run's own. Removed: the
+; registry entries and shortcuts the install section wrote; the files the
+; installer itself embedded outside the app archive ("I" lines of the
+; build-time list python-runtime\omsat-runtime-files.txt, runtime_payload.py
+; ROLLBACK_LIST; afterPack fails the build unless each is a checked path);
 ; the unpack's files and directories ("F"/"D" lines) ONLY if the unpacker's
 ; ownership marker holds this run's token ($PLUGINSDIR, passed as
 ; --owner-token): the unpacker writes it only after checking that none of
@@ -150,6 +159,74 @@ FunctionEnd
 !define OMSAT_ROLLBACK_LIST "omsat-runtime-files.txt"
 ; runtime_payload.py OWNED_MARKER (written by unpack once its preflight passed)
 !define OMSAT_OWNED_MARKER "omsat-payload-owned.json"
+
+;----------------------------------------------------------------------
+; Install-folder preflight. electron-builder's install section uninstalls
+; the previous version (uninstallOldVersion; its uninstaller ends in
+; RMDir /r of that install folder), calls handleUninstallResult, and only
+; then writes into $INSTDIR (installApplicationFiles: the app archive via
+; $PLUGINSDIR\7z-out and CopyFiles, then each pre-compressed file with
+; File, then the uninstaller). handleUninstallResult inserts
+; customUnInstallCheck (and, for an all-users install, which then also
+; uninstalls a per-user copy, customUnInstallCheckCurrentUser) in place of
+; its default checks, so both macros repeat those checks
+; (omsatUninstallResult) and the last one to run checks the folder.
+; build/afterPack.js writes this include for every NSIS build: macro
+; omsatInstallPathChecks, one omsatCheckInstallPath line per file the app
+; archive or a pre-compressed file puts into $INSTDIR.
+!include "${PROJECT_DIR}\build\omsat-install-paths.generated.nsh"
+
+!macro omsatCheckInstallPath REL
+  ${If} ${FileExists} "$INSTDIR\${REL}"
+    StrCpy $R9 "${REL}"
+  ${EndIf}
+!macroend
+
+!macro omsatInstallDirPreflight
+  Push $R9
+  StrCpy $R9 ""
+  !insertmacro omsatInstallPathChecks
+  ${If} ${FileExists} "$INSTDIR\${UNINSTALL_FILENAME}"
+    StrCpy $R9 "${UNINSTALL_FILENAME}"
+  ${EndIf}
+  !ifdef UNINSTALLER_ICON
+    ${If} ${FileExists} "$INSTDIR\uninstallerIcon.ico"
+      StrCpy $R9 "uninstallerIcon.ico"
+    ${EndIf}
+  !endif
+  ${If} $R9 != ""
+    MessageBox MB_OK|MB_ICONSTOP "OMSAT-C could not be installed: the installation folder already contains OMSAT-C files ($INSTDIR\$R9).$\r$\nChoose an empty folder, or uninstall OMSAT-C first, then run the installer again. Nothing in that folder was changed." /SD IDOK
+    SetErrorLevel 2
+    Quit
+  ${EndIf}
+  Pop $R9
+!macroend
+
+; electron-builder's own handleUninstallResult checks (installUtil.nsh),
+; which a customUnInstallCheck macro replaces: an uninstaller that could not
+; be started is only reported; one that failed stops the install.
+!macro omsatUninstallResult
+  ${If} ${Errors}
+    DetailPrint `Uninstall was not successful. Not able to launch uninstaller!`
+  ${ElseIf} $R0 != 0
+    MessageBox MB_OK|MB_ICONEXCLAMATION "$(uninstallFailed): $R0"
+    DetailPrint `Uninstall was not successful. Uninstaller error code: $R0.`
+    SetErrorLevel 2
+    Quit
+  ${EndIf}
+!macroend
+
+!macro customUnInstallCheck
+  !insertmacro omsatUninstallResult
+  ${If} $installMode != "all"
+    !insertmacro omsatInstallDirPreflight
+  ${EndIf}
+!macroend
+
+!macro customUnInstallCheckCurrentUser
+  !insertmacro omsatUninstallResult
+  !insertmacro omsatInstallDirPreflight
+!macroend
 
 ; omsatRemoveListed: remove what ROLLBACK_LIST names, paths relative to the
 ; runtime root: "I <path>" (written by the installer itself): Delete, always;
