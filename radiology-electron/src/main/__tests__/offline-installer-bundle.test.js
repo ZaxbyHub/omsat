@@ -650,11 +650,11 @@ describe('install-speed: install-folder preflight (no file the installer did not
       '${If} ${FileExists} "$INSTDIR\\${REL}"', 'StrCpy $R9 "${REL}"', '${EndIf}',
     ]);
     const pre = statements(macro('omsatInstallDirPreflight'));
-    expect(pre.slice(0, 3)).toEqual(['Push $R9', 'StrCpy $R9 ""', '!insertmacro omsatInstallPathChecks']);
-    expect(pre.slice(-1)).toEqual(['Pop $R9']);
+    expect(pre.slice(0, 4)).toEqual(['Push $R9', 'Push $R8', 'StrCpy $R9 ""', '!insertmacro omsatInstallPathChecks']);
+    expect(pre.slice(-3)).toEqual(['!insertmacro omsatRecordOutsidePaths', 'Pop $R8', 'Pop $R9']);
     const body = macro('omsatInstallDirPreflight');
     expect(body).toContain('${If} ${FileExists} "$INSTDIR\\${UNINSTALL_FILENAME}"');
-    expect(body).toMatch(/\$\{If\} \$R9 != ""\s*MessageBox MB_OK\|MB_ICONSTOP "[^"\n]*already contains OMSAT-C files \(\$INSTDIR\\\$R9\)[^"\n]*Choose an empty folder, or uninstall OMSAT-C first[^"\n]*Nothing in that folder was changed\." \/SD IDOK\s*SetErrorLevel 2\s*Quit\s*\$\{EndIf\}\s*Pop \$R9/);
+    expect(body).toMatch(/\$\{If\} \$R9 != ""\s*MessageBox MB_OK\|MB_ICONSTOP "[^"\n]*already contains OMSAT-C files \(\$INSTDIR\\\$R9\)[^"\n]*Choose an empty folder, or uninstall OMSAT-C first[^"\n]*Nothing in that folder was changed\." \/SD IDOK\s*SetErrorLevel 2\s*Quit\s*\$\{EndIf\}\s*!insertmacro omsatRecordOutsidePaths\s*Pop \$R8\s*Pop \$R9/);
   });
 
   it('the preflight runs after the previous version is uninstalled and before any file is written', () => {
@@ -706,5 +706,177 @@ describe('install-speed: install-folder preflight (no file the installer did not
     expect(failure).toMatch(/\$\{If\} \$\{FileExists\} "\$PLUGINSDIR\\7z-out\\\*\.\*"\s*Push ""\s*Call omsatRemoveCopied/);
     const extract = fs.readFileSync(path.join(TEMPLATES, 'include', 'extractAppPackage.nsh'), 'utf8');
     expect(extract).toMatch(/RMDir \/r "\$PLUGINSDIR\\7z-out"\s*Nsis7z::Extract/);
+  });
+});
+
+/**
+ * Review round 4 (critic, PR #84): the rollback deleted the desktop and
+ * start-menu shortcuts, the start-menu folder, the registry keys and the
+ * installer copy kept for updates unconditionally, so a pre-existing one that
+ * this run did not write (e.g. a desktop link kept with
+ * --no-desktop-shortcut, or a deny-write installer copy CopyFiles /SILENT
+ * could not overwrite) was removed by a failed install. The preflight now
+ * records which of them existed, and the rollback removes only the others.
+ */
+describe('install-speed: rollback outside the install folder (only what this run created)', () => {
+  const nsh = fs.readFileSync(path.join(APP_DIR, 'build', 'installer.nsh'), 'utf8');
+  const TEMPLATES = path.join(APP_DIR, 'node_modules', 'app-builder-lib', 'templates', 'nsis');
+  const macro = (name) => {
+    const m = nsh.match(new RegExp(`!macro ${name}\\b[^\\n]*\\n([\\s\\S]*?)!macroend`));
+    expect(m, name).not.toBeNull();
+    return m[1];
+  };
+  const statements = (body) => body.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith(';'));
+  const failure = () => macro('customInstall').match(/\$\{If\} \$0 != "0"([\s\S]*?)SetErrorLevel 2\s*Abort /)[1];
+
+  // Every statement of a block, with the ${If}/${AndIf} conditions and
+  // !ifdef lines that enclose it (an ${Else} branch keeps only "${Else}").
+  const withGuards = (body) => {
+    const stack = [];
+    const out = [];
+    for (const s of statements(body)) {
+      if (/^\$\{If(Not)?\} /.test(s) || /^!ifn?def /.test(s)) stack.push([s]);
+      else if (/^\$\{(AndIf|OrIf)\} /.test(s)) stack[stack.length - 1].push(s);
+      else if (/^\$\{(Else|ElseIf)\b/.test(s) || s === '!else') stack[stack.length - 1] = [s];
+      else if (s === '${EndIf}' || s === '!endif') stack.pop();
+      else out.push({ s, guards: stack.flat() });
+    }
+    expect(stack).toEqual([]);
+    return out;
+  };
+
+  const RECORDED = {
+    omsatHadDesktopLink: '!insertmacro omsatRecordPath $omsatHadDesktopLink "$newDesktopLink"',
+    omsatHadStartMenuLink: '!insertmacro omsatRecordPath $omsatHadStartMenuLink "$newStartMenuLink"',
+    omsatHadMenuDir: '!insertmacro omsatRecordPath $omsatHadMenuDir "$SMPROGRAMS\\${MENU_FILENAME}"',
+    omsatHadUninstallKey: '!insertmacro omsatRecordRegKey $omsatHadUninstallKey "${UNINSTALL_REGISTRY_KEY}"',
+    omsatHadUninstallKey2: '!insertmacro omsatRecordRegKey $omsatHadUninstallKey2 "${UNINSTALL_REGISTRY_KEY_2}"',
+    omsatHadInstallKey: '!insertmacro omsatRecordRegKey $omsatHadInstallKey "${INSTALL_REGISTRY_KEY}"',
+    omsatHadStoreFile: '!insertmacro omsatRecordPath $omsatHadStoreFile "$LOCALAPPDATA\\${APP_INSTALLER_STORE_FILE}"',
+    omsatHadStoreDir: '!insertmacro omsatRecordPath $omsatHadStoreDir "$LOCALAPPDATA\\${APP_INSTALLER_STORE_FILE}\\.."',
+  };
+
+  it('records "0" only when Windows reports the path or key absent (anything else counts as existing)', () => {
+    expect(statements(macro('omsatRecordPath'))).toEqual([
+      'StrCpy $R9 "${PATH}"',
+      "System::Call 'kernel32::GetFileAttributesW(w R9) i .R9 ?e'",
+      'Pop $R8',
+      'StrCpy ${VAR} "1"',
+      '${If} $R9 = -1', '${If} $R8 = 2', '${OrIf} $R8 = 3', 'StrCpy ${VAR} "0"', '${EndIf}', '${EndIf}',
+    ]);
+    expect(statements(macro('omsatRecordRegKey'))).toEqual([
+      'StrCpy ${VAR} "1"', 'ClearErrors', 'EnumRegKey $R9 SHELL_CONTEXT "${KEY}" 0',
+      '${If} ${Errors}', 'StrCpy ${VAR} "0"', '${EndIf}', 'ClearErrors',
+    ]);
+    // $R8 and $R9 are the only registers the recording uses, and the
+    // preflight saves and restores both.
+    const pre = statements(macro('omsatInstallDirPreflight'));
+    expect(pre.slice(0, 2)).toEqual(['Push $R9', 'Push $R8']);
+    expect(pre.slice(-3)).toEqual(['!insertmacro omsatRecordOutsidePaths', 'Pop $R8', 'Pop $R9']);
+  });
+
+  it('records every path the rollback can remove outside $INSTDIR, in the per-user context for the installer copy', () => {
+    expect(statements(macro('omsatRecordOutsidePaths'))).toEqual([
+      RECORDED.omsatHadDesktopLink,
+      RECORDED.omsatHadStartMenuLink,
+      '!ifdef MENU_FILENAME', RECORDED.omsatHadMenuDir, '!endif',
+      RECORDED.omsatHadUninstallKey,
+      '!ifdef UNINSTALL_REGISTRY_KEY_2', RECORDED.omsatHadUninstallKey2, '!endif',
+      RECORDED.omsatHadInstallKey,
+      '!ifdef APP_INSTALLER_STORE_FILE',
+      '${If} $installMode == "all"', 'SetShellVarContext current', '${EndIf}',
+      RECORDED.omsatHadStoreFile,
+      RECORDED.omsatHadStoreDir,
+      '${If} $installMode == "all"', 'SetShellVarContext all', '${EndIf}',
+      '!endif',
+    ]);
+    for (const v of Object.keys(RECORDED)) {
+      expect(nsh.match(new RegExp(`^\\s*Var /GLOBAL ${v}\\r?$`, 'gm')), v).toHaveLength(1);
+      // Set only by the recording macros, never anywhere else.
+      expect(nsh.match(new RegExp(`StrCpy \\$${v}\\b`, 'g')), v).toBeNull();
+    }
+  });
+
+  it('the rollback removes a path outside $INSTDIR only when the preflight recorded it absent ("0")', () => {
+    const G = (v) => `\${If} $${v} == "0"`;
+    const expected = {
+      'WinShell::UninstAppUserModelId "${APP_ID}"': [G('omsatHadDesktopLink'), '${AndIf} $omsatHadStartMenuLink == "0"'],
+      'WinShell::UninstShortcut "$newStartMenuLink"': [G('omsatHadStartMenuLink')],
+      'Delete "$newStartMenuLink"': [G('omsatHadStartMenuLink')],
+      'WinShell::UninstShortcut "$newDesktopLink"': [G('omsatHadDesktopLink')],
+      'Delete "$newDesktopLink"': [G('omsatHadDesktopLink')],
+      'RMDir "$SMPROGRAMS\\${MENU_FILENAME}"': ['!ifdef MENU_FILENAME', G('omsatHadMenuDir')],
+      'DeleteRegKey SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}"': [G('omsatHadUninstallKey')],
+      'DeleteRegKey SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY_2}"': ['!ifdef UNINSTALL_REGISTRY_KEY_2', G('omsatHadUninstallKey2')],
+      'DeleteRegKey SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}"': [G('omsatHadInstallKey')],
+      'Delete "$LOCALAPPDATA\\${APP_INSTALLER_STORE_FILE}"': ['!ifdef APP_INSTALLER_STORE_FILE', G('omsatHadStoreFile')],
+      'RMDir "$1"': ['!ifdef APP_INSTALLER_STORE_FILE', G('omsatHadStoreDir')],
+      // Inside $INSTDIR (covered by the install-folder preflight).
+      'Call omsatRemoveListed': [],
+      'Call omsatRemoveCopied': ['${If} ${FileExists} "$PLUGINSDIR\\7z-out\\*.*"'],
+      'Delete "$INSTDIR\\${UNINSTALL_FILENAME}"': [],
+      'Delete "$INSTDIR\\uninstallerIcon.ico"': ['!ifdef UNINSTALLER_ICON'],
+      'RMDir "$INSTDIR"': [],
+    };
+    const changing = /^(Delete|RMDir|DeleteRegKey|DeleteRegValue|WinShell::Uninst|Call omsatRemove|Rename|CopyFiles|Write)/;
+    const destructive = withGuards(failure()).filter(({ s }) => changing.test(s));
+    expect(destructive).toHaveLength(Object.keys(expected).length); // no statement twice
+    expect(Object.fromEntries(destructive.map(({ s, guards }) => [s, guards]))).toEqual(expected);
+    // The store folder is the parent of the store file, worked out under the
+    // same guard.
+    const parent = withGuards(failure()).find(({ s }) => s.startsWith('${GetParent} '));
+    expect(parent).toEqual({
+      s: '${GetParent} "$LOCALAPPDATA\\${APP_INSTALLER_STORE_FILE}" $1',
+      guards: ['!ifdef APP_INSTALLER_STORE_FILE', G('omsatHadStoreDir')],
+    });
+    // Every guard variable is one the preflight records; the start-menu
+    // folder no longer comes from the registry (which may predate this run).
+    for (const v of failure().match(/\$omsatHad\w+/g)) expect(Object.keys(RECORDED)).toContain(v.slice(1));
+    expect(failure()).not.toMatch(/ReadRegStr[^\n]*MenuDirectory/);
+    expect(failure()).not.toMatch(/\$omsatHad\w+ (!=|S==|==) "1"/);
+  });
+
+  it('electron-builder writes those paths only after the preflight, and the old uninstaller removes its own first', () => {
+    const section = fs.readFileSync(path.join(TEMPLATES, 'installSection.nsh'), 'utf8');
+    const at = (s) => { const i = section.indexOf(s); expect(i, s).toBeGreaterThan(-1); return i; };
+    // $newDesktopLink / $newStartMenuLink are set before the preflight runs.
+    expect(at('!insertmacro setLinkVars')).toBeLessThan(at('!insertmacro uninstallOldVersion SHELL_CONTEXT'));
+    expect(at('!insertmacro uninstallOldVersion SHELL_CONTEXT')).toBeLessThan(at('!insertmacro handleUninstallResult SHELL_CONTEXT'));
+    const last = at('!insertmacro handleUninstallResult HKEY_CURRENT_USER');
+    for (const s of ['!insertmacro installApplicationFiles', '!insertmacro registryAddInstallInfo',
+      '!insertmacro addStartMenuLink', '!insertmacro addDesktopLink', '!insertmacro customInstall']) {
+      expect(at(s), s).toBeGreaterThan(last);
+    }
+    const common = fs.readFileSync(path.join(TEMPLATES, 'common.nsh'), 'utf8');
+    const links = common.match(/!macro setLinkVars([\s\S]*?)!macroend/)[1];
+    expect(links).toContain('StrCpy $newDesktopLink "$DESKTOP\\${SHORTCUT_NAME}.lnk"');
+    expect(links).toMatch(/StrCpy \$newStartMenuLink "\$SMPROGRAMS\\\$\{MENU_FILENAME\}\\\$\{SHORTCUT_NAME\}\.lnk"\s*!else\s*StrCpy \$newStartMenuLink "\$SMPROGRAMS\\\$\{SHORTCUT_NAME\}\.lnk"/);
+    const installer = fs.readFileSync(path.join(TEMPLATES, 'include', 'installer.nsh'), 'utf8');
+    // The installer copy: per-user context, CreateDirectory + CopyFiles /SILENT.
+    const files = installer.match(/!macro installApplicationFiles([\s\S]*?)!macroend/)[1];
+    expect(files).toMatch(/SetShellVarContext current\s*\$\{endif\}\s*!insertmacro copyFile "\$EXEPATH" "\$LOCALAPPDATA\\\$\{APP_INSTALLER_STORE_FILE\}"/);
+    // The registry: only the two keys the preflight records (_2 is read and
+    // deleted by electron-builder, never written).
+    const reg = installer.match(/!macro registryAddInstallInfo([\s\S]*?)!macroend/)[1];
+    expect(new Set(reg.match(/WriteReg\w+ SHELL_CONTEXT "\$\{\w+\}"/g).map((w) => w.split(' ')[2])))
+      .toEqual(new Set(['"${INSTALL_REGISTRY_KEY}"', '"${UNINSTALL_REGISTRY_KEY}"']));
+    // Shortcuts: created only by addStartMenuLink / addDesktopLink, at the
+    // recorded paths.
+    for (const m of ['addStartMenuLink', 'addDesktopLink']) {
+      const body = installer.match(new RegExp(`!macro ${m}\\b([\\s\\S]*?)!macroend`))[1];
+      for (const c of body.match(/CreateShortCut "[^"]+"/g)) {
+        expect(['CreateShortCut "$newStartMenuLink"', 'CreateShortCut "$newDesktopLink"']).toContain(c);
+      }
+    }
+    // On an upgrade the previous version's uninstaller (run before the
+    // preflight) deletes its shortcuts and all three keys, so a failed
+    // upgrade still removes what this run wrote. It never deletes the
+    // installer copy, which therefore normally exists already and is left.
+    const uninst = fs.readFileSync(path.join(TEMPLATES, 'uninstaller.nsh'), 'utf8');
+    for (const s of ['Delete "$oldDesktopLink"', 'Delete "$oldStartMenuLink"',
+      'DeleteRegKey SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}"', 'DeleteRegKey SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}"']) {
+      expect(uninst).toContain(s);
+    }
+    expect(uninst).not.toContain('APP_INSTALLER_STORE_FILE');
   });
 });

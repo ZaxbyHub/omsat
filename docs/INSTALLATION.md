@@ -287,7 +287,9 @@ runtime (parallel)...` while it runs.
 
 If the Python runtime cannot be unpacked (for example the disk is full or
 security software blocks a file), the installer removes what it installed -
-the files it copied, its shortcuts and its uninstall entry - shows an error,
+the files it copied, and the shortcuts, uninstall entry and installer copy
+it created (a shortcut, registry entry or installer copy that existed
+before the install is left as it was) - shows an error,
 and a silent install (`/S`) exits with code 2, so a partly unpacked runtime
 is never left in place. Only those files are removed: if the installation
 folder already held other files (for example `/D=` pointed at an existing

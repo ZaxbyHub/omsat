@@ -127,8 +127,12 @@ FunctionEnd
 ; build by build/afterPack.js) and quits with exit code 2, having written
 ; nothing, if one exists. A file it then cannot write (NSIS lets a File or
 ; CopyFiles failure be skipped) is simply absent, so every file at one of
-; those paths when the rollback runs is this run's own. Removed: the
-; registry entries and shortcuts the install section wrote; the files the
+; those paths when the rollback runs is this run's own. The same preflight
+; records (omsatRecordOutsidePaths) whether each path outside $INSTDIR that
+; the rollback can remove already existed: the shortcuts, the start-menu
+; folder, the three registry keys and the installer copy kept for updates
+; with its folder. Removed: those of them that did not exist before this
+; run (one that did is left, even if this run overwrote it); the files the
 ; installer itself embedded outside the app archive ("I" lines of the
 ; build-time list python-runtime\omsat-runtime-files.txt, runtime_payload.py
 ; ROLLBACK_LIST; afterPack fails the build unless each is a checked path);
@@ -140,7 +144,7 @@ FunctionEnd
 ; app archive placed, listed from electron-builder's extraction folder
 ; $PLUGINSDIR\7z-out (extractAppPackage.nsh copies it into $INSTDIR;
 ; omsatRemoveCopied); directories only if that left them empty; the
-; uninstaller and the installer copy kept for updates. $INSTDIR itself is
+; uninstaller. $INSTDIR itself is
 ; removed only if empty. If nsExec's timeout ended the unpacker, its workers
 ; notice (their stdin pipe from it closes) and exit; the rollback waits a few
 ; seconds for that.
@@ -182,8 +186,88 @@ FunctionEnd
   ${EndIf}
 !macroend
 
+; Paths outside $INSTDIR that the rollback (customInstall) can remove or
+; change. The preflight records, before electron-builder writes any of
+; them, whether each one already existed: "0" = Windows reported it absent,
+; so whatever is there when the rollback runs was put there by this run;
+; "1" = it existed, or its state could not be read. The rollback removes a
+; path only when its variable is "0", so an empty variable (no preflight
+; ran) also leaves it. On an upgrade the previous version's uninstaller has
+; already run by then (uninstallOldVersion comes first) and removed its
+; shortcuts and registry keys, so those count as absent and a failed
+; upgrade still removes the ones this run wrote.
+Var /GLOBAL omsatHadDesktopLink
+Var /GLOBAL omsatHadStartMenuLink
+!ifdef MENU_FILENAME
+  Var /GLOBAL omsatHadMenuDir
+!endif
+Var /GLOBAL omsatHadUninstallKey
+!ifdef UNINSTALL_REGISTRY_KEY_2
+  Var /GLOBAL omsatHadUninstallKey2
+!endif
+Var /GLOBAL omsatHadInstallKey
+!ifdef APP_INSTALLER_STORE_FILE
+  Var /GLOBAL omsatHadStoreFile
+  Var /GLOBAL omsatHadStoreDir
+!endif
+
+; VAR = "0" only if GetFileAttributesW fails with ERROR_FILE_NOT_FOUND (2)
+; or ERROR_PATH_NOT_FOUND (3); any other result (including access denied)
+; means "1". Works for files and directories alike. Uses $R8 and $R9.
+!macro omsatRecordPath VAR PATH
+  StrCpy $R9 "${PATH}"
+  System::Call 'kernel32::GetFileAttributesW(w R9) i .R9 ?e'
+  Pop $R8
+  StrCpy ${VAR} "1"
+  ${If} $R9 = -1
+    ${If} $R8 = 2
+    ${OrIf} $R8 = 3
+      StrCpy ${VAR} "0"
+    ${EndIf}
+  ${EndIf}
+!macroend
+
+; VAR = "0" only if the key cannot be opened (EnumRegKey sets the error
+; flag). DeleteRegKey opens a key the same way before deleting it, so a key
+; that exists but cannot be opened would not be deleted either. Uses $R9.
+!macro omsatRecordRegKey VAR KEY
+  StrCpy ${VAR} "1"
+  ClearErrors
+  EnumRegKey $R9 SHELL_CONTEXT "${KEY}" 0
+  ${If} ${Errors}
+    StrCpy ${VAR} "0"
+  ${EndIf}
+  ClearErrors
+!macroend
+
+!macro omsatRecordOutsidePaths
+  !insertmacro omsatRecordPath $omsatHadDesktopLink "$newDesktopLink"
+  !insertmacro omsatRecordPath $omsatHadStartMenuLink "$newStartMenuLink"
+  !ifdef MENU_FILENAME
+    !insertmacro omsatRecordPath $omsatHadMenuDir "$SMPROGRAMS\${MENU_FILENAME}"
+  !endif
+  !insertmacro omsatRecordRegKey $omsatHadUninstallKey "${UNINSTALL_REGISTRY_KEY}"
+  !ifdef UNINSTALL_REGISTRY_KEY_2
+    !insertmacro omsatRecordRegKey $omsatHadUninstallKey2 "${UNINSTALL_REGISTRY_KEY_2}"
+  !endif
+  !insertmacro omsatRecordRegKey $omsatHadInstallKey "${INSTALL_REGISTRY_KEY}"
+  !ifdef APP_INSTALLER_STORE_FILE
+    ; installApplicationFiles copies the installer there in the per-user
+    ; context (installSection.nsh / installUtil.nsh copyFile).
+    ${If} $installMode == "all"
+      SetShellVarContext current
+    ${EndIf}
+    !insertmacro omsatRecordPath $omsatHadStoreFile "$LOCALAPPDATA\${APP_INSTALLER_STORE_FILE}"
+    !insertmacro omsatRecordPath $omsatHadStoreDir "$LOCALAPPDATA\${APP_INSTALLER_STORE_FILE}\.."
+    ${If} $installMode == "all"
+      SetShellVarContext all
+    ${EndIf}
+  !endif
+!macroend
+
 !macro omsatInstallDirPreflight
   Push $R9
+  Push $R8
   StrCpy $R9 ""
   !insertmacro omsatInstallPathChecks
   ${If} ${FileExists} "$INSTDIR\${UNINSTALL_FILENAME}"
@@ -199,6 +283,8 @@ FunctionEnd
     SetErrorLevel 2
     Quit
   ${EndIf}
+  !insertmacro omsatRecordOutsidePaths
+  Pop $R8
   Pop $R9
 !macroend
 
@@ -332,21 +418,36 @@ FunctionEnd
     ; would keep RMDir from removing it.
     SetOutPath "$TEMP"
     ; Registry entries and shortcuts: the same keys and links the
-    ; uninstall section deletes.
-    ReadRegStr $1 SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}" MenuDirectory
-    WinShell::UninstAppUserModelId "${APP_ID}"
-    WinShell::UninstShortcut "$newStartMenuLink"
-    WinShell::UninstShortcut "$newDesktopLink"
-    Delete "$newDesktopLink"
-    Delete "$newStartMenuLink"
-    ${If} $1 != ""
-      RMDir "$SMPROGRAMS\$1"
+    ; uninstall section deletes, but only those the preflight found absent
+    ; (omsatRecordOutsidePaths); one that existed before this run is left.
+    ${If} $omsatHadDesktopLink == "0"
+    ${AndIf} $omsatHadStartMenuLink == "0"
+      WinShell::UninstAppUserModelId "${APP_ID}"
     ${EndIf}
-    DeleteRegKey SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}"
-    !ifdef UNINSTALL_REGISTRY_KEY_2
-      DeleteRegKey SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY_2}"
+    ${If} $omsatHadStartMenuLink == "0"
+      WinShell::UninstShortcut "$newStartMenuLink"
+      Delete "$newStartMenuLink"
+    ${EndIf}
+    ${If} $omsatHadDesktopLink == "0"
+      WinShell::UninstShortcut "$newDesktopLink"
+      Delete "$newDesktopLink"
+    ${EndIf}
+    !ifdef MENU_FILENAME
+      ${If} $omsatHadMenuDir == "0"
+        RMDir "$SMPROGRAMS\${MENU_FILENAME}"
+      ${EndIf}
     !endif
-    DeleteRegKey SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}"
+    ${If} $omsatHadUninstallKey == "0"
+      DeleteRegKey SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}"
+    ${EndIf}
+    !ifdef UNINSTALL_REGISTRY_KEY_2
+      ${If} $omsatHadUninstallKey2 == "0"
+        DeleteRegKey SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY_2}"
+      ${EndIf}
+    !endif
+    ${If} $omsatHadInstallKey == "0"
+      DeleteRegKey SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}"
+    ${EndIf}
     System::Call 'shell32::SHChangeNotify(i, i, i, i) v (0x08000000, 0, 0, 0)'
     ${If} $0 == "timeout"
       ; nsExec ended the unpacker only; give its workers time to see their
@@ -374,9 +475,13 @@ FunctionEnd
       ${If} $installMode == "all"
         SetShellVarContext current
       ${EndIf}
-      Delete "$LOCALAPPDATA\${APP_INSTALLER_STORE_FILE}"
-      ${GetParent} "$LOCALAPPDATA\${APP_INSTALLER_STORE_FILE}" $1
-      RMDir "$1"
+      ${If} $omsatHadStoreFile == "0"
+        Delete "$LOCALAPPDATA\${APP_INSTALLER_STORE_FILE}"
+      ${EndIf}
+      ${If} $omsatHadStoreDir == "0"
+        ${GetParent} "$LOCALAPPDATA\${APP_INSTALLER_STORE_FILE}" $1
+        RMDir "$1"
+      ${EndIf}
       ${If} $installMode == "all"
         SetShellVarContext all
       ${EndIf}
@@ -387,9 +492,9 @@ FunctionEnd
       DetailPrint "$INSTDIR was kept: it holds files this installer did not put there."
     ${EndIf}
     ${If} $0 == "4"
-      MessageBox MB_OK|MB_ICONSTOP "OMSAT-C could not be installed: the installation folder already contains OMSAT-C runtime files ($INSTDIR\resources\python-runtime).$\r$\nChoose an empty folder, or uninstall OMSAT-C first, then run the installer again. The files this installer copied, its shortcuts and its uninstall entry were removed; nothing else was touched." /SD IDOK
+      MessageBox MB_OK|MB_ICONSTOP "OMSAT-C could not be installed: the installation folder already contains OMSAT-C runtime files ($INSTDIR\resources\python-runtime).$\r$\nChoose an empty folder, or uninstall OMSAT-C first, then run the installer again. The files, shortcuts and uninstall entry this installer created were removed; anything that was there before it ran was left in place." /SD IDOK
     ${Else}
-      MessageBox MB_OK|MB_ICONSTOP "OMSAT-C could not be installed: the Python runtime failed to unpack (result $0).$\r$\nThe files this installer copied, its shortcuts and its uninstall entry were removed; nothing else was touched. Check free disk space and that no security software blocked the installer, then run it again." /SD IDOK
+      MessageBox MB_OK|MB_ICONSTOP "OMSAT-C could not be installed: the Python runtime failed to unpack (result $0).$\r$\nThe files, shortcuts and uninstall entry this installer created were removed; anything that was there before it ran was left in place. Check free disk space and that no security software blocked the installer, then run it again." /SD IDOK
     ${EndIf}
     SetErrorLevel 2
     Abort "Installation failed: the Python runtime could not be unpacked."

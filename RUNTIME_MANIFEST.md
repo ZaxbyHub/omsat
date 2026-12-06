@@ -145,7 +145,9 @@ the archive, best effort: if security software keeps the archive locked
 for more than a few seconds, the install still succeeds and the archive
 (about 270 MB, never read again) stays in `python-runtime/` until
 OMSAT-C is uninstalled. If the unpack fails, the install is rolled back
-(the files it copied, its shortcuts and its uninstall entry are removed;
+(the files it copied, and the shortcuts, uninstall entry and installer
+copy it created, are removed - one that existed before the install is
+left as it was;
 other files in the install folder are left alone, inside `python-runtime/`
 too: nothing is deleted recursively, and the runtime files are removed by
 the list `python-runtime/omsat-runtime-files.txt` that the pack step
