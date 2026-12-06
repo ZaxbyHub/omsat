@@ -299,6 +299,18 @@ upgrading, the previous version has already been removed at that point, so
 OMSAT-C stays uninstalled until the installer succeeds; fix the cause and
 run the installer again.
 
+**"The installation folder already contains OMSAT-C runtime files."** The
+unpack step never writes over an existing file. Before writing anything it
+checks that none of the files and folders it would create under
+`resources\python-runtime` already exists - for example a copy of OMSAT-C
+that was copied there, or left behind without being uninstalled. If one
+does, it stops without writing anything, the installer rolls back as
+described above (those existing files are left as they were), shows this
+message, and a silent install exits with code 2. Choose an empty folder, or
+uninstall OMSAT-C first, then run the installer again. Upgrading an
+installed version is not affected: the installer removes the previous
+version before this step.
+
 **Exit code when the installer elevates.** For a per-user installation (the
 default, and what `/S` does unless `/allusers` is given or an all-users
 installation already exists) the installer runs as one process and its exit

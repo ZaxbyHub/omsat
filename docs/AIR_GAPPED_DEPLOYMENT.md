@@ -69,7 +69,7 @@ The silent installation:
 - Creates Start Menu and Desktop shortcuts
 - Shows no GUI dialogs
 - Usually takes 1-5 minutes depending on hardware
-- Exits with code 0 on success; exit code 2 means the bundled Python runtime could not be unpacked and the installation was rolled back (the files it copied, its shortcuts and its uninstall entry are removed, other files in the target folder are left alone; on an upgrade the previous version was already removed, so rerun the installer once the cause is fixed). Per-user installs (the default) run as one process; see "Exit code when the installer elevates" in `docs/INSTALLATION.md` for all-users installs started without administrator rights
+- Exits with code 0 on success; exit code 2 means the bundled Python runtime could not be unpacked - or the target folder already contained OMSAT-C runtime files without an installed copy to uninstall (choose an empty folder or uninstall first) - and the installation was rolled back (the files it copied, its shortcuts and its uninstall entry are removed, other files in the target folder are left alone; on an upgrade the previous version was already removed, so rerun the installer once the cause is fixed). Per-user installs (the default) run as one process; see "Exit code when the installer elevates" in `docs/INSTALLATION.md` for all-users installs started without administrator rights
 
 ### Step 3: Wait for Installation
 

@@ -149,7 +149,15 @@ OMSAT-C is uninstalled. If the unpack fails, the install is rolled back
 other files in the install folder are left alone, inside `python-runtime/`
 too: nothing is deleted recursively, and the runtime files are removed by
 the list `python-runtime/omsat-runtime-files.txt` that the pack step
-writes) and the installer exits with code 2. If the installer is stopped before the unpack finishes,
+writes - the files the unpack step creates only when its ownership marker
+`omsat-payload-owned.json` holds the token of this installer run) and the
+installer exits with code 2. The unpack step never writes over anything:
+before writing, it checks that none of the paths it would create exists
+(a leftover copy of OMSAT-C, for example) and otherwise exits 4 having
+written nothing - the installer then says the folder already contains
+OMSAT-C runtime files and rolls back the same way, leaving those files
+alone. Only after that check does it write the marker (it removes it again
+on success). If the installer is stopped before the unpack finishes,
 `omsat-runtime-packed.json` without `omsat-payload-manifest.json` tells
 the app, which then reports an incomplete installation instead of starting
 the engine. The installed tree is the layout above; `--dir` and non-Windows

@@ -411,18 +411,30 @@ def test_archive_member_not_in_manifest_is_refused(packed):
 
 
 def test_worker_exit_code_reaches_the_installer(packed):
-    """End to end through the CLI the NSIS script calls: a worker that
-    cannot write its file (a directory sits at the target path) makes the
-    unpack process itself exit non-zero."""
+    """End to end through the CLI the NSIS script calls: a worker whose file
+    does not match the manifest makes the unpack process itself exit 1, and
+    the ownership marker stays for the installer's rollback."""
+    root, files, _ = packed
+    victim = "Lib/site-packages/pkg0/lib/big.dll"
+    _rewrite_manifest(root, lambda m: next(e for e in m["files"] if e["path"] == victim).update(sha256="0" * 64))
+    r = subprocess.run([sys.executable, "-I", "-B", str(SCRIPTS / "runtime_payload.py"), "unpack", str(root),
+                        "--jobs", "2", "--owner-token", "RUN"], capture_output=True, text=True, timeout=300)
+    assert r.returncode == rp.EXIT_FAILED, r.stdout + r.stderr
+    assert "FAILED" in r.stderr and "removing the partially unpacked payload" in r.stdout
+    assert not any((root / rel).exists() for rel in files)
+    assert (root / rp.OWNED_MARKER).read_bytes() == "RUN".encode("utf-16-le")
+
+
+def test_a_collision_reaches_the_installer_as_exit_4(packed):
     root, files, _ = packed
     blocker = root / "Lib/site-packages/pkg0/lib/big.dll"
     blocker.mkdir(parents=True)
+    before = _tree(root)
     r = subprocess.run([sys.executable, "-I", "-B", str(SCRIPTS / "runtime_payload.py"), "unpack", str(root),
-                        "--jobs", "2"], capture_output=True, text=True, timeout=300)
-    assert r.returncode == rp.EXIT_FAILED, r.stdout + r.stderr
-    assert "FAILED" in r.stderr and "removing the partially unpacked payload" in r.stdout
-    assert blocker.is_dir()  # a directory is not a payload file: left alone
-    assert not any((root / rel).is_file() for rel in files)
+                        "--jobs", "2", "--owner-token", "RUN"], capture_output=True, text=True, timeout=300)
+    assert r.returncode == rp.EXIT_COLLISION == 4, r.stdout + r.stderr
+    assert "choose an empty folder or uninstall OMSAT-C first" in r.stdout
+    assert _tree(root) == before and blocker.is_dir() and not (root / rp.OWNED_MARKER).exists()
 
 
 # ------------------------------------------- review round 2 (PR #84) pins ----
@@ -617,19 +629,25 @@ def test_extract_shard_stops_at_the_deadline(packed, tmp_path):
         rp.extract_shard(str(root), str(root / rp.ARCHIVE_NAME), shard, deadline=time.monotonic() - 1)
 
 
-def test_a_stale_installed_manifest_never_survives_a_failed_unpack(packed):
+def test_a_leftover_installed_manifest_is_a_collision_and_is_left_alone(packed):
+    # A manifest left by an earlier install must not vouch for this run, and
+    # it is not this run's file either: refuse, touch nothing.
     root, files, _ = packed
-    (root / rp.INSTALLED_MANIFEST).write_text("{}")  # left by an earlier install
-    assert rp.unpack(str(root), jobs=1, spawn=lambda *a, **kw: _FakeProc(9)) == rp.EXIT_FAILED
-    assert not (root / rp.INSTALLED_MANIFEST).exists()
-
-
-def test_a_stale_installed_manifest_is_removed_even_when_the_archive_is_unusable(packed):
-    root, _, _ = packed
+    before = _tree(root)
     (root / rp.INSTALLED_MANIFEST).write_text("{}")
+    spawned = []
+    assert rp.unpack(str(root), jobs=1, spawn=lambda *a, **kw: spawned.append(a)) == rp.EXIT_COLLISION
+    assert not spawned
+    assert _tree(root) == {**before, rp.INSTALLED_MANIFEST: b"{}"}
+
+
+def test_an_unusable_archive_touches_nothing(packed):
+    root, _, _ = packed
+    (root / rp.INSTALLED_MANIFEST).write_text("{}")  # not ours: stays
     (root / rp.ARCHIVE_NAME).write_bytes(b"not a zip")
+    before = _tree(root)
     assert rp.unpack(str(root), jobs=1) == rp.EXIT_USAGE
-    assert not (root / rp.INSTALLED_MANIFEST).exists()
+    assert _tree(root) == before
 
 
 def test_a_failure_to_write_the_installed_manifest_rolls_the_unpack_back(packed, monkeypatch):
@@ -661,16 +679,27 @@ def _read_rollback_list(root: Path) -> list[str]:
     return text[:-2].split("\r\n")
 
 
-def _apply_rollback_list(root: Path, lines: list[str]) -> None:
-    """What build/installer.nsh omsatRemoveListed does: Delete each "F"
-    entry, non-recursive RMDir each "D" entry, in order; failures ignored."""
+def _owned(root: Path, token: str) -> bool:
+    """build/installer.nsh omsatRemoveListed's ownership test: the marker is
+    a readable file whose content is exactly this run's token."""
+    try:
+        return (root / rp.OWNED_MARKER).read_bytes().decode("utf-16-le") == token
+    except (OSError, UnicodeDecodeError):
+        return False
+
+
+def _apply_rollback_list(root: Path, lines: list[str], token: str) -> None:
+    """What build/installer.nsh omsatRemoveListed does: Delete each "I"
+    entry; only when the marker holds this run's token, Delete each "F" and
+    non-recursively RMDir each "D" entry; in order; failures ignored."""
+    owned = _owned(root, token)
     for line in lines:
         kind, rel = line[:2], line[2:]
         path = root.joinpath(*rel.split("\\"))
-        if kind == "F ":
+        if kind == "I " or (owned and kind == "F "):
             if path.is_file():
                 path.unlink()
-        elif kind == "D ":
+        elif owned and kind == "D ":
             try:
                 path.rmdir()
             except OSError:
@@ -684,38 +713,117 @@ def test_pack_writes_a_rollback_list_of_everything_an_unpack_can_create(packed):
         manifest = rp.read_manifest(zf)
     assert lines == rp.rollback_entries(manifest)
     kinds = [line[:2] for line in lines]
-    assert set(kinds) == {"F ", "D "} and kinds == sorted(kinds, key=lambda k: k != "F ")  # files first
-    listed_files = [line[2:].replace("\\", "/") for line in lines if line.startswith("F ")]
-    listed_dirs = [line[2:].replace("\\", "/") for line in lines if line.startswith("D ")]
-    for rel in listed_files + listed_dirs:
+    order = {"I ": 0, "F ": 1, "D ": 2}
+    assert set(kinds) == set(order) and kinds == sorted(kinds, key=order.get)
+    by_kind = {k: [line[2:].replace("\\", "/") for line in lines if line[:2] == k] for k in order}
+    for rel in sum(by_kind.values(), []):
         rp.check_rel_path(rel)
-    expected = {e["path"] for e in manifest["files"]} | {e["path"] for e in manifest["loose"]}
-    expected |= {rp.ARCHIVE_NAME, rp.INSTALLED_MANIFEST}
+    # I: what the installer itself writes outside the app archive
+    assert set(by_kind["I "]) == {e["path"] for e in manifest["loose"]} | {rp.ARCHIVE_NAME}
+    # F: everything the unpack can write, and nothing else
+    expected = {e["path"] for e in manifest["files"]} | {rp.INSTALLED_MANIFEST, rp.OWNED_MARKER}
     expected |= {f"{rp.STATUS_DIR}/{os.path.basename(rp.done_marker('x', k))}" for k in range(rp.DEFAULT_MAX_JOBS)}
-    assert set(listed_files) == expected and len(listed_files) == len(expected)
-    # directories deepest first, every parent of a payload file up to its payload root
-    depths = [d.count("/") for d in listed_dirs]
-    assert depths == sorted(depths, reverse=True)
+    assert set(by_kind["F "]) == expected and len(by_kind["F "]) == len(expected)
+    # D: deepest first; every directory the unpack creates; none that ships
+    dirs = by_kind["D "]
+    assert [d.count("/") for d in dirs] == sorted((d.count("/") for d in dirs), reverse=True)
     for rel in (e["path"] for e in manifest["files"]):
         d = rel.rsplit("/", 1)[0]
-        while d != "Lib":
-            assert d in listed_dirs, d
+        while d != "Lib/site-packages":
+            assert d in dirs, d
             d = d.rsplit("/", 1)[0]
-    assert "Lib" not in listed_dirs and rp.STATUS_DIR in listed_dirs
-    # The core runtime and the list itself come from the app archive, not the unpack.
-    assert not {"Scripts/python.exe", rp.PACKED_MARKER, rp.ROLLBACK_LIST} & set(listed_files)
+    assert "Lib" not in dirs and "Lib/site-packages" not in dirs and rp.STATUS_DIR in dirs
+    # The core runtime and the list itself come from the app archive.
+    assert not {"Scripts/python.exe", rp.PACKED_MARKER, rp.ROLLBACK_LIST} & set(sum(by_kind.values(), []))
+
+
+def test_created_dirs_leave_out_directories_that_ship_with_a_loose_file():
+    manifest = {"files": [{"path": "Lib/site-packages/a/b/c.py"}, {"path": "Lib/site-packages/z/data/y.py"},
+                          {"path": "Lib/site-packages/top.py"}],
+                "dirs": ["Lib/site-packages/e/empty"],
+                "loose": [{"path": "Lib/site-packages/z/data/x.zip"}, {"path": "Lib/python311-stdlib.zip"}]}
+    assert rp.created_dirs(manifest) == ["Lib/site-packages/a/b", "Lib/site-packages/e/empty",
+                                         "Lib/site-packages/a", "Lib/site-packages/e"]
+
+
+def test_a_freshly_packed_runtime_has_no_collisions(packed):
+    root, _, _ = packed
+    with zipfile.ZipFile(root / rp.ARCHIVE_NAME) as zf:
+        assert rp.collisions(str(root), rp.read_manifest(zf)) == []
+
+
+@pytest.mark.parametrize("plant", ["file", "dir", "created_dir", "status_dir", "marker", "installed_manifest"])
+def test_any_existing_output_path_stops_the_unpack_before_it_writes_anything(packed, plant, capsys):
+    root, files, _ = packed
+    target = {
+        "file": "Lib/site-packages/pkg0/sub0/mod0.py",
+        "dir": "Lib/site-packages/pkg1/sub1/mod1.py",
+        "created_dir": "Lib/site-packages/pkg2",
+        "status_dir": rp.STATUS_DIR,
+        "marker": rp.OWNED_MARKER,
+        "installed_manifest": rp.INSTALLED_MANIFEST,
+    }[plant]
+    path = root / target
+    if plant in ("dir", "created_dir", "status_dir"):
+        path.mkdir(parents=True)
+        (path / "user.txt").write_text("user")
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("user")
+    before = _tree(root)
+    spawned = []
+    rc = rp.unpack(str(root), jobs=2, spawn=lambda *a, **kw: spawned.append(a), owner_token="T")
+    assert rc == rp.EXIT_COLLISION == 4 and not spawned
+    assert _tree(root) == before  # nothing written, nothing removed
+    out = capsys.readouterr().out
+    assert "already contains OMSAT-C runtime files" in out and target in out
+    assert "choose an empty folder or uninstall OMSAT-C first" in out
+    # ...and the installer's rollback, finding no marker of this run, keeps it
+    _apply_rollback_list(root, _read_rollback_list(root), "T")
+    assert path.exists() and _tree(root).get(target if plant not in ("dir", "created_dir", "status_dir")
+                                             else f"{target}/user.txt") == b"user"
+
+
+def test_the_marker_holds_the_token_before_any_worker_starts_and_goes_on_success(packed):
+    root, _, _ = packed
+    seen = []
+    real_popen = subprocess.Popen
+
+    def spy(cmd, *a, **kw):
+        seen.append((root / rp.OWNED_MARKER).read_bytes())
+        return real_popen(cmd, *a, **kw)
+
+    assert rp.unpack(str(root), jobs=2, spawn=spy, owner_token="C:\\T\\nsü1.tmp") == 0
+    assert seen and set(seen) == {"C:\\T\\nsü1.tmp".encode("utf-16-le")}
+    assert not (root / rp.OWNED_MARKER).exists()
+
+
+def test_the_marker_stays_when_the_unpack_fails(packed):
+    root, _, _ = packed
+    assert rp.unpack(str(root), jobs=1, spawn=lambda *a, **kw: _FakeProc(9), owner_token="T") == rp.EXIT_FAILED
+    assert _owned(root, "T")
+
+
+def test_the_cli_passes_the_owner_token(packed, monkeypatch):
+    root, _, _ = packed
+    got = {}
+    monkeypatch.setattr(rp, "unpack", lambda *a, **kw: got.update(kw) or 0)
+    assert rp.main(["unpack", str(root), "--owner-token", "X"]) == 0
+    assert got["owner_token"] == "X"
 
 
 def test_the_rollback_list_removes_every_unpacked_file_and_no_user_file(packed):
-    """The R1 rollback, in miniature: after an unpack (plus the leftovers a
-    killed unpacker can leave), applying the list removes everything the
-    unpack wrote, keeps every file it did not write - inside the payload
-    directory too - and removes a directory only when it ends up empty."""
+    """The R1 rollback, in miniature, after an unpack that wrote everything
+    and then failed late (plus the leftovers a killed unpacker can leave):
+    the marker holds this run's token, so applying the list removes
+    everything the unpack wrote, keeps every file it did not write - inside
+    the payload directory too - and removes a directory only when empty."""
     root, files, _ = packed
     assert rp.unpack(str(root), jobs=2, keep_archive=True) == 0
+    rp.write_owned_marker(str(root), "RUN")  # as a failed or killed run leaves it
     status = root / rp.STATUS_DIR
     status.mkdir()
-    (status / "done-1.json").write_text("{}")  # as left by a killed unpacker
+    (status / "done-1.json").write_text("{}")
     user = {
         "notes.txt": b"user file in python-runtime",
         "Lib/site-packages/keep.txt": b"user file in site-packages",
@@ -723,8 +831,7 @@ def test_the_rollback_list_removes_every_unpacked_file_and_no_user_file(packed):
     }
     for rel, data in user.items():
         (root / rel).write_bytes(data)
-    lines = _read_rollback_list(root)
-    _apply_rollback_list(root, lines)
+    _apply_rollback_list(root, _read_rollback_list(root), "RUN")
     left = _tree(root)
     core = {"Scripts/python.exe", rp.PACKED_MARKER, rp.ROLLBACK_LIST}  # removed via $PLUGINSDIR\7z-out
     assert set(left) == set(user) | core, sorted(set(left) - set(user) - core)
@@ -733,6 +840,29 @@ def test_the_rollback_list_removes_every_unpacked_file_and_no_user_file(packed):
     assert (root / "Lib/site-packages/pkg0/sub0").is_dir()  # still holds a user file
     assert not (root / "Lib/site-packages/pkg1").exists()  # emptied, so removed
     assert not status.exists()
+
+
+@pytest.mark.parametrize("marker", [None, "other-run", "directory"])
+def test_without_this_runs_marker_the_rollback_removes_only_installer_written_files(packed, marker):
+    # The unpacker never ran, refused, or failed before its marker: a file at
+    # a payload path is not ours, whatever its name. Only the "I" files go.
+    # Same with a marker holding another run's token, or a directory there.
+    root, files, _ = packed
+    user_payload = root / "Lib/site-packages/pkg0/sub0/mod0.py"
+    user_payload.parent.mkdir(parents=True, exist_ok=True)
+    user_payload.write_bytes(b"user copy")
+    (root / rp.INSTALLED_MANIFEST).write_bytes(b"user manifest")
+    if marker == "other-run":
+        rp.write_owned_marker(str(root), "OTHER")
+    elif marker == "directory":
+        (root / rp.OWNED_MARKER).mkdir()
+    _apply_rollback_list(root, _read_rollback_list(root), "RUN")
+    left = _tree(root)
+    assert left["Lib/site-packages/pkg0/sub0/mod0.py"] == b"user copy"
+    assert left[rp.INSTALLED_MANIFEST] == b"user manifest"
+    assert (root / rp.OWNED_MARKER).exists() == (marker is not None)
+    gone = {rp.ARCHIVE_NAME, "Lib/site-packages/keep.zip"} | {f"Lib/site-packages/{n}" for n in rp.KEEP_LOOSE_NAMES}
+    assert not gone & set(left)
 
 
 def test_unpack_gives_each_worker_a_pipe_whose_end_tells_it_the_parent_is_gone(packed):
@@ -788,21 +918,17 @@ def test_a_worker_without_parent_pipe_ignores_its_stdin(packed, tmp_path):
 
 
 def test_unpack_clears_only_its_own_markers_from_the_status_directory(packed):
-    # A stale marker must not vouch for this run, and the status directory
-    # is never deleted recursively: anything else in it stays.
+    # The status directory is the unpack's own (the preflight proved it did
+    # not exist); it is cleared marker by marker, never recursively.
     root, _, _ = packed
-    status = root / rp.STATUS_DIR
-    status.mkdir()
-    with zipfile.ZipFile(root / rp.ARCHIVE_NAME) as zf:
-        shard = rp.assign_shards(rp.read_manifest(zf)["files"], 1)[0]
-    (status / "done-0.json").write_text(json.dumps(  # a marker that WOULD match this shard
-        {"k": 0, "n": 1, "files": len(shard), "bytes": sum(e["size"] for e in shard)}))
-    (status / "not-ours.txt").write_text("keep")
-    assert rp.unpack(str(root), jobs=1, spawn=lambda *a, **kw: _FakeProc(0)) == rp.EXIT_FAILED  # stale marker ignored
-    assert (status / "not-ours.txt").read_text() == "keep" and not (status / "done-0.json").exists()
-    (status / "not-ours.txt").unlink()
     assert rp.unpack(str(root), jobs=2) == 0
-    assert not status.exists()
+    assert not (root / rp.STATUS_DIR).exists()
+    status = root / "elsewhere"
+    status.mkdir()
+    (status / "done-0.json").write_text("{}")
+    (status / "not-ours.txt").write_text("keep")
+    rp.clear_status_dir(str(status), 1)
+    assert sorted(x.name for x in status.iterdir()) == ["not-ours.txt"]
 
 
 def test_a_worker_failure_is_reported_as_exit_1_not_3(packed):

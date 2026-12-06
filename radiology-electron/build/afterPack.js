@@ -44,7 +44,9 @@ function shouldPack(context) {
 const DEFAULT_PRECOMPRESSED = ['.avi', '.mov', '.m4v', '.mp4', '.m4p', '.qt', '.mkv', '.webm', '.vmdk'];
 
 // runtime_payload.py ROLLBACK_LIST: what the installer's rollback may remove
-// under python-runtime besides the app archive's own files.
+// under python-runtime besides the app archive's own files. Its "I" lines name
+// the files the installer itself writes there, which the rollback always
+// removes ("F"/"D" lines only when the unpacker proved it wrote them).
 const ROLLBACK_LIST = 'omsat-runtime-files.txt';
 
 /**
@@ -54,8 +56,8 @@ const ROLLBACK_LIST = 'omsat-runtime-files.txt';
  * skips node_modules directories), outside its app archive. The installer's
  * rollback removes only what the app archive placed ($PLUGINSDIR\7z-out)
  * and what ROLLBACK_LIST names, never a directory recursively, so each of
- * these files must be named in that list or it would survive a failed
- * install. Returns paths relative to appOutDir; with insideRuntime false it
+ * these files must be an "I" line of that list (always removed) or it would
+ * survive a failed install. Returns paths relative to appOutDir; with insideRuntime false it
  * skips resources/python-runtime, with true it walks only that folder.
  */
 function preCompressedFiles(appOutDir, extensions, insideRuntime, fsImpl = fs) {
@@ -89,8 +91,9 @@ function preCompressedOutsideRuntime(appOutDir, extensions, fsImpl = fs) {
 
 /**
  * Pre-compressed files under resources/python-runtime that the runtime's
- * ROLLBACK_LIST (written by `runtime_payload.py pack`) does not name as a
- * file. Reads the list only when there is something to check.
+ * ROLLBACK_LIST (written by `runtime_payload.py pack`) does not name as an
+ * installer-written ("I") file. Reads the list only when there is something
+ * to check.
  */
 function unlistedPreCompressedInRuntime(appOutDir, extensions, fsImpl = fs) {
   const runtime = path.join(appOutDir, 'resources', 'python-runtime');
@@ -98,7 +101,7 @@ function unlistedPreCompressedInRuntime(appOutDir, extensions, fsImpl = fs) {
   if (!files.length) return [];
   const text = fsImpl.readFileSync(path.join(runtime, ROLLBACK_LIST)).toString('utf16le');
   const listed = new Set(
-    text.split('\r\n').filter((l) => l.startsWith('F ')).map((l) => l.slice(2).toLowerCase()),
+    text.split('\r\n').filter((l) => l.startsWith('I ')).map((l) => l.slice(2).toLowerCase()),
   );
   const rel = (f) => path.relative(runtime, path.join(appOutDir, f)).split(path.sep).join('\\');
   return files.filter((f) => !listed.has(rel(f).toLowerCase()));

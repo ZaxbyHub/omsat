@@ -378,7 +378,11 @@ describe('install-speed: runtime payload wiring', () => {
     put('omsat-runtime-payload.zip');
     put('Lib/python311-stdlib.zip');
     put('Lib/site-packages/node_modules/skipped.zip');
-    const list = ['F omsat-runtime-payload.zip', 'F Lib\\python311-stdlib.zip', 'D Lib\\site-packages'];
+    // "I": written by the installer itself, always removed. An "F" line is
+    // removed only when the unpacker proved it wrote the file, so it does not
+    // cover a file the installer embeds (Lib\extra.zip below).
+    const list = ['I omsat-runtime-payload.zip', 'I Lib\\python311-stdlib.zip', 'F Lib\\extra.zip',
+      'D Lib\\site-packages'];
     fs.writeFileSync(path.join(runtime, afterPack.ROLLBACK_LIST), Buffer.from(list.map((l) => `${l}\r\n`).join(''), 'utf16le'));
     const exts = builder.nsis.preCompressedFileExtensions;
     expect(afterPack.unlistedPreCompressedInRuntime(out, exts)).toEqual([]);
@@ -398,7 +402,7 @@ describe('install-speed: runtime payload wiring', () => {
   it('the installer unpacks with the bundled interpreter, bounded by a timeout, and rolls back on a non-zero result', () => {
     const body = nsh.match(/!macro customInstall\b([\s\S]*?)!macroend/)[1];
     expect(body).toContain('File "/oname=$PLUGINSDIR\\omsat_runtime_payload.py" "${PROJECT_DIR}\\scripts\\runtime_payload.py"');
-    expect(body).toMatch(/nsExec::ExecToLog \/TIMEOUT=\$\{OMSAT_UNPACK_TIMEOUT_MS\} '"\$\{OMSAT_RUNTIME_DIR\}\\Scripts\\python\.exe" -I -B "\$PLUGINSDIR\\omsat_runtime_payload\.py" unpack "\$\{OMSAT_RUNTIME_DIR\}"'\s*Pop \$0/);
+    expect(body).toMatch(/nsExec::ExecToLog \/TIMEOUT=\$\{OMSAT_UNPACK_TIMEOUT_MS\} '"\$\{OMSAT_RUNTIME_DIR\}\\Scripts\\python\.exe" -I -B "\$PLUGINSDIR\\omsat_runtime_payload\.py" unpack "\$\{OMSAT_RUNTIME_DIR\}" --owner-token "\$PLUGINSDIR"'\s*Pop \$0/);
     expect(nsh).toContain('!define OMSAT_RUNTIME_DIR "$INSTDIR\\resources\\python-runtime"');
     // A hung unpacker must still reach the rollback. nsExec's /TIMEOUT counts
     // from the last output line, and the unpacker's deadline starts right
@@ -445,11 +449,30 @@ describe('install-speed: runtime payload wiring', () => {
     const listed = nsh.match(/Function omsatRemoveListed([\s\S]*?)FunctionEnd/)[1];
     expect(listed).toContain('FileOpen $R0 "${OMSAT_RUNTIME_DIR}\\${OMSAT_ROLLBACK_LIST}" r');
     expect(listed).toContain('FileReadUTF16LE $R0 $R1');
-    expect(listed).toMatch(/\$\{If\} \$R2 == "F "\s*Delete "\$\{OMSAT_RUNTIME_DIR\}\\\$R1"/);
-    expect(listed).toMatch(/\$\{ElseIf\} \$R2 == "D "\s*RMDir "\$\{OMSAT_RUNTIME_DIR\}\\\$R1"/);
+    // "I" lines (written by the installer itself): always deleted. "F"/"D"
+    // lines (the unpack's own files): only when $R4 says the ownership marker
+    // holds this run's token, compared case-sensitively. The unpacker writes
+    // the marker only after proving none of those paths existed (otherwise it
+    // exits 4 having written nothing), so a file it did not write survives.
+    expect(listed).toMatch(
+      /\$\{If\} \$R2 == "I "\s*Delete "\$\{OMSAT_RUNTIME_DIR\}\\\$R1"\s*\$\{ElseIf\} \$R4 == "1"\s*\$\{If\} \$R2 == "F "\s*Delete "\$\{OMSAT_RUNTIME_DIR\}\\\$R1"\s*\$\{ElseIf\} \$R2 == "D "\s*RMDir "\$\{OMSAT_RUNTIME_DIR\}\\\$R1"\s*\$\{EndIf\}\s*\$\{EndIf\}/,
+    );
+    expect(listed.match(/\b(Delete|RMDir) /g)).toHaveLength(3);
+    expect(listed).toMatch(
+      /StrCpy \$R4 "0"\s*ClearErrors\s*FileOpen \$R0 "\$\{OMSAT_RUNTIME_DIR\}\\\$\{OMSAT_OWNED_MARKER\}" r\s*\$\{IfNot\} \$\{Errors\}\s*FileReadUTF16LE \$R0 \$R1\s*FileClose \$R0\s*\$\{If\} \$R1 S== \$PLUGINSDIR\s*StrCpy \$R4 "1"\s*\$\{EndIf\}/,
+    );
+    expect(listed.match(/StrCpy \$R4 /g)).toHaveLength(2);
+    expect(listed.indexOf('StrCpy $R4 "1"')).toBeLessThan(listed.indexOf('${OMSAT_ROLLBACK_LIST}'));
+    expect(nsh.match(/!define OMSAT_OWNED_MARKER "([^"]+)"/)[1]).toBe(pySrc.match(/^OWNED_MARKER = "([^"]+)"$/m)[1]);
     const lstatements = listed.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith(';'));
-    expect(lstatements.slice(0, 4)).toEqual(['Push $R0', 'Push $R1', 'Push $R2', 'Push $R3']);
-    expect(lstatements.slice(-4)).toEqual(['Pop $R3', 'Pop $R2', 'Pop $R1', 'Pop $R0']);
+    expect(lstatements.slice(0, 5)).toEqual(['Push $R0', 'Push $R1', 'Push $R2', 'Push $R3', 'Push $R4']);
+    expect(lstatements.slice(-5)).toEqual(['Pop $R4', 'Pop $R3', 'Pop $R2', 'Pop $R1', 'Pop $R0']);
+    // The unpacker's collision exit (runtime_payload.py EXIT_COLLISION) gets
+    // its own message: the folder already holds OMSAT-C runtime files.
+    expect(pySrc.match(/^EXIT_COLLISION = (\d+)/m)[1]).toBe('4');
+    expect(failure).toMatch(
+      /\$\{If\} \$0 == "4"\s*MessageBox [^\n]*already contains OMSAT-C runtime files[^\n]*Choose an empty folder, or uninstall OMSAT-C first[^\n]*\s*\$\{Else\}\s*MessageBox [^\n]*failed to unpack/,
+    );
     // The file is read as UTF-16LE: the installer must stay a Unicode build.
     expect(builder.nsis.unicode).not.toBe(false);
     // The install directory itself: non-recursive, so it goes only if empty.

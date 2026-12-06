@@ -27,9 +27,15 @@ the just-installed interpreter to extract it with several worker processes.
           payload fail it.
 
   unpack  (install time, build/installer.nsh customInstall)
-          python -I -B runtime_payload.py unpack <runtime-root>
-          Removes any stale omsat-payload-manifest.json, checks the .zip/.pth
-          files that came outside the archive, then extracts it with N
+          python -I -B runtime_payload.py unpack <runtime-root> [--owner-token T]
+          Checks the .zip/.pth files that came outside the archive, then
+          refuses (exit 4, writing nothing) if any path it would create
+          already exists - a payload file or directory, the installed
+          manifest, its status directory or its ownership marker - so it
+          never overwrites, and the installer's rollback never deletes, a
+          file this install did not write. Then it writes the ownership
+          marker omsat-payload-owned.json (containing T, the installer's
+          per-run token) before anything else, and extracts the archive with N
           worker processes, N = min(--max-jobs (4), os.cpu_count()), at
           least 1 and at most one per file. --jobs N overrides that clamp
           (tests and measurements; the installer never passes it). If a
@@ -55,8 +61,9 @@ the just-installed interpreter to extract it with several worker processes.
 Stdlib only: it runs from the installed runtime before any payload file
 exists (with site enabled - the zipped stdlib is put on sys.path by a .pth).
 Exit codes of `unpack` and `pack`: 0 ok; 1 failed (any worker failure
-included); 2 bad usage or an unusable archive/manifest. A `_worker` process
-exits 3 on failure; the parent reports that as 1.
+included); 2 bad usage or an unusable archive/manifest; 4 (unpack) a path it
+would create already exists. A `_worker` process exits 3 on failure; the
+parent reports that as 1.
 """
 
 from __future__ import annotations
@@ -97,10 +104,20 @@ DEFAULT_MAX_JOBS = 4
 # embeds) can create under the runtime root, so the installer's rollback
 # (build/installer.nsh omsatRemoveListed) removes exactly those and never
 # deletes a directory recursively. UTF-16LE without BOM (NSIS
-# FileReadUTF16LE), CRLF lines: "F <path>" for files, then "D <path>" for
-# directories, deepest first; paths relative to the runtime root with
-# backslashes. The unpacker runs with -B, so it writes no bytecode.
+# FileReadUTF16LE), CRLF lines: "I <path>" for files the installer itself
+# writes (the .zip/.pth files outside the archive, and the archive) - always
+# removed; "F <path>" for files the unpack writes, then "D <path>" for the
+# directories it creates, deepest first - removed only when OWNED_MARKER
+# proves this run's unpack wrote them. Paths relative to the runtime root
+# with backslashes. The unpacker runs with -B, so it writes no bytecode.
 ROLLBACK_LIST = "omsat-runtime-files.txt"
+# Written by unpack, after its collision preflight passed and before it writes
+# anything else: the installer's per-run token (UTF-16LE, no newline). Only
+# when this file holds the token of the current run does the rollback delete
+# the unpack's files ("F"/"D" lines of ROLLBACK_LIST): the preflight proved
+# none of them existed before, so every one present was written by this run.
+# Removed after a successful unpack.
+OWNED_MARKER = "omsat-payload-owned.json"
 DEFAULT_TIMEOUT_S = 1800
 # Fixed per-file cost (bytes-equivalent) used when balancing shards: creating
 # and closing a file (and the on-access scan that follows) costs about as much
@@ -112,6 +129,7 @@ EXIT_OK = 0
 EXIT_FAILED = 1
 EXIT_USAGE = 2
 EXIT_WORKER = 3  # a _worker process's own failure code; unpack reports it as EXIT_FAILED
+EXIT_COLLISION = 4  # unpack: a path it would create already exists; nothing was written
 
 FILE_ATTRIBUTE_REPARSE_POINT = 0x400
 # Characters Windows does not allow in a file name (besides / \ : and NUL,
@@ -380,30 +398,71 @@ def collect_loose(root: str, payload_dirs=PAYLOAD_DIRS, keep_loose=KEEP_LOOSE_NA
     return sorted(set(rels))
 
 
-def rollback_entries(manifest: dict, payload_dirs=PAYLOAD_DIRS) -> list[str]:
-    """The lines of ROLLBACK_LIST for this manifest (see ROLLBACK_LIST).
-    Files: every payload file, every file that reaches the install outside
-    the archive (the .zip/.pth files), the archive itself, the installed
-    manifest and the workers' completion markers. Directories: the status
-    directory, every recorded empty directory, and every directory between a
-    payload file and its payload root (the root included), deepest first.
-    Raises PayloadError on an unsafe path."""
-    files = [e["path"] for e in manifest["files"]] + [e["path"] for e in manifest["loose"]]
-    files += [ARCHIVE_NAME, INSTALLED_MANIFEST]
-    files += [f"{STATUS_DIR}/done-{k}.json" for k in range(DEFAULT_MAX_JOBS)]
-    dirs = {STATUS_DIR}
+def _payload_ancestors(rel: str, payload_dirs=PAYLOAD_DIRS) -> list[str]:
+    """The directories strictly between a payload root and rel (rel's own
+    parent included, the payload root excluded)."""
+    out = []
+    d = rel.rsplit("/", 1)[0] if "/" in rel else ""
+    while d and not any(d == pd for pd in payload_dirs) and any(d.startswith(pd + "/") for pd in payload_dirs):
+        out.append(d)
+        d = d.rsplit("/", 1)[0] if "/" in d else ""
+    return out
+
+
+def created_dirs(manifest: dict, payload_dirs=PAYLOAD_DIRS) -> list[str]:
+    """Directories an unpack creates: every directory under a payload root
+    that holds a payload file or is a recorded empty directory, minus those
+    that also hold a file the installer ships outside the archive (they
+    exist before the unpack runs). Sorted deepest first."""
+    dirs = set(manifest["dirs"])
     for rel in [e["path"] for e in manifest["files"]] + list(manifest["dirs"]):
-        d = rel if rel in manifest["dirs"] else rel.rsplit("/", 1)[0]
-        while any(d == pd or d.startswith(pd + "/") for pd in payload_dirs):
-            dirs.add(d)
-            if "/" not in d:
-                break
-            d = d.rsplit("/", 1)[0]
-    for rel in files + sorted(dirs):
+        dirs.update(_payload_ancestors(rel, payload_dirs))
+    for e in manifest["loose"]:
+        dirs.difference_update(_payload_ancestors(e["path"], payload_dirs))
+    return sorted(dirs, key=lambda d: (-d.count("/"), d))
+
+
+def unpack_outputs(manifest: dict) -> tuple[list[str], list[str]]:
+    """(files, directories) an unpack can create under the runtime root,
+    as runtime-relative POSIX paths; directories deepest first."""
+    files = [e["path"] for e in manifest["files"]]
+    files += [INSTALLED_MANIFEST, OWNED_MARKER]
+    files += [f"{STATUS_DIR}/done-{k}.json" for k in range(DEFAULT_MAX_JOBS)]
+    return files, created_dirs(manifest) + [STATUS_DIR]
+
+
+def rollback_entries(manifest: dict) -> list[str]:
+    """The lines of ROLLBACK_LIST for this manifest (see ROLLBACK_LIST):
+    "I" the files the installer writes outside the archive and the archive
+    itself; "F" every file an unpack can write (payload files, the installed
+    manifest, the ownership marker, the workers' completion markers); "D"
+    every directory it creates, deepest first. Raises PayloadError on an
+    unsafe path."""
+    installer_files = [e["path"] for e in manifest["loose"]] + [ARCHIVE_NAME]
+    files, dirs = unpack_outputs(manifest)
+    for rel in installer_files + files + dirs:
         check_rel_path(rel)
-    ordered = sorted(dirs, key=lambda d: (-d.count("/"), d))
-    return [f"F {rel.replace('/', chr(92))}" for rel in files] + \
-           [f"D {rel.replace('/', chr(92))}" for rel in ordered]
+    win = lambda rel: rel.replace("/", chr(92))  # noqa: E731
+    return ([f"I {win(rel)}" for rel in installer_files] + [f"F {win(rel)}" for rel in files]
+            + [f"D {win(rel)}" for rel in dirs])
+
+
+def collisions(root: str, manifest: dict, limit: int = 5) -> list[str]:
+    """Up to `limit` runtime-relative paths an unpack would create that
+    already exist (as anything: file, directory, link)."""
+    files, dirs = unpack_outputs(manifest)
+    found = []
+    for rel in files + dirs:
+        if os.path.lexists(fs_path(root, rel)):
+            found.append(rel)
+            if len(found) >= limit:
+                break
+    return found
+
+
+def write_owned_marker(root: str, token: str) -> None:
+    with open(os.path.join(root, OWNED_MARKER), "xb") as f:
+        f.write(token.encode("utf-16-le"))
 
 
 def write_rollback_list(root: str, manifest: dict) -> None:
@@ -708,23 +767,15 @@ def verify_on_disk(root: str, files: list[dict], empty_dirs: list[str] = ()) -> 
 
 def unpack(root: str, jobs: int | None = None, max_jobs: int = DEFAULT_MAX_JOBS,
            timeout: float = DEFAULT_TIMEOUT_S, trace_dir: str | None = None,
-           keep_archive: bool = False, cpu_count=os.cpu_count, spawn=subprocess.Popen) -> int:
+           keep_archive: bool = False, cpu_count=os.cpu_count, spawn=subprocess.Popen,
+           owner_token: str = "") -> int:
     root = os.path.abspath(root)
     archive = os.path.join(root, ARCHIVE_NAME)
     t0 = time.perf_counter()
     if not os.path.isfile(archive):
         log(f"ERROR: {archive} not found")
         return EXIT_USAGE
-    # A manifest left by an earlier install must not vouch for this one,
-    # whatever happens next (even an unusable archive).
     installed = os.path.join(root, INSTALLED_MANIFEST)
-    try:
-        os.remove(installed)
-    except FileNotFoundError:
-        pass
-    except OSError as exc:
-        log(f"ERROR: cannot remove the stale {INSTALLED_MANIFEST}: {exc}")
-        return EXIT_FAILED
     try:
         with zipfile.ZipFile(archive) as zf:
             manifest = read_manifest(zf)
@@ -741,15 +792,31 @@ def unpack(root: str, jobs: int | None = None, max_jobs: int = DEFAULT_MAX_JOBS,
     if problems:
         log("ERROR: " + "; ".join(problems[:5]))
         return EXIT_FAILED
+    # Never overwrite, and never let the rollback delete, a file this install
+    # did not write: anything already at a path the unpack would create
+    # (including a leftover installed manifest, which must not vouch for this
+    # run either) stops it before it writes anything.
+    found = collisions(root, manifest)
+    if found:
+        log("ERROR: the target folder already contains OMSAT-C runtime files (e.g. "
+            + ", ".join(found) + "); choose an empty folder or uninstall OMSAT-C first")
+        return EXIT_COLLISION
+    try:
+        write_owned_marker(root, owner_token)
+    except OSError as exc:
+        log(f"ERROR: cannot write {OWNED_MARKER}: {exc}")
+        try:
+            os.remove(os.path.join(root, OWNED_MARKER))
+        except OSError:
+            pass
+        return EXIT_FAILED
     n = resolve_jobs(jobs, max_jobs, len(files), cpu_count())
     log(f"unpacking {len(files)} files ({manifest['total_bytes'] / 1e6:.1f} MB) with {n} worker process(es) "
         f"(cpu_count={cpu_count()}, max_jobs={max_jobs})")
     status_dir = os.path.join(root, STATUS_DIR)
     failures = []
     try:
-        # Stale markers from an earlier run must not vouch for this one.
-        clear_status_dir(status_dir, n, strict=True)
-        os.makedirs(status_dir, exist_ok=True)
+        os.makedirs(status_dir)  # the preflight proved it did not exist
         # Even a single worker runs as a child process, so the timeout below
         # always applies.
         deadline = time.monotonic() + timeout
@@ -810,6 +877,10 @@ def unpack(root: str, jobs: int | None = None, max_jobs: int = DEFAULT_MAX_JOBS,
         return EXIT_FAILED
     if not keep_archive:
         remove_archive(archive)
+    try:
+        os.remove(os.path.join(root, OWNED_MARKER))
+    except OSError:
+        pass  # harmless: the uninstaller removes it with the rest
     log(f"OK: {len(files)} files verified (size + SHA-256), {len(empty_dirs)} empty directories, "
         f"in {time.perf_counter() - t0:.1f} s")
     return EXIT_OK
@@ -863,6 +934,8 @@ def main(argv: list[str] | None = None) -> int:
     u.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_S)
     u.add_argument("--keep-archive", action="store_true")
     u.add_argument("--trace-dir", default=None, help=argparse.SUPPRESS)
+    u.add_argument("--owner-token", default="",
+                   help="written to the ownership marker (the installer passes its per-run $PLUGINSDIR)")
     w = sub.add_parser("_worker", help=argparse.SUPPRESS)
     w.add_argument("root")
     w.add_argument("k", type=int)
@@ -884,7 +957,7 @@ def main(argv: list[str] | None = None) -> int:
             log("ERROR: --jobs/--max-jobs must be >= 1")
             return EXIT_USAGE
         return unpack(a.root, jobs=a.jobs, max_jobs=a.max_jobs, timeout=a.timeout,
-                      trace_dir=a.trace_dir, keep_archive=a.keep_archive)
+                      trace_dir=a.trace_dir, keep_archive=a.keep_archive, owner_token=a.owner_token)
     if not 0 <= a.k < a.n:
         return EXIT_USAGE
     if a.parent_pipe:
