@@ -12,6 +12,6 @@ Windows x64 tester prerelease, 2026-12-13. The unsigned installer includes MedAS
 
 ## Install
 
-Download OMSAT-C-1.0.24-setup.exe and compare its SHA-256 to INSTALLER_MANIFEST.md before running it. See the [Windows installation guide](https://github.com/ZaxbyHub/omsat/blob/v1.0.24/docs/INSTALLATION.md) for deployment and verification options.
+Download OMSAT-C-1.0.24-setup.exe and verify its SHA-256 with the attached manifest before running it. The verifier emits the manifest at `radiology-electron/release/INSTALLER_MANIFEST.md`. See the [Windows installation guide](https://github.com/ZaxbyHub/omsat/blob/v1.0.24/docs/INSTALLATION.md) for deployment and verification options.
 
 See the [changelog](https://github.com/ZaxbyHub/omsat/blob/v1.0.24/CHANGELOG.md#1024---2026-12-13) for the complete change list.
