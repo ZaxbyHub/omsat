@@ -11,7 +11,7 @@ import { DEFAULT_SMOKE_CONFIG } from './electron-api-stub';
 import {
   PIN_FAILED,
   REPORT_TEXT,
-  TRANSCRIPTION_FAILED,
+  CAPTURE_WINDOW_LOST,
   expectReady,
   fillTranscript,
   guardOrigin,
@@ -154,11 +154,11 @@ test.describe(`toast lifecycle ${TAG}`, () => {
     await page.waitForTimeout(1_500);
     await setMode(page, 'error');
     await page.keyboard.press('Escape');
-    await expect(toastAlert(page)).toContainText(TRANSCRIPTION_FAILED);
+    await expect(toastAlert(page)).toContainText(CAPTURE_WINDOW_LOST);
     await page.waitForTimeout(6_500);
-    await expect(toastAlert(page)).toContainText(TRANSCRIPTION_FAILED);
+    await expect(toastAlert(page)).toContainText(CAPTURE_WINDOW_LOST);
     await toastAlert(page).getByRole('button', { name: 'Dismiss notification' }).click();
-    await expect(toastAlert(page)).not.toContainText(TRANSCRIPTION_FAILED);
+    await expect(toastAlert(page)).not.toContainText(CAPTURE_WINDOW_LOST);
   });
 });
 

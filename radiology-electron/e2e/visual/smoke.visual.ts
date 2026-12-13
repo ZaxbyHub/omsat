@@ -109,7 +109,7 @@ test('error toast: a failed transcription stays until dismissed', async ({ page 
   });
   // Stop with Escape (the keyboard contract; the pulsing button never settles for a click).
   await page.keyboard.press('Escape');
-  const message = 'Transcription failed: WORKER_CRASHED - Inference worker exited unexpectedly';
+  const message = 'Audio from take 1, window 1 was lost';
   await expect(alertRegion(page)).toContainText(message);
   await expect(page.getByRole('button', { name: 'Start Recording' })).toBeEnabled();
   // Past the 5 s auto-dismiss of an info toast: an error is still there.

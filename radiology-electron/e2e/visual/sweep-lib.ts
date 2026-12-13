@@ -191,7 +191,7 @@ export const toastAlert = (page: Page): Locator => page.locator('.ui-toast-viewp
 export const toastStatus = (page: Page): Locator => page.locator('.ui-toast-viewport [role="status"]');
 export const settingsDialog = (page: Page): Locator => page.getByRole('dialog', { name: 'Settings' });
 
-export const TRANSCRIPTION_FAILED = 'Transcription failed: WORKER_CRASHED - Inference worker exited unexpectedly';
+export const CAPTURE_WINDOW_LOST = 'Audio from take 1, window 1 was lost';
 export const PIN_FAILED = 'Window pin failed: Window manager refused (smoke stub)';
 
 export interface StateDriver {
@@ -265,8 +265,9 @@ export const STATES: Record<string, StateDriver> = {
     config: { draftText: '' },
     drive: async (page) => {
       await startRecording(page);
-      const dialog = await openSettings(page);
-      await expect(dialog.getByText('Stop the recording to restart the engine.')).toBeVisible();
+      await page.getByRole('button', { name: 'Open settings' }).click();
+      await expect(settingsDialog(page)).toBeHidden();
+      await expect(page.getByRole('button', { name: 'Stop Recording' })).toBeEnabled();
     },
   },
   'toast-error': {
@@ -276,7 +277,7 @@ export const STATES: Record<string, StateDriver> = {
       await page.waitForTimeout(1_500);
       await setMode(page, 'error');
       await page.keyboard.press('Escape');
-      await expect(toastAlert(page)).toContainText(TRANSCRIPTION_FAILED);
+      await expect(toastAlert(page)).toContainText(CAPTURE_WINDOW_LOST);
       await expect(page.getByRole('button', { name: 'Start Recording' })).toBeEnabled();
     },
   },
