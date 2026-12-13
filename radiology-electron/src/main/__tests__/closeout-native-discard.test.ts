@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'vitest';
-import { launchSession, invokeRole, type Session } from './closeout-electron-helper';
+import { launchSession, invokeRole, pauseOwnedWorker, type Session } from './closeout-electron-helper';
 
 let session: Session | undefined;
 afterEach(async () => {
@@ -73,3 +73,35 @@ test('the window can close after its renderer has terminated', async () => {
   await win.evaluate(window => { setImmediate(() => window.close()); });
   await expect.poll(() => child.exitCode, { timeout: 15000 }).toBe(0);
 }, 70000);
+
+test('Keep protects the note while an actual final window is pending', async () => {
+  session = await launchSession();
+  const { app, page } = session;
+  const note = page.getByRole('textbox', { name: 'Transcript' });
+  await note.fill('Original note.');
+  await page.getByRole('button', { name: 'Start Recording' }).click();
+  await page.getByRole('button', { name: 'Stop Recording' }).waitFor({ timeout: 10000 });
+  // Capture a real final window from the short synthetic input.
+  await page.waitForTimeout(2400);
+  const resume = await pauseOwnedWorker(session);
+  const dialog = page.getByRole('dialog', { name: 'Close OMSAT-C?' });
+  try {
+    await page.getByRole('button', { name: 'Stop Recording' }).click();
+    const processing = page.getByText('Processing...', { exact: true });
+    await processing.waitFor({ timeout: 3000 });
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
+    await dialog.getByRole('button', { name: 'Keep' }).click();
+    expect(await note.inputValue()).toBe('Original note.');
+    expect(await processing.isVisible()).toBe(true);
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
+    await dialog.waitFor({ timeout: 3000 });
+  } finally {
+    await resume();
+  }
+  await expect.poll(async () => {
+    const value = await note.inputValue();
+    return value.startsWith('Original note. ') && value.trim().length > 'Original note.'.length;
+  }, { timeout: 10000 }).toBe(true);
+  await dialog.waitFor({ state: 'hidden', timeout: 5000 });
+  expect(page.isClosed()).toBe(false);
+}, 85000);
