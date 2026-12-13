@@ -291,10 +291,10 @@ export LOG_LEVEL=debug
 npm run build:win
 ```
 
-Output: `release/1.0.23/OMSAT-C-1.0.23-setup.exe` — the real artifact name is
+Output: `release/1.0.24/OMSAT-C-1.0.24-setup.exe` — the real artifact name is
 `OMSAT-C-<version>-setup.exe`, from the electron-builder `artifactName`
 template `${productName}-${version}-setup.${ext}` (shown here with version
-1.0.23 as the example).
+1.0.24 as the example).
 
 ### macOS — unsupported (broken-by-construction at this release; see audit F-119)
 

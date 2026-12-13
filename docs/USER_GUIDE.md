@@ -39,7 +39,7 @@
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
-│  OMSAT-C v1.0.23 · CLINICAL DICTATION        [pin] [?] [⚙]  │
+│  OMSAT-C v1.0.24 · CLINICAL DICTATION        [pin] [?] [⚙]  │
 ├─────────────────────────────────────────────────────────────┤
 │                                                             │
 │  ┌───────────────────────────────────────────────────────┐  │
@@ -395,6 +395,6 @@ Do not delete the model cache — the application is designed to run offline and
 
 ---
 
-**Version:** 1.0.23  
-**Last Updated:** 2026-09-29  
+**Version:** 1.0.24\
+**Last Updated:** 2026-12-13\
 **Document:** docs/USER_GUIDE.md

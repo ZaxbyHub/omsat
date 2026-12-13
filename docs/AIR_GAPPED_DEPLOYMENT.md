@@ -30,7 +30,7 @@ OMSAT-C is designed for air-gapped deployment. The installer bundles all require
 
 - [ ] Verify system meets minimum requirements
 - [ ] Ensure 2 GB free disk space
-- [ ] Obtain the installer file: `OMSAT-C-1.0.23-setup.exe`
+- [ ] Obtain the installer file: `OMSAT-C-1.0.24-setup.exe`
 - [ ] Verify installer integrity (SHA256 checksum)
 - [ ] Ensure user has administrator privileges (for installation)
 
@@ -42,12 +42,12 @@ Before installing, verify the installer hasn't been corrupted during transfer:
 
 **PowerShell:**
 ```powershell
-Get-FileHash OMSAT-C-1.0.23-setup.exe -Algorithm SHA256
+Get-FileHash OMSAT-C-1.0.24-setup.exe -Algorithm SHA256
 ```
 
 **Command Prompt:**
 ```cmd
-certutil -hashfile OMSAT-C-1.0.23-setup.exe SHA256
+certutil -hashfile OMSAT-C-1.0.24-setup.exe SHA256
 ```
 
 Compare the output with the SHA256 value in `INSTALLER_MANIFEST.md` (generated on the build machine by `scripts/build_and_verify_installer.py` at `radiology-electron/release/INSTALLER_MANIFEST.md`; it is not committed to the repo, so obtain it from the build machine or the release package alongside the installer).
@@ -56,12 +56,12 @@ Compare the output with the SHA256 value in `INSTALLER_MANIFEST.md` (generated o
 
 **Interactive Installation (GUI):**
 ```powershell
-.\OMSAT-C-1.0.23-setup.exe
+.\OMSAT-C-1.0.24-setup.exe
 ```
 
 **Silent Installation (Command Line):**
 ```powershell
-.\OMSAT-C-1.0.23-setup.exe /S
+.\OMSAT-C-1.0.24-setup.exe /S
 ```
 
 The silent installation:
@@ -100,7 +100,7 @@ Use the provided PowerShell test script:
 
 ```powershell
 # From project root
-.\scripts\test_install.ps1 -InstallerPath ".\radiology-electron\release\1.0.23\OMSAT-C-1.0.23-setup.exe"
+.\scripts\test_install.ps1 -InstallerPath ".\radiology-electron\release\1.0.24\OMSAT-C-1.0.24-setup.exe"
 ```
 
 **Test options:**
@@ -265,7 +265,7 @@ User data location (if keeping):
 
 ### Code Signing
 
-The current installer (v1.0.23) is **not code-signed**. Windows may show:
+The current installer (v1.0.24) is **not code-signed**. Windows may show:
 - "Windows protected your PC" SmartScreen warning
 - "Unknown publisher" warning
 

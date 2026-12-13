@@ -90,7 +90,7 @@ OMSAT-C is a medical speech-to-text application designed for air-gapped deployme
 **General:**
 - Name: `OMSAT-C`
 - Publisher: `Your Organization`
-- Software version: `1.0.23`
+- Software version: `1.0.24`
 
 **Application Catalog:**
 - Icon: Use `OMSAT-C.exe` icon resource
@@ -99,21 +99,21 @@ OMSAT-C is a medical speech-to-text application designed for air-gapped deployme
 #### Deployment Type
 
 **General:**
-- Name: `OMSAT-C 1.0.23 Windows Installer`
+- Name: `OMSAT-C 1.0.24 Windows Installer`
 - Technology: `Script Installer`
 
 **Content:**
-- Content location: `\\server\share\OMSAT-C\1.0.23\`
-- Installation program: `OMSAT-C-1.0.23-setup.exe /S`
+- Content location: `\\server\share\OMSAT-C\1.0.24\`
+- Installation program: `OMSAT-C-1.0.24-setup.exe /S`
 - Uninstall program: `"%LOCALAPPDATA%\Programs\OMSAT-C\Uninstall OMSAT-C.exe" /S`
 
 **Detection Method:**
 ```powershell
-# Detection script (version range comparison: matches 1.0.23 or later)
+# Detection script (version range comparison: matches 1.0.24 or later)
 $installPath = "$env:LOCALAPPDATA\Programs\OMSAT-C\OMSAT-C.exe"
 if (Test-Path $installPath) {
     $version = [version](Get-Item $installPath).VersionInfo.FileVersion
-    $required = [version]"1.0.23"
+    $required = [version]"1.0.24"
     if ($version -ge $required) {
         Write-Host "Installed"
         exit 0
@@ -155,10 +155,10 @@ exit 1
 - Name: `OMSAT-C`
 - Description: `Medical speech-to-text application`
 - Publisher: `Your Organization`
-- App Version: `1.0.23`
+- App Version: `1.0.24`
 
 **Program:**
-- Install command: `OMSAT-C-1.0.23-setup.exe /S`
+- Install command: `OMSAT-C-1.0.24-setup.exe /S`
 - Uninstall command: `"%LOCALAPPDATA%\Programs\OMSAT-C\Uninstall OMSAT-C.exe" /S`
 - Install behavior: `User`
 - Device restart behavior: `No specific action`
@@ -177,7 +177,7 @@ exit 1
 $path = "$env:LOCALAPPDATA\Programs\OMSAT-C\OMSAT-C.exe"
 if (Test-Path $path) {
     $v = [version][System.Diagnostics.FileVersionInfo]::GetVersionInfo($path).FileVersion
-    $required = [version]"1.0.23"
+    $required = [version]"1.0.24"
     if ($v -ge $required) { Write-Host "Installed"; exit 0 }
 }
 exit 1
@@ -193,7 +193,7 @@ exit 1
 
 ```powershell
 # startup.ps1
-$installer = "\\domain\share\OMSAT-C\OMSAT-C-1.0.23-setup.exe"
+$installer = "\\domain\share\OMSAT-C\OMSAT-C-1.0.24-setup.exe"
 $testPath = "$env:LOCALAPPDATA\Programs\OMSAT-C\OMSAT-C.exe"
 
 if (-not (Test-Path $testPath)) {
@@ -399,7 +399,7 @@ See [Upgrade Guide](UPGRADE_GUIDE.md) for version upgrade procedures.
 
 ### Code Signing
 
-Current version (1.0.23) is not code-signed. See [Code Signing](CODE_SIGNING.md) for details and future plans.
+Current version (1.0.24) is not code-signed. See [Code Signing](CODE_SIGNING.md) for details and future plans.
 
 **Mitigation:**
 - Verify SHA256 checksums before deployment
@@ -439,7 +439,7 @@ Current version (1.0.23) is not code-signed. See [Code Signing](CODE_SIGNING.md)
 ```
 HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Uninstall\OMSAT-C
   DisplayName: OMSAT-C
-  DisplayVersion: 1.0.23
+  DisplayVersion: 1.0.24
   InstallLocation: C:\Users\<user>\AppData\Local\Programs\OMSAT-C
   UninstallString: C:\Users\<user>\AppData\Local\Programs\OMSAT-C\Uninstall OMSAT-C.exe
   Publisher: Your Organization
@@ -462,6 +462,6 @@ HKEY_CURRENT_USER\Software\OMSAT-C
 
 ---
 
-**Version:** 1.0.23  
-**Last Updated:** 2026-09-29  
+**Version:** 1.0.24\
+**Last Updated:** 2026-12-13\
 **Document:** docs/ADMIN_GUIDE.md

@@ -124,7 +124,7 @@ For silent installation:
 
 This installer is designed for air-gapped clinical environments:
 - No internet connection required during installation
-- All AI/ML components bundled (Python runtime, OpenVINO, models)
+- Standalone Python runtime, sherpa-onnx, and MedASR bundled
 - Self-contained deployment (~1.5 GB)
 
 ## System Requirements

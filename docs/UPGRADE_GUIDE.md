@@ -6,6 +6,7 @@ This guide covers upgrading OMSAT-C from previous versions while preserving user
 
 | From Version | To Version | Method | Notes |
 |--------------|------------|--------|-------|
+| 1.0.23 | 1.0.24 | Direct install | Windows installer bundles sherpa-onnx MedASR. OpenVINO requires separately provisioned weights. |
 | 1.0.22 | 1.0.23 | Direct install | Default backend changed (OpenVINO LASR-CTC → sherpa-onnx MedASR); model binaries are re-provisioned at build time, not downloaded |
 | 1.0.14 | 1.0.23 | Direct install | Full compatibility |
 | 1.0.13 | 1.0.23 | Direct install | Full compatibility |
@@ -35,7 +36,7 @@ This guide covers upgrading OMSAT-C from previous versions while preserving user
 
 **Method 1: Interactive Upgrade (Recommended)**
 
-1. Download `OMSAT-C-1.0.23-setup.exe`
+1. Download `OMSAT-C-1.0.24-setup.exe`
 2. Run the installer
 3. The installer will detect the existing installation
 4. Choose "Yes" to upgrade
@@ -46,7 +47,7 @@ This guide covers upgrading OMSAT-C from previous versions while preserving user
 
 ```powershell
 # Run silent upgrade
-.\OMSAT-C-1.0.23-setup.exe /S
+.\OMSAT-C-1.0.24-setup.exe /S
 
 # Wait for completion (check Task Manager)
 # Then verify
@@ -134,7 +135,7 @@ A clean install is recommended when:
 
 5. **Install new version:**
    ```powershell
-   .\OMSAT-C-1.0.23-setup.exe /S
+   .\OMSAT-C-1.0.24-setup.exe /S
    ```
 
 6. **Restore user data:**
@@ -197,7 +198,7 @@ For mass deployment in clinical environments:
 $installPath = "$env:LOCALAPPDATA\Programs\OMSAT-C\OMSAT-C.exe"
 $version = (Get-Item $installPath -ErrorAction SilentlyContinue).VersionInfo.FileVersion
 
-$required = [version]"1.0.23"
+$required = [version]"1.0.24"
 if ($version -ge $required) {
     Write-Host "Installed"
     exit 0
@@ -211,7 +212,7 @@ if ($version -ge $required) {
 ```powershell
 # Deploy-OMSAT.ps1
 param(
-    [string]$InstallerPath = "\\server\share\OMSAT-C-1.0.23-setup.exe",
+    [string]$InstallerPath = "\\server\share\OMSAT-C-1.0.24-setup.exe",
     [switch]$Silent
 )
 
