@@ -64,7 +64,7 @@ test('test_failed_vocab_save_does_not_update_local_list', async () => {
   fireEvent.click(screen.getByText('alpha'));
   const input = screen.getByPlaceholderText('Enter correct spelling...');
   fireEvent.change(input, { target: { value: 'ALPHA' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Remember' }));
 
   await waitFor(() => expect(addVocabularyTerm).toHaveBeenCalledTimes(1));
   // Let the post-IPC continuation (clear form / splice) settle.

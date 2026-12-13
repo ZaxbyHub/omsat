@@ -13,6 +13,7 @@ import { useAppStore } from './stores/appStore';
 import { useAudioRecorder } from './hooks/useAudioRecorder';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { noticeTone } from './lib/noticeTone';
+import { isTranscriptComposing, settleTranscriptCompositions } from './lib/transcriptComposition';
 import { ToastProvider, useToast, Dialog, Button } from './ui';
 import { ThemeProvider } from './lib/theme';
 
@@ -71,8 +72,9 @@ function AppContent(): JSX.Element {
       }
     });
     const unsubscribeClose = api.onWindowCloseRequested((id) => {
+      settleTranscriptCompositions();
       const state = useAppStore.getState();
-      if (!state.transcript && !state.draftText && !state.isRecording &&
+      if (!state.transcript && !state.draftText && !state.isRecording && !isTranscriptComposing() &&
           state.recordingStatus === 'idle' && !state.isProcessingChunk) {
         lockForClose(true);
         void api.completeWindowClose(id, true).then((result) => {

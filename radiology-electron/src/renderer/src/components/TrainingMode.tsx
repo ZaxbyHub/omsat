@@ -1,6 +1,8 @@
-import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useAppStore } from '../stores/appStore';
+import { TranscriptCompositionConflict, useTranscriptEditor } from '../hooks/useTranscriptEditor';
 import { isIpcFailure } from '../lib/ipcResult';
+import { isTranscriptComposing } from '../lib/transcriptComposition';
 import { spokenKey, splitEdgePunctuation } from '../lib/vocabKey';
 import { Banner, Button, TextInput } from '../ui';
 
@@ -9,284 +11,320 @@ interface VocabularyCorrection {
   correct: string;
 }
 
-/** A correction target identified by word text + occurrence ordinal, NOT by a
- * positional index — transcript mutations between click and submit cannot
- * redirect the splice (issue #17, D-TRN-001). */
-interface ActiveWord {
+interface NoteWord {
   text: string;
-  occurrence: number;
+  start: number;
+  end: number;
+  index: number;
+}
+
+interface Selection extends NoteWord {
+  revision: number;
+}
+
+// A write admitted by a previous Training pane may still be finishing. Wait
+// for its outcome before the next pane asks main for the authoritative list.
+let vocabularyWrite: Promise<void> | undefined;
+
+function trackVocabularyWrite<T>(request: Promise<T>) {
+  const settled = request.then(() => undefined, () => undefined);
+  vocabularyWrite = settled;
+  void settled.then(() => {
+    if (vocabularyWrite === settled) vocabularyWrite = undefined;
+  });
+  return request;
 }
 
 export function TrainingMode() {
-  const { trainingModeEnabled, setTrainingModeEnabled, transcript, setTranscript } = useAppStore();
+  const enabled = useAppStore(state => state.trainingModeEnabled);
+  const sessionEpoch = useAppStore(state => state.sessionEpoch);
+  return enabled ? <TrainingPane key={sessionEpoch} sessionEpoch={sessionEpoch} /> : null;
+}
+
+function TrainingPane({ sessionEpoch }: { sessionEpoch: number }) {
+  const transcript = useAppStore(state => state.transcript);
+  const revision = useAppStore(state => state.transcriptRevision);
+  const exit = useAppStore(state => state.setTrainingModeEnabled);
+  const editor = useTranscriptEditor();
   const [corrections, setCorrections] = useState<VocabularyCorrection[]>([]);
-  const [activeWord, setActiveWord] = useState<ActiveWord | null>(null);
-  const [correctionInput, setCorrectionInput] = useState('');
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  // Vocabulary IPC failures surface here instead of masquerading as success
-  // (issue #18, F-057/PRR-025): main resolves errors as payloads, so a
-  // `catch` cannot see them — every result passes through isIpcFailure.
-  const [vocabError, setVocabError] = useState<string | null>(null);
-  const transcriptRef = useRef(transcript);
-  transcriptRef.current = transcript;
+  const [selected, setSelected] = useState<Selection | null>(null);
+  const [rovingIndex, setRovingIndex] = useState(0);
+  const [input, setInput] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [writing, setWriting] = useState<'remember' | 'delete' | null>(null);
+  const mounted = useRef(false);
+  const tokenNodes = useRef(new Map<number, HTMLSpanElement>());
+  const form = useRef<HTMLFormElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+
+  function paneIsCurrent() {
+    const state = useAppStore.getState();
+    return mounted.current && state.trainingModeEnabled && state.sessionEpoch === sessionEpoch;
+  }
 
   useEffect(() => {
-    if (trainingModeEnabled) {
-      loadCorrections();
-    }
-  }, [trainingModeEnabled]);
-
-  const loadCorrections = async () => {
-    try {
-      const result = await window.electronAPI.getVocabularyTerms();
-      // Failure paths, in order: the hard IpcFailure envelope (registrar /
-      // error boundary), then the success shape's own soft `error` field.
-      // Failed get renders the error, never a silent "0 correction(s)"
-      // (issue #18, F-057c).
-      if (isIpcFailure(result)) {
-        setVocabError(`Failed to load vocabulary: ${result.error}`);
-        setCorrections([]);
-        return;
-      }
-      if (result.error) {
-        setVocabError(`Failed to load vocabulary: ${result.error}`);
-        setCorrections([]);
-        return;
-      }
-      setVocabError(null);
-      const correctionsArray = result.corrections || {};
-      setCorrections(
-        Object.entries(correctionsArray).map(([spoken, correct]) => ({
-          spoken,
-          correct: String(correct)
-        }))
-      );
-    } catch (error) {
-      console.error('Failed to load corrections:', error);
-      setVocabError('Failed to load vocabulary');
-      setCorrections([]);
-    }
-  };
-
-  // Split transcript into words for clickable rendering — memoized on
-  // transcript identity so unrelated store updates do not re-split (E-UI-001).
-  const words = useMemo(() => transcript.split(/(\s+)/), [transcript]);
-
-  const handleWordClick = useCallback((word: string, occurrence: number) => {
-    setActiveWord({ text: word, occurrence });
-
-    // Pre-fill with existing correction if available
-    const existing = corrections.find(c => spokenKey(c.spoken).toLowerCase() === spokenKey(word).toLowerCase());
-    setCorrectionInput(existing ? existing.correct : '');
-  }, [corrections]);
-
-  /**
-   * Locate the occurrence-th non-whitespace word equal to `text` in the
-   * CURRENT split. Returns the split-array index, or -1 when the transcript
-   * no longer holds that occurrence (stale target).
-   */
-  const locateOccurrence = (split: string[], text: string, occurrence: number): number => {
-    let seen = 0;
-    for (let i = 0; i < split.length; i++) {
-      if (split[i].trim() && split[i] === text) {
-        seen += 1;
-        if (seen === occurrence) return i;
+    let cancelled = false;
+    async function loadVocabulary() {
+      try {
+        if (vocabularyWrite) await vocabularyWrite;
+        if (cancelled || !paneIsCurrent()) return;
+        const result = await window.electronAPI.getVocabularyTerms();
+        if (cancelled || !paneIsCurrent()) return;
+        if (isIpcFailure(result) || result.error) {
+          setLoadError(`Failed to load vocabulary: ${result.error}`);
+          return;
+        }
+        setCorrections(Object.entries(result.corrections ?? {}).map(([spoken, correct]) => ({ spoken, correct })));
+      } catch {
+        if (!cancelled && paneIsCurrent()) setLoadError('Failed to load vocabulary.');
+      } finally {
+        if (!cancelled && paneIsCurrent()) setLoading(false);
       }
     }
-    return -1;
-  };
+    void loadVocabulary();
+    return () => { cancelled = true; };
+  }, [loadAttempt, sessionEpoch]);
 
-  const handleSubmitCorrection = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!activeWord || !correctionInput.trim()) return;
-
-    setIsSubmitting(true);
-    try {
-      // Verify-then-commit: re-locate the chosen occurrence in the CURRENT
-      // transcript BEFORE any side effect, so an interleaved mutation can
-      // never redirect the splice.
-      const current = transcriptRef.current.split(/(\s+)/);
-      const target = locateOccurrence(current, activeWord.text, activeWord.occurrence);
-      if (target === -1) {
-        // Stale target: commit nothing (no vocabulary write, no splice).
-        setActiveWord(null);
-        setCorrectionInput('');
-        return;
-      }
-
-      const key = spokenKey(activeWord.text);
-      const result = await window.electronAPI.addVocabularyTerm(key, correctionInput.trim());
-      if (isIpcFailure(result)) {
-        // Failed save: surface the error and leave the form and the
-        // transcript exactly as they are (issue #18, F-057c/PRR-025).
-        setVocabError(`Failed to save correction: ${result.error}`);
-        return;
-      }
-
-      // Update local corrections list
-      setCorrections((prev) => {
-        const filtered = prev.filter(c => c.spoken !== key);
-        return [...filtered, { spoken: key, correct: correctionInput.trim() }];
-      });
-
-      // Re-locate AFTER the await: a transcript mutation landing during the
-      // IPC round trip must not have the pre-await snapshot splice land on
-      // the wrong token. If the target vanished mid-flight, the vocabulary
-      // term stays (it remains a valid spoken→correct mapping) but the
-      // transcript is left untouched.
-      const live = transcriptRef.current.split(/(\s+)/);
-      const liveTarget = locateOccurrence(live, activeWord.text, activeWord.occurrence);
-      if (liveTarget !== -1) {
-        const { lead, trail } = splitEdgePunctuation(live[liveTarget]);
-        live[liveTarget] = lead + correctionInput.trim() + trail;
-        setTranscript(live.join(''));
-      }
-
-      setActiveWord(null);
-      setCorrectionInput('');
-    } catch (error) {
-      console.error('Failed to add correction:', error);
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
-
-  const handleDeleteCorrection = async (spoken: string) => {
-    try {
-      const result = await window.electronAPI.deleteVocabularyTerm(spoken);
-      if (isIpcFailure(result)) {
-        setVocabError(`Failed to delete correction: ${result.error}`);
-        return;
-      }
-      if (result === false) {
-        setVocabError(`Correction for "${spoken}" was not found`);
-        return;
-      }
-
-      // Update local state
-      const newCorrections = corrections.filter((c) => c.spoken !== spoken);
-      setCorrections(newCorrections);
-      setVocabError(null);
-
-      // If the deleted correction was for the active word, clear the input
-      if (activeWord && spokenKey(activeWord.text) === spoken) {
-        setCorrectionInput('');
-      }
-    } catch (error) {
-      console.error('Failed to delete correction:', error);
-      setVocabError('Failed to delete correction');
-    }
-  };
-
-  const handleCancelCorrection = () => {
-    setActiveWord(null);
-    setCorrectionInput('');
-  };
-
-  const handleTranscriptChange = (newTranscript: string) => {
-    setTranscript(newTranscript);
-  };
-
-  // Render clickable words
-  const renderClickableTranscript = () => {
-    const seen = new Map<string, number>();
-
-    return words.map((word, idx) => {
-      if (!word.trim()) {
-        // Render whitespace as-is
-        return <span key={idx}>{word}</span>;
-      }
-
-      const occurrence = (seen.get(word) ?? 0) + 1;
-      seen.set(word, occurrence);
-      const isActive = activeWord?.text === word && activeWord?.occurrence === occurrence;
-      const hasCorrection = corrections.some(c => spokenKey(c.spoken).toLowerCase() === spokenKey(word).toLowerCase());
-
-      return (
-        <span
-          key={idx}
-          onClick={() => handleWordClick(word, occurrence)}
-          className={`
-            cursor-pointer rounded px-0.5 transition-colors duration-150
-            hover:bg-danger-subtle
-            ${isActive ? 'bg-danger-subtle ring-2 ring-accent-record' : ''}
-            ${hasCorrection ? 'border-b-2 border-accent-record' : ''}
-          `}
-          title={hasCorrection ? 'Has correction' : 'Click to correct'}
-        >
-          {word}
-        </span>
-      );
+  const { segments, wordCount } = useMemo(() => {
+    let offset = 0;
+    let count = 0;
+    const parts = transcript.split(/(\s+)/).map(text => {
+      const start = offset;
+      offset += text.length;
+      return { text, start, end: offset, index: text.trim() ? count++ : -1 };
     });
-  };
+    return { segments: parts, wordCount: count };
+  }, [transcript]);
+  const currentIndex = Math.min(rovingIndex, wordCount - 1);
+  const replacement = input.trim();
+  const rulesByKey = useMemo(() => {
+    const rules = new Map<string, VocabularyCorrection>();
+    for (const rule of corrections) {
+      const normalized = spokenKey(rule.spoken);
+      const key = normalized.toLowerCase();
+      const existing = rules.get(key);
+      if (!existing || (normalized === rule.spoken && spokenKey(existing.spoken) !== existing.spoken)) {
+        rules.set(key, rule);
+      }
+    }
+    return rules;
+  }, [corrections]);
+  const key = selected ? spokenKey(selected.text) : '';
+  const storedKey = rulesByKey.get(key.toLowerCase())?.spoken ?? key;
+  const canRemember = !!replacement && !loading && !loadError && !writing;
 
-  if (!trainingModeEnabled) {
-    return null;
+  function focusWord(index = currentIndex) {
+    const next = Math.min(index, tokenNodes.current.size - 1);
+    const target = tokenNodes.current.get(next);
+    if (target) target.focus();
+    else heading.current?.focus();
+  }
+
+  function selectWord(word: NoteWord) {
+    if (vocabularyWrite || writing || !paneIsCurrent()) return;
+    const state = useAppStore.getState();
+    if (state.transcriptRevision !== revision || state.transcript !== transcript) {
+      setNotice('The note changed. Select a term again.');
+      return;
+    }
+    setRovingIndex(word.index);
+    setSelected({ ...word, revision });
+    setInput(rulesByKey.get(spokenKey(word.text).toLowerCase())?.correct ?? '');
+    setNotice(null);
+    form.current?.querySelector('input')?.focus();
+  }
+
+  function navigateWord(event: KeyboardEvent<HTMLSpanElement>, word: NoteWord) {
+    switch (event.key) {
+      case 'ArrowLeft': focusWord(Math.max(0, word.index - 1)); break;
+      case 'ArrowRight': focusWord(word.index + 1); break;
+      case 'Home': focusWord(0); break;
+      case 'End': focusWord(wordCount - 1); break;
+      case 'Enter':
+      case ' ': selectWord(word); break;
+      default: return;
+    }
+    event.preventDefault();
+  }
+
+  function clearSelection(restoreFocus: boolean) {
+    setSelected(null);
+    setInput('');
+    if (restoreFocus) focusWord();
+  }
+
+  function currentNote(target: Selection) {
+    const state = useAppStore.getState();
+    if (!paneIsCurrent() || isTranscriptComposing() || target.revision !== state.transcriptRevision ||
+        state.transcript !== transcript || state.transcript.slice(target.start, target.end) !== target.text) return null;
+    return state;
+  }
+
+  function splice(state: NonNullable<ReturnType<typeof currentNote>>, target: Selection) {
+    const { lead, trail } = splitEdgePunctuation(target.text);
+    state.setTranscript(state.transcript.slice(0, target.start) + lead + replacement + trail +
+      state.transcript.slice(target.end));
+  }
+
+  function conflict(saved: boolean) {
+    clearSelection(form.current?.contains(document.activeElement) ?? false);
+    setNotice(saved
+      ? 'Saved for future notes. This note changed before the edit could be applied. Select a term again.'
+      : 'The note changed. Select a term again.');
+  }
+
+  function applyOnce() {
+    if (!selected || !replacement || vocabularyWrite || writing) return;
+    const state = currentNote(selected);
+    if (!state) { conflict(false); return; }
+    splice(state, selected);
+    setNotice(null);
+    clearSelection(true);
+  }
+
+  async function remember() {
+    if (!selected || !canRemember || vocabularyWrite) return;
+    if (!currentNote(selected)) { conflict(false); return; }
+    setWriting('remember');
+    setNotice(null);
+    try {
+      const result = await trackVocabularyWrite(window.electronAPI.addVocabularyTerm(storedKey, replacement));
+      if (!paneIsCurrent()) return;
+      if (isIpcFailure(result)) throw new Error(result.error);
+      setCorrections(previous => [
+        ...previous.filter(rule => rule.spoken !== storedKey),
+        { spoken: storedKey, correct: replacement },
+      ]);
+      const state = currentNote(selected);
+      if (!state) { conflict(true); return; }
+      splice(state, selected);
+      clearSelection(form.current?.contains(document.activeElement) ?? false);
+    } catch (error) {
+      if (!paneIsCurrent()) return;
+      setNotice(error instanceof Error ? `Failed to save correction: ${error.message}` : 'Failed to save correction.');
+      if (form.current?.contains(document.activeElement) || document.activeElement === document.body) {
+        form.current?.querySelector('input')?.focus();
+      }
+    } finally {
+      if (paneIsCurrent()) setWriting(null);
+    }
+  }
+
+  async function deleteCorrection(spoken: string, button: HTMLButtonElement) {
+    if (vocabularyWrite || writing || !paneIsCurrent()) return;
+    setWriting('delete');
+    setNotice(null);
+    try {
+      const result = await trackVocabularyWrite(window.electronAPI.deleteVocabularyTerm(spoken));
+      if (!paneIsCurrent()) return;
+      if (isIpcFailure(result)) throw new Error(result.error);
+      if (result === false) throw new Error('Rule was not found.');
+      setCorrections(previous => previous.filter(rule => rule.spoken !== spoken));
+      if (document.activeElement === button) heading.current?.focus();
+    } catch (error) {
+      if (!paneIsCurrent()) return;
+      setNotice(error instanceof Error ? `Failed to delete correction: ${error.message}` : 'Failed to delete correction.');
+    } finally {
+      if (paneIsCurrent()) setWriting(null);
+    }
   }
 
   return (
     <div className="absolute inset-0 bg-background z-content flex h-full">
-      {/* Main transcript area. pb-24 keeps the bottom 96px clear for the floating record button
-          (64px, plus its elapsed label while recording), which stays visible over this panel:
-          without it the button covered the correction form's Cancel button (issue #65 sweep). */}
+      {/* Keep the correction form clear of the floating record button. */}
       <div className="flex-1 flex flex-col min-h-0 bg-background pb-24">
         <div className="flex items-center justify-between p-4 bg-surface border-b border-border-color">
           <h2 className="text-lg font-semibold text-text-primary">Training Mode</h2>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => setTrainingModeEnabled(false)}
-          >
+          <Button variant="ghost" size="sm" onClick={() => exit(false)}>
             Exit Training Mode
           </Button>
         </div>
 
         <div className="flex-1 overflow-auto p-6">
-          {/* Clickable word transcript */}
-          <div className="w-full h-full min-h-[400px] bg-transparent text-text-primary text-base leading-relaxed whitespace-pre-wrap">
-            {transcript ? (
-              renderClickableTranscript()
-            ) : (
-              <span className="text-text-secondary italic">
-                Click on any word to correct it...
-              </span>
-            )}
+          {wordCount > 0 && (
+            <p id="training-word-instructions" className="mb-2 text-xs text-text-secondary">
+              Select a term to correct. Use the arrow keys to move and Enter to select.
+            </p>
+          )}
+          <div className="w-full min-h-[400px] bg-transparent text-text-primary text-base leading-relaxed whitespace-pre-wrap">
+            {segments.map(word => {
+              if (!word.text) return null;
+              if (word.index === -1) return <span key={word.start}>{word.text}</span>;
+              const active = selected?.revision === revision && selected.start === word.start;
+              const hasRule = rulesByKey.has(spokenKey(word.text).toLowerCase());
+              return (
+                <span
+                  key={word.start}
+                  ref={element => {
+                    if (element) tokenNodes.current.set(word.index, element);
+                    else tokenNodes.current.delete(word.index);
+                  }}
+                  role="button"
+                  tabIndex={word.index === currentIndex ? 0 : -1}
+                  aria-pressed={active}
+                  aria-describedby="training-word-instructions"
+                  onFocus={() => setRovingIndex(word.index)}
+                  onClick={() => selectWord(word)}
+                  onKeyDown={event => navigateWord(event, word)}
+                  className={`cursor-pointer rounded px-0.5 transition-colors duration-150 hover:bg-danger-subtle ui-focusable
+                    ${active ? 'bg-danger-subtle ring-2 ring-accent-record' : ''}
+                    ${hasRule ? 'border-b-2 border-accent-record' : ''}`}
+                  title={hasRule ? 'Has correction' : 'Click to correct'}
+                >
+                  {word.text}
+                </span>
+              );
+            })}
+            {!transcript && <span className="text-text-secondary italic">No transcript to correct yet.</span>}
           </div>
         </div>
 
-        {/* Correction Form - appears when a word is selected */}
-        {activeWord && (
+        {selected && (
           <div className="p-4 bg-surface border-t border-border-color">
-            <form onSubmit={handleSubmitCorrection} className="flex items-center gap-3">
-              <div className="flex-1">
-                <label htmlFor="training-correction-input" className="text-xs text-text-secondary block mb-1">
-                  Correct "{activeWord.text}" to:
-                </label>
-                <TextInput
-                  id="training-correction-input"
-                  value={correctionInput}
-                  onChange={(e) => setCorrectionInput(e.target.value)}
-                  placeholder="Enter correct spelling..."
-                  autoFocus
-                />
-              </div>
-              <div className="flex gap-2 pt-5">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={handleCancelCorrection}
-                  disabled={isSubmitting}
-                >
+            <form ref={form} onSubmit={event => { event.preventDefault(); applyOnce(); }}>
+              <label htmlFor="training-correction-input" className="text-xs text-text-secondary block mb-1">
+                Correct "{selected.text}" to:
+              </label>
+              <TextInput
+                id="training-correction-input"
+                value={input}
+                onChange={event => setInput(event.target.value)}
+                placeholder="Enter correct spelling..."
+                readOnly={!!writing}
+                autoFocus
+              />
+              {selected.revision === revision && (
+                <p className="mt-1 text-xs text-text-secondary whitespace-pre-wrap">
+                  {transcript.slice(Math.max(0, selected.start - 26), selected.start)}
+                  <strong>{selected.text}</strong>{transcript.slice(selected.end, selected.end + 26)}
+                </p>
+              )}
+              {replacement && (
+                <div role="region" aria-label="Future rule preview" id="training-rule-preview" className="mt-1 text-xs text-text-secondary">
+                  <span>{key} → {replacement} in future notes. Also applies to the selected term when it is still current.</span>
+                </div>
+              )}
+              <div className="mt-2 flex flex-wrap justify-end gap-2">
+                <Button type="button" variant="ghost" size="sm" onClick={() => { clearSelection(true); setNotice(null); }} disabled={!!writing}>
                   Cancel
                 </Button>
+                <Button type="submit" variant="primary" size="sm" disabled={!replacement || !!writing}>
+                  Apply once
+                </Button>
                 <Button
-                  type="submit"
-                  variant="primary"
-                  size="sm"
-                  disabled={!correctionInput.trim() || isSubmitting}
+                  type="button" variant="secondary" size="sm" onClick={() => { void remember(); }}
+                  aria-disabled={!canRemember}
+                  aria-describedby={replacement ? 'training-rule-preview' : undefined}
                 >
-                  {isSubmitting ? 'Saving...' : 'Save'}
+                  {writing === 'remember' ? 'Saving…' : 'Remember'}
                 </Button>
               </div>
             </form>
@@ -294,64 +332,59 @@ export function TrainingMode() {
         )}
       </div>
 
-      {/* Corrections panel */}
       <div className="w-80 bg-surface border-l border-border-color overflow-y-auto flex flex-col">
         <div className="p-4 border-b border-border-color">
-          <h3 className="text-base font-semibold text-text-primary mb-2">Vocabulary Corrections</h3>
-          {vocabError ? (
-            <Banner tone="danger">{vocabError}</Banner>
-          ) : (
-            <p className="text-sm text-text-secondary">
-              {corrections.length} correction(s)
-            </p>
+          <h3 ref={heading} tabIndex={-1} className="text-base font-semibold text-text-primary mb-2">Vocabulary Corrections</h3>
+          {notice && <Banner tone="warning">{notice}</Banner>}
+          {loadError && (
+            <Banner tone="danger" action={
+              <Button type="button" size="sm" onClick={() => {
+                setLoadError(null);
+                setLoading(true);
+                setLoadAttempt(attempt => attempt + 1);
+              }}>Retry</Button>
+            }>{loadError}</Banner>
+          )}
+          {loading && <p role="status" className="text-sm text-text-secondary">Loading corrections…</p>}
+          {!loading && !loadError && (
+            <p className="text-sm text-text-secondary">{corrections.length} correction(s)</p>
           )}
         </div>
 
         <div className="p-2 flex-1 overflow-y-auto">
-          {corrections.length === 0 ? (
-            <div className="pt-2 text-text-secondary text-sm">
-              No corrections yet. Click on a word to add one.
-            </div>
-          ) : (
-            corrections.map((correction) => (
-              <div
-                key={correction.spoken}
-                className="p-3 mb-2 bg-sunken rounded-card border border-border-color"
-              >
-                <div className="flex justify-between items-start mb-1">
-                  <span className="text-sm font-medium text-text-primary">
-                    {correction.spoken}
-                  </span>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => handleDeleteCorrection(correction.spoken)}
-                    title="Delete correction"
-                    aria-label={`Delete correction for ${correction.spoken}`}
-                  >
-                    ×
-                  </Button>
-                </div>
-                <span className="text-xs text-accent-record">
-                  → {correction.correct}
-                </span>
-              </div>
-            ))
+          {!loading && !loadError && corrections.length === 0 && (
+            <div className="pt-2 text-text-secondary text-sm">No corrections yet. Select a term to add one.</div>
           )}
+          {corrections.map(correction => (
+            <div key={correction.spoken} className="p-3 mb-2 bg-sunken rounded-card border border-border-color">
+              <div className="flex justify-between items-start mb-1">
+                <span className="text-sm font-medium text-text-primary">{correction.spoken}</span>
+                <Button
+                  type="button" variant="ghost" size="sm"
+                  aria-disabled={!!writing} title="Delete correction"
+                  aria-label={`Delete correction for ${correction.spoken}`}
+                  onClick={event => { void deleteCorrection(correction.spoken, event.currentTarget); }}
+                >
+                  ×
+                </Button>
+              </div>
+              <span className="text-xs text-accent-record">→ {correction.correct}</span>
+            </div>
+          ))}
         </div>
 
-        {/* Manual edit textarea at bottom */}
         <div className="p-4 border-t border-border-color">
           <label htmlFor="training-manual-edit" className="text-xs text-text-secondary block mb-2">
             Manual Edit (Full Transcript)
           </label>
           <textarea
+            key={editor.textareaKey}
+            {...editor.inputProps}
             id="training-manual-edit"
-            value={transcript}
-            onChange={(e) => handleTranscriptChange(e.target.value)}
             className="ui-input ui-focusable h-24 py-2 text-sm resize-none"
             placeholder="Edit full transcript..."
           />
+          <TranscriptCompositionConflict editor={editor} />
         </div>
       </div>
     </div>

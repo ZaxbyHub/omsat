@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import { isTranscriptComposing, settleTranscriptCompositions } from '../lib/transcriptComposition';
 import { joinTranscript } from '../lib/transcriptJoin';
 
 interface BackendInfo {
@@ -118,6 +119,15 @@ function invalidateDiscard() {
   return { discardRequest: null, clearArmed: false } as const;
 }
 
+type TranscriptAppendListener = (text: string, sessionEpoch: number) => void;
+const transcriptAppendListeners = new Set<TranscriptAppendListener>();
+
+/** Observe each original speech chunk, including a chunk that joins to a no-op. */
+export function subscribeTranscriptAppends(listener: TranscriptAppendListener): () => void {
+  transcriptAppendListeners.add(listener);
+  return () => transcriptAppendListeners.delete(listener);
+}
+
 export const useAppStore = create<AppState>()(
   persist(
     (set, get) => ({
@@ -157,12 +167,15 @@ export const useAppStore = create<AppState>()(
         })),
       // One space between word chunks; none before a chunk that opens with
       // punctuation or a line break rendered from a spoken command.
-      appendTranscript: (text) =>
+      appendTranscript: (text) => {
+        const sessionEpoch = get().sessionEpoch;
         set((state) => {
           const transcript = joinTranscript(state.transcript, text);
           if (transcript === state.transcript) return state;
           return { ...invalidateDiscard(), transcript, transcriptRevision: state.transcriptRevision + 1 };
-        }),
+        });
+        for (const listener of transcriptAppendListeners) listener(text, sessionEpoch);
+      },
       setDraftText: (text) =>
         set((state) => text === state.draftText ? state : ({ ...invalidateDiscard(), draftText: text })),
       // Legacy combined writer, kept for callers/tests that only know the
@@ -197,9 +210,13 @@ export const useAppStore = create<AppState>()(
       setHelpOpen: (open) =>
         set((state) => state.helpOpen === open || (open && captureOwnsControls(state))
           ? state : ({ ...invalidateDiscard(), helpOpen: open })),
-      setTrainingModeEnabled: (enabled) =>
-        set((state) => state.trainingModeEnabled === enabled || (enabled && captureOwnsControls(state))
-          ? state : ({ ...invalidateDiscard(), trainingModeEnabled: enabled })),
+      setTrainingModeEnabled: (enabled) => {
+        const state = get();
+        if (state.trainingModeEnabled === enabled || (enabled && captureOwnsControls(state))) return;
+        settleTranscriptCompositions();
+        if (isTranscriptComposing()) return;
+        set({ ...invalidateDiscard(), trainingModeEnabled: enabled });
+      },
       setSelectedDevice: (deviceId) => set({ selectedDevice: deviceId }),
       setAlwaysOnTop: (enabled) => set({ alwaysOnTop: enabled }),
       setHighpassHz: (hz) =>

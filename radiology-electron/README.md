@@ -522,7 +522,7 @@ These optimizations and reliability features work together to provide a stable, 
 
 ### Vocabulary Management
 
-Open Settings (gear button, or `Ctrl+,`) and go to Settings → Training & Vocabulary (turn on Training Mode there, or press `F2`). With Training Mode on, correct words in the transcript; corrections are saved to `user_vocab.json` and applied to later transcriptions.
+Open Settings (gear button, or `Ctrl+,`) and go to Settings → Training & Vocabulary (turn on Training Mode there, or press `F2`). Select a term in Training Mode. With the keyboard, Tab to the transcript, use the arrow keys to move between terms, and press Enter to select one. **Apply once** changes only the selected occurrence. **Remember** shows the rule for future notes before saving it to `user_vocab.json` and applies the edit to the selected occurrence if it is still current. If the note changes, select the term again before editing that note.
 
 ### Keyboard Shortcuts
 

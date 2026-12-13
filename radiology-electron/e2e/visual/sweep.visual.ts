@@ -172,7 +172,7 @@ for (const vp of Object.keys(MANIFEST.viewports)) {
     const form = await box(page.locator('form').filter({ has: page.getByPlaceholder('Enter correct spelling...') }));
     const button = await box(recordButton(page).locator('xpath=../..'));
     expect(intersects(form, button), `record button ${JSON.stringify(button)} overlaps the correction form ${JSON.stringify(form)}`).toBe(false);
-    for (const name of ['Cancel', 'Save']) {
+    for (const name of ['Cancel', 'Apply once', 'Remember']) {
       const control = await box(page.getByRole('button', { name, exact: true }));
       expect(intersects(control, button), `record button overlaps ${name}`).toBe(false);
     }

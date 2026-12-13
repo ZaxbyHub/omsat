@@ -193,15 +193,16 @@ describe('C11 supplementary (issue #17): wiring, inertness, render rate, splice,
   it('(4) stale-target submit commits nothing (no vocabulary write, no splice)', async () => {
     useAppStore.setState({ transcript: 'alpha beta', trainingModeEnabled: true });
     render(<TrainingMode />);
+    await waitFor(() => expect(window.electronAPI.getVocabularyTerms).toHaveBeenCalledTimes(1));
     fireEvent.click(screen.getAllByText('beta')[0]);
     // Interleaved mutation removes the target word entirely.
     act(() => {
-      useAppStore.setState({ transcript: 'alpha gamma' });
+      useAppStore.getState().setTranscript('alpha gamma');
     });
     fireEvent.change(screen.getByPlaceholderText('Enter correct spelling...'), {
       target: { value: 'GAMMA2' },
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Apply once' }));
     await act(async () => {
       await Promise.resolve();
     });
@@ -218,14 +219,19 @@ describe('C11 supplementary (issue #17): wiring, inertness, render rate, splice,
   it('(5) three occurrences: clicking the middle occurrence replaces exactly that one', async () => {
     useAppStore.setState({ transcript: 'x alpha y alpha z alpha', trainingModeEnabled: true });
     render(<TrainingMode />);
+    await waitFor(() => expect(window.electronAPI.getVocabularyTerms).toHaveBeenCalledTimes(1));
     fireEvent.click(screen.getAllByText('alpha')[1]);
     fireEvent.change(screen.getByPlaceholderText('Enter correct spelling...'), {
       target: { value: 'MID' },
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Apply once' }));
     await act(async () => {
       await Promise.resolve();
     });
+    expect(
+      (window as any).electronAPI.addVocabularyTerm,
+      'C11: Apply once must not persist a vocabulary term'
+    ).not.toHaveBeenCalled();
     expect(
       useAppStore.getState().transcript,
       'C11: the middle occurrence of three identical words must be the one replaced (kills a replace-last cheat)'
@@ -376,22 +382,24 @@ describe('C11 supplementary (issue #17): wiring, inertness, render rate, splice,
   it('(11) transcript mutation during the vocabulary await cannot mis-splice', async () => {
     (window as any).electronAPI.addVocabularyTerm = vi.fn(async () => {
       // Mutate the transcript DURING the IPC round trip.
-      useAppStore.setState({ transcript: 'gamma alpha beta' });
+      useAppStore.getState().setTranscript('gamma alpha beta');
     });
     useAppStore.setState({ transcript: 'alpha beta', trainingModeEnabled: true });
     render(<TrainingMode />);
+    await waitFor(() => expect(window.electronAPI.getVocabularyTerms).toHaveBeenCalledTimes(1));
     fireEvent.click(screen.getAllByText('alpha')[0]);
     fireEvent.change(screen.getByPlaceholderText('Enter correct spelling...'), {
       target: { value: 'ALPHA2' },
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Remember' }));
     await act(async () => {
       await Promise.resolve();
     });
+    expect((window as any).electronAPI.addVocabularyTerm).toHaveBeenCalledTimes(1);
     expect(
       useAppStore.getState().transcript,
-      'C11: the splice must re-locate the occurrence in the POST-await transcript, not the pre-await snapshot'
-    ).toBe('gamma ALPHA2 beta');
+      'C11: a changed revision during Remember must not receive an ordinal-based splice'
+    ).toBe('gamma alpha beta');
   });
 
   it('(12) KeyboardHelp Escape row describes the current behavior', () => {
@@ -405,15 +413,16 @@ describe('C11 supplementary (issue #17): wiring, inertness, render rate, splice,
   it('(13) target vanishing during the await keeps the vocabulary term and leaves the transcript untouched', async () => {
     (window as any).electronAPI.addVocabularyTerm = vi.fn(async () => {
       // 'beta' disappears during the IPC round trip (post-await miss).
-      useAppStore.setState({ transcript: 'alpha gamma' });
+      useAppStore.getState().setTranscript('alpha gamma');
     });
     useAppStore.setState({ transcript: 'alpha beta', trainingModeEnabled: true });
     render(<TrainingMode />);
+    await waitFor(() => expect(window.electronAPI.getVocabularyTerms).toHaveBeenCalledTimes(1));
     fireEvent.click(screen.getAllByText('beta')[0]);
     fireEvent.change(screen.getByPlaceholderText('Enter correct spelling...'), {
       target: { value: 'BETA2' },
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Remember' }));
     await act(async () => {
       await Promise.resolve();
     });
@@ -423,7 +432,7 @@ describe('C11 supplementary (issue #17): wiring, inertness, render rate, splice,
     ).toBe(true);
     expect(
       useAppStore.getState().transcript,
-      'C11: a mid-flight-miss must leave the transcript untouched (the term stays; no splice lands anywhere)'
+      'C11: Remember persists after the request starts, but a stale correction target never splices into the changed transcript'
     ).toBe('alpha gamma');
   });
 

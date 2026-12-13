@@ -2459,7 +2459,22 @@ def apply_user_vocab(text: str, user_vocab: Dict[str, str]) -> str:
             # Compile and cache
             try:
                 escaped_wrong = re.escape(wrong)
-                pattern = re.compile(r"\b" + escaped_wrong + r"\b", re.IGNORECASE)
+                # Signed, leading-decimal and percentage rules intentionally
+                # retain their affixes. A word boundary cannot enclose these
+                # at whitespace, and a partial match could change a value.
+                affixed_number = (
+                    (wrong[0] in "+-." or wrong.endswith("%"))
+                    and re.fullmatch(r"[+-]?(?:\d+(?:\.\d+)?|\.\d+)%?", wrong)
+                )
+                if affixed_number:
+                    pattern = re.compile(
+                        r"(?<![\w.+\u2013\u2212-])(?<!\d[,'\u00a0\u2009\u2019\u202f])"
+                        + escaped_wrong
+                        + r"(?![\w%]|[.,'\u00a0\u2009\u2019\u202f]\d)",
+                        re.IGNORECASE,
+                    )
+                else:
+                    pattern = re.compile(r"\b" + escaped_wrong + r"\b", re.IGNORECASE)
                 _vocab_regex_cache[cache_key] = pattern  # Update global cache
                 batch_compiled[cache_key] = pattern
             except re.error as e:
@@ -3169,15 +3184,20 @@ def postprocess_results(text: str, capitalise_start: bool = True) -> str:
     a sentence from the previous window.
     """
     text = render_format_tokens(text, capitalise_start)
-    # Keys saved by older Training Mode builds can carry the clicked word's
-    # punctuation ("fracture."), which a word-boundary match never hits.
-    # A clean key always wins over an old punctuated one for the same word:
-    # the clean entry is the user's newer correction.
-    entries = list(load_user_vocab().items())
-    user_vocab = {wrong: right for wrong, right in entries if not isinstance(wrong, str) or _vocab_key(wrong) == wrong}
-    for wrong, right in entries:
-        if isinstance(wrong, str):
-            user_vocab.setdefault(_vocab_key(wrong) or wrong, right)
+    # Older Training builds saved punctuation on keys. Prefer a clean key
+    # and choose one rule per normalized case-insensitive key, as in Training.
+    entries = [
+        (wrong, _vocab_key(wrong) or wrong, right)
+        for wrong, right in load_user_vocab().items()
+        if isinstance(wrong, str)
+    ]
+    user_vocab = {}
+    seen_keys = set()
+    for wrong, normalized, right in sorted(entries, key=lambda entry: entry[0] != entry[1]):
+        key = normalized.lower()
+        if key not in seen_keys:
+            user_vocab[normalized] = right
+            seen_keys.add(key)
     abbrevs = load_abbreviations() if ENABLE_ABBREVIATION_EXPANSION else {}
     lines = []
     for i, line in enumerate(text.split("\n")):
