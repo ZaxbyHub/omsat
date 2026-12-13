@@ -127,7 +127,7 @@ Settings: top (stub device list selected).
 | --- | --- | --- |
 | min | ![sweep/settings-top--dark--min.png](../__screenshots__/win32/sweep/settings-top--dark--min.png)<br>`90de85ace3de` | ![sweep/settings-top--light--min.png](../__screenshots__/win32/sweep/settings-top--light--min.png)<br>`af892babb946` |
 | default | ![sweep/settings-top--dark--default.png](../__screenshots__/win32/sweep/settings-top--dark--default.png)<br>`70a24ae195f1` | ![sweep/settings-top--light--default.png](../__screenshots__/win32/sweep/settings-top--light--default.png)<br>`2f02b9e539f3` |
-| wide | ![sweep/settings-top--dark--wide.png](../__screenshots__/win32/sweep/settings-top--dark--wide.png)<br>`26a22488318e` | ![sweep/settings-top--light--wide.png](../__screenshots__/win32/sweep/settings-top--light--wide.png)<br>`9972d4025e0a` |
+| wide | ![sweep/settings-top--dark--wide.png](../__screenshots__/win32/sweep/settings-top--dark--wide.png)<br>`6c3983c0642d` | ![sweep/settings-top--light--wide.png](../__screenshots__/win32/sweep/settings-top--light--wide.png)<br>`852a6e84fce5` |
 | element: settings-audio-device | ![sweep/settings-top--settings-audio-device--dark.png](../__screenshots__/win32/sweep/settings-top--settings-audio-device--dark.png)<br>`6da2726e2866` | ![sweep/settings-top--settings-audio-device--light.png](../__screenshots__/win32/sweep/settings-top--settings-audio-device--light.png)<br>`684bcd6a0122` |
 | element: settings-appearance | ![sweep/settings-top--settings-appearance--dark.png](../__screenshots__/win32/sweep/settings-top--settings-appearance--dark.png)<br>`2626a7417e10` | ![sweep/settings-top--settings-appearance--light.png](../__screenshots__/win32/sweep/settings-top--settings-appearance--light.png)<br>`76798044b601` |
 
