@@ -125,7 +125,7 @@ Settings: top (stub device list selected).
 
 | shot | dark | light |
 | --- | --- | --- |
-| min | ![sweep/settings-top--dark--min.png](../__screenshots__/win32/sweep/settings-top--dark--min.png)<br>`763c1e6aaf7b` | ![sweep/settings-top--light--min.png](../__screenshots__/win32/sweep/settings-top--light--min.png)<br>`e14e8bce9140` |
+| min | ![sweep/settings-top--dark--min.png](../__screenshots__/win32/sweep/settings-top--dark--min.png)<br>`90de85ace3de` | ![sweep/settings-top--light--min.png](../__screenshots__/win32/sweep/settings-top--light--min.png)<br>`af892babb946` |
 | default | ![sweep/settings-top--dark--default.png](../__screenshots__/win32/sweep/settings-top--dark--default.png)<br>`b712a9d75b1d` | ![sweep/settings-top--light--default.png](../__screenshots__/win32/sweep/settings-top--light--default.png)<br>`44739a0ba483` |
 | wide | ![sweep/settings-top--dark--wide.png](../__screenshots__/win32/sweep/settings-top--dark--wide.png)<br>`26a22488318e` | ![sweep/settings-top--light--wide.png](../__screenshots__/win32/sweep/settings-top--light--wide.png)<br>`9972d4025e0a` |
 | element: settings-audio-device | ![sweep/settings-top--settings-audio-device--dark.png](../__screenshots__/win32/sweep/settings-top--settings-audio-device--dark.png)<br>`6da2726e2866` | ![sweep/settings-top--settings-audio-device--light.png](../__screenshots__/win32/sweep/settings-top--settings-audio-device--light.png)<br>`684bcd6a0122` |
@@ -162,7 +162,7 @@ Engine loading with progress.
 
 | shot | dark | light |
 | --- | --- | --- |
-| default | ![sweep/loading-progress--dark--default.png](../__screenshots__/win32/sweep/loading-progress--dark--default.png)<br>`c13a8283e973` | ![sweep/loading-progress--light--default.png](../__screenshots__/win32/sweep/loading-progress--light--default.png)<br>`1b2c02f693cb` |
+| default | ![sweep/loading-progress--dark--default.png](../__screenshots__/win32/sweep/loading-progress--dark--default.png)<br>`ca5dacc3339f` | ![sweep/loading-progress--light--default.png](../__screenshots__/win32/sweep/loading-progress--light--default.png)<br>`22862da301d2` |
 
 ## loading-error
 
@@ -183,5 +183,5 @@ The fast 7-shot smoke (smoke.visual.ts), dark theme, default viewport.
 | idle | ![idle.png](../__screenshots__/win32/idle.png)<br>`ac8773ad95ea` |
 | keyboard-help | ![keyboard-help.png](../__screenshots__/win32/keyboard-help.png)<br>`01bd28aa9360` |
 | recording-draft | ![recording-draft.png](../__screenshots__/win32/recording-draft.png)<br>`d5e9b5c5027d` |
-| settings-dialog | ![settings-dialog.png](../__screenshots__/win32/settings-dialog.png)<br>`fd17f0f4e495` |
+| settings-dialog | ![settings-dialog.png](../__screenshots__/win32/settings-dialog.png)<br>`c2a692e16202` |
 | training-mode | ![training-mode.png](../__screenshots__/win32/training-mode.png)<br>`fc6f79fae392` |
