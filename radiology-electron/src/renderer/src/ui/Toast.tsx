@@ -23,6 +23,7 @@ export interface Toast {
   id: string;
   message: string;
   type: ToastTone;
+  replacementKey?: string;
   /** Bumped when an identical toast is shown again: restarts the auto-dismiss timer. */
   nonce: number;
   /** Set once the toast is fading out: it no longer counts as a duplicate. */
@@ -32,6 +33,8 @@ export interface Toast {
 }
 
 export interface ToastOptions {
+  /** Update the message of an existing notice from the same source. */
+  replacementKey?: string;
   /**
    * Default false. true: the toast stays until the user dismisses it (no timer, and the
    * MAX_TOASTS cap never drops it). For errors a user who looked away must still see.
@@ -88,13 +91,15 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     const persistent = options?.persistent === true;
     const prev = toastsRef.current;
     let next: Toast[];
-    const same = (t: Toast) => !t.exiting && t.message === message && t.type === type;
+    const replacementKey = options?.replacementKey;
+    const same = (t: Toast) => !t.exiting && t.type === type && t.replacementKey === replacementKey &&
+      (replacementKey !== undefined || t.message === message);
     if (prev.some(same)) {
       // A repeat stays visible for a full duration instead of vanishing on the old timer;
       // a persistent repeat makes the showing toast persistent.
-      next = prev.map((t) => (same(t) ? { ...t, nonce: t.nonce + 1, persistent: t.persistent || persistent } : t));
+      next = prev.map((t) => (same(t) ? { ...t, message, nonce: t.nonce + 1, persistent: t.persistent || persistent } : t));
     } else {
-      next = [...prev, { id: `toast-${nextId.current++}`, message, type, nonce: 0, persistent }];
+      next = [...prev, { id: `toast-${nextId.current++}`, message, type, replacementKey, nonce: 0, persistent }];
       // Over the cap, drop the oldest toast that is neither persistent nor the one just
       // added. When every older toast is persistent the list exceeds the cap instead (the
       // viewport scrolls, so every dismiss stays reachable).
@@ -155,7 +160,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
         <div role="status" aria-live="polite" aria-atomic="false" aria-relevant="additions" className="ui-toast-region">
           {polite.map(renderItem)}
         </div>
-        <div role="alert" aria-live="assertive" aria-atomic="false" aria-relevant="additions" className="ui-toast-region">
+        <div role="alert" aria-live="assertive" aria-atomic="false" aria-relevant="additions text" className="ui-toast-region">
           {assertive.map(renderItem)}
         </div>
       </div>,

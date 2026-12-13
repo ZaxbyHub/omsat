@@ -12,7 +12,7 @@ export type CaptureAttemptStatus = {
 
 interface UseAudioRecorderProps {
   onTranscription?: (text: string) => void;
-  onCaptureLoss?: (message: string) => void;
+  onCaptureLoss?: (message: string, replacementKey?: string) => void;
 }
 
 interface CaptureAttempt {
@@ -22,7 +22,7 @@ interface CaptureAttempt {
   hasSpeech: boolean;
   disconnected: boolean;
   acceptingAudio: boolean;
-  losses: Set<number>;
+  losses: { first: number; last: number; from: number; to: number }[];
 }
 
 // Live decoding uses overlapping windows (lib/windowScheduler.ts): 20 s of
@@ -219,19 +219,35 @@ export function useAudioRecorder({ onTranscription, onCaptureLoss }: UseAudioRec
       if (ownsRequest()) settleCommit(request.index);
     };
     const reportLoss = () => {
-      if (!captureAttempt || !ownsRequest() || captureAttempt.losses.has(request.index)) return;
-      captureAttempt.losses.add(request.index);
+      if (!captureAttempt || !ownsRequest()) return;
+      const ranges = captureAttempt.losses;
+      const last = ranges.at(-1);
+      if (last && request.index <= last.last) return;
       const from = request.index * STRIDE_SECONDS + request.keep.keepFromS;
       const to = request.index * STRIDE_SECONDS + (request.keep.keepToS ?? request.samples.length / 16000);
-      const message = `Audio from take ${captureAttempt.id}, window ${request.index + 1} was lost (seconds ${from.toFixed(1)}–${to.toFixed(1)})`;
-      if (onCaptureLossRef.current) onCaptureLossRef.current(message);
+      if (last && request.index === last.last + 1 && Math.abs(from - last.to) < 0.001) {
+        last.last = request.index;
+        last.to = to;
+      } else {
+        ranges.push({ first: request.index, last: request.index, from, to });
+      }
+      const interval = (range: CaptureAttempt['losses'][number]) =>
+        `seconds ${range.from.toFixed(1)}–${range.to.toFixed(1)}`;
+      const first = ranges[0];
+      const message = ranges.length === 1 && first.first === first.last
+        ? `Audio from take ${captureAttempt.id}, window ${first.first + 1} was lost (${interval(first)})`
+        : `Audio from take ${captureAttempt.id} was lost in ${ranges.map((range) => {
+          const windows = range.first === range.last
+            ? `window ${range.first + 1}`
+            : `windows ${range.first + 1}–${range.last + 1}`;
+          return `${windows} (${interval(range)})`;
+        }).join(', ')}`;
+      if (onCaptureLossRef.current) onCaptureLossRef.current(message, `capture-loss:${captureAttempt.id}`);
       else setRecorderNotice({ kind: 'dropped', text: message });
     };
     if (!hasSpeech(request.samples, request.keep, SILENCE_RMS_THRESHOLD)) {
       // Visible feedback instead of a silent vanish (issue #18, F-059).
-      setRecorderNotice({ kind: 'silence', text: captureAttempt && !captureAttempt.hasSpeech
-        ? `No speech detected for take ${captureAttempt.id} — quiet audio skipped`
-        : 'Quiet audio skipped — no speech detected' });
+      setRecorderNotice({ kind: 'silence', text: 'Quiet audio skipped — no speech detected' });
       const skipped = commitChainRef.current.then(settleCurrent);
       commitChainRef.current = skipped;
       return track(skipped);
@@ -376,8 +392,10 @@ export function useAudioRecorder({ onTranscription, onCaptureLoss }: UseAudioRec
       // window transcription — not just the latest one (issue #18, PRR-003).
       await flushFinal();
       if (startGenerationRef.current !== stopGeneration) return;
-      if (stoppedAttempt && stoppedAttempt.sampleCount === 0) {
+      if (stoppedAttempt?.sampleCount === 0) {
         setRecorderNotice({ kind: 'info', text: `No audio captured for take ${stoppedAttempt.id}` });
+      } else if (stoppedAttempt && !stoppedAttempt.hasSpeech) {
+        setRecorderNotice({ kind: 'silence', text: `No speech detected for take ${stoppedAttempt.id} — quiet audio skipped` });
       }
       // From here on, refuse NEW submissions: a window boundary crossing
       // inside the await-all window must not add a window that stop will
@@ -413,6 +431,7 @@ export function useAudioRecorder({ onTranscription, onCaptureLoss }: UseAudioRec
             message: stoppedAttempt.disconnected ? 'Microphone disconnected' : undefined,
             retryable: stoppedAttempt.disconnected,
           });
+          attemptRef.current = null;
         }
         stopInFlightRef.current = false;
       }
@@ -441,7 +460,7 @@ export function useAudioRecorder({ onTranscription, onCaptureLoss }: UseAudioRec
       hasSpeech: false,
       disconnected: false,
       acceptingAudio: true,
-      losses: new Set(),
+      losses: [],
     };
     attemptRef.current = captureAttempt;
     setCaptureStatus({ phase: 'starting' });
@@ -476,7 +495,7 @@ export function useAudioRecorder({ onTranscription, onCaptureLoss }: UseAudioRec
         setCaptureStatus({ phase: 'stopped', device: captureAttempt.device, message: 'Microphone disconnected', retryable: true });
         const message = 'Microphone disconnected — recording stopped';
         // Publish before flushing the final window, which may itself report silence.
-        if (onCaptureLossRef.current) onCaptureLossRef.current(message);
+        if (onCaptureLossRef.current) onCaptureLossRef.current(`${message} (take ${captureAttempt.id})`);
         else setRecorderNotice({ kind: 'disconnected', text: message });
         void stopRecordingRef.current?.();
       };

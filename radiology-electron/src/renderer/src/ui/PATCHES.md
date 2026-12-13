@@ -100,3 +100,4 @@ Upstream may want these fixes too; when re-vendoring, re-apply or drop an entry 
 ### `src/ui/toast.css`
 - What: leaves room below the notice viewport for the recording control and timer. Keeps scrollable notices below the toolbar at minimum window size.
 - Why: persistent interruption and loss notices could intercept Start and Stop in a small window (#85).
+- The Toast provider supports a replacement key so consecutive lost windows can update one live notice per take (#86).

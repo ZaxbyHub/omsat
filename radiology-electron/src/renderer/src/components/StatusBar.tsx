@@ -23,11 +23,12 @@ function describeCapture(capture: CaptureAttemptStatus): string {
 export function StatusBar({ captureStatus, onRetry }: StatusBarProps = {}) {
   const backendInfo = useAppStore((state) => state.backendInfo);
   const backendReady = useAppStore((state) => state.backendReady);
+  const backendMessage = useAppStore((state) => state.backendStatus.message);
   const recordingStatus = useAppStore((state) => state.recordingStatus);
   const retry = captureStatus?.retryable && recordingStatus === 'idle' && onRetry;
-  const text = recordingStatus === 'stopping'
-    ? 'Finishing recording'
-    : captureStatus ? describeCapture(captureStatus) : backendReady ? 'Ready' : 'Initializing...';
+  const idleText = backendReady ? 'Ready' : 'Initializing...';
+  const attemptText = captureStatus ? describeCapture(captureStatus) : idleText;
+  const text = recordingStatus === 'stopping' ? 'Finishing recording' : attemptText;
   const tone = captureStatus?.retryable ? 'warning' : backendReady ? 'success' : 'info';
 
   return (
@@ -37,6 +38,9 @@ export function StatusBar({ captureStatus, onRetry }: StatusBarProps = {}) {
           <span className="text-text-secondary">{backendInfo?.runtime || 'Unknown Runtime'}</span>
           <span className="text-text-secondary">{backendInfo?.model || 'Unknown Model'}</span>
         </div>
+        {!backendReady && recordingStatus !== 'idle' && (
+          <span className="truncate text-text-secondary" title={backendMessage}>Engine unavailable · {backendMessage}</span>
+        )}
         <StatusPill status={tone} className="min-w-0">
           <span className="truncate" title={captureStatus ? text : undefined}>{text}</span>
         </StatusPill>

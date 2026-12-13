@@ -38,8 +38,8 @@ function AppContent(): JSX.Element {
     backendProgress, trainingModeEnabled, recorderNotice,
   } = useAppStore();
   const { showToast } = useToast();
-  const showCaptureLoss = useCallback((message: string) => {
-    showToast(message, 'error', { persistent: true });
+  const showCaptureLoss = useCallback((message: string, replacementKey?: string) => {
+    showToast(message, 'error', { persistent: true, replacementKey });
   }, [showToast]);
 
   const { startRecording, stopRecording, discardRecording, audioLevel, captureStatus, error: transcriptionError, clearError } = useAudioRecorder({
