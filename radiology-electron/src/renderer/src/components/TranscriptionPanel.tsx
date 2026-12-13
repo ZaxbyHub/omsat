@@ -1,9 +1,11 @@
 import { useState } from 'react';
 import { useAppStore } from '../stores/appStore';
+import { TranscriptCompositionConflict, useTranscriptEditor } from '../hooks/useTranscriptEditor';
 import { Button, Dialog } from '../ui';
 
 export function TranscriptionPanel() {
-  const { transcript, draftText, setTranscript, isProcessingChunk, discardRequest, requestDiscard, cancelDiscard, confirmNewSession } = useAppStore();
+  const { transcript, draftText, isProcessingChunk, discardRequest, requestDiscard, cancelDiscard, confirmNewSession } = useAppStore();
+  const editor = useTranscriptEditor();
   const handleClear = () => { requestDiscard(); };
   const [copied, setCopied] = useState(false);
 
@@ -64,15 +66,17 @@ export function TranscriptionPanel() {
             Transcript
           </label>
           <textarea
+            key={editor.textareaKey}
+            {...editor.inputProps}
             id="transcript-textarea"
             aria-label="Transcript"
             className="w-full h-full bg-transparent resize-none outline-none font-mono text-base text-text-primary leading-relaxed placeholder:text-text-tertiary"
-            value={transcript}
-            onChange={(e) => setTranscript(e.target.value)}
             placeholder="Ready to transcribe..."
             spellCheck={false}
           />
         </div>
+
+        <TranscriptCompositionConflict editor={editor} />
 
         {/* Live draft of the audio since the last committed window: muted
             (tertiary text, italic, behind a rule), outside the editable

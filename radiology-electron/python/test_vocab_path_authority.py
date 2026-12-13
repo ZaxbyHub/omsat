@@ -46,6 +46,36 @@ def test_user_vocab_from_electron_user_data_path_wins(tmp_path, monkeypatch):
     assert out == "The patient has cardiac issues."
 
 
+def test_saved_vocabulary_applies_and_deletion_restores_output(tmp_path, monkeypatch):
+    monkeypatch.setattr(iw, "app_data_dir", str(tmp_path))
+    vocab_file = tmp_path / "user_vocab.json"
+    vocab_file.write_text('{"corrections": {"Mass": "nodule"}}', encoding="utf-8")
+
+    assert iw.postprocess_results("mass {period}") == "Nodule."
+
+    vocab_file.unlink()
+    iw.invalidate_vocab_cache()
+    assert iw.postprocess_results("mass {period}") == "Mass."
+
+
+def test_saved_affixed_numbers_apply_only_as_complete_values(tmp_path, monkeypatch):
+    monkeypatch.setattr(iw, "app_data_dir", str(tmp_path))
+    vocab_file = tmp_path / "user_vocab.json"
+    vocab_file.write_text('{"corrections": {"-5": "-4", "5%": "6%"}}', encoding="utf-8")
+
+    assert iw.postprocess_results("-5, -50, -5%, -5.2, -5,000, -5'000, 5%, 15%, +5%, −5%, –5%, 1,5%.") == (
+        "-4, -50, -5%, -5.2, -5,000, -5'000, 6%, 15%, +5%, −5%, –5%, 1,5%."
+    )
+
+
+def test_clean_rule_wins_over_case_variant_legacy_rule(tmp_path, monkeypatch):
+    monkeypatch.setattr(iw, "app_data_dir", str(tmp_path))
+    vocab_file = tmp_path / "user_vocab.json"
+    vocab_file.write_text('{"corrections": {"Foo.": "legacy", "foo": "Foo"}}', encoding="utf-8")
+
+    assert iw.postprocess_results("foo", capitalise_start=False) == "Foo"
+
+
 def test_invalidate_vocab_cache_clears_sticky_resolved_path(tmp_path, monkeypatch):
     old_dir = tmp_path / "old-location"
     monkeypatch.setattr(iw, "app_data_dir", str(old_dir))

@@ -1,22 +1,7 @@
 /**
- * Acceptance check C8 (AC8) — class DISCRIMINATING (RED at base 94d0576).
- *
- * REAL appStore + REAL TrainingMode. electronAPI vocabulary stubs are added
- * on window.electronAPI in beforeEach; the store is reset between tests.
- *
- * Test 1 (prefix `C8: splice`): correction submit must re-locate the chosen
- *   word occurrence in the CURRENT transcript (mutation-safe splice).
- *   Scenario: transcript 'alpha beta gamma alpha', click the SECOND 'alpha'
- *   span (occurrence ordinal 2), mutate the transcript to
- *   'alpha gamma alpha delta' BEFORE submitting, submit 'ALPHA2'.
- *   Expected final transcript: 'alpha gamma ALPHA2 delta' — the word that
- *   still occupies the chosen occurrence (the 2nd alpha) is replaced.
- *   Base splices positionally at the click-time word index 3 and lands on
- *   'delta' instead, so exact-equality fails.
- * Test 2 (prefix `C8: alignment`): corrections empty state must not be
- *   vertically centered (no py-8 together with text-center).
- * Test 3 (prefix `C8: memo`): unrelated store updates must not re-split the
- *   transcript (split memoized on transcript identity).
+ * C8 regression coverage after Workstream S2 (#92).
+ * A revision change requires reselection even if the same ordinal still
+ * exists. Empty-list alignment and memoized splitting remain coverage floors.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
@@ -43,39 +28,76 @@ describe('C8 (AC8): TrainingMode mutation-safe splice, empty-state alignment, me
     vi.restoreAllMocks();
   });
 
-  it('C8: splice — submit re-locates the chosen occurrence in the current transcript', async () => {
+  it('C8: splice — an intervening revision requires reselection before Apply once', async () => {
     useAppStore.setState({ transcript: 'alpha beta gamma alpha', trainingModeEnabled: true });
     render(<TrainingMode />);
+    await waitFor(() =>
+      expect((window as any).electronAPI.getVocabularyTerms).toHaveBeenCalledTimes(1)
+    );
 
-    // Click the SECOND 'alpha' word span (occurrence ordinal 2, click-time word index 3).
+    // Click the SECOND 'alpha' word span (occurrence ordinal 2).
     const alphas = screen.getAllByText('alpha');
-    expect(
-      alphas.length === 2,
-      'C8: splice setup — expected exactly two alpha word spans in the transcript'
-    ).toBe(true);
+    expect(alphas).toHaveLength(2);
     fireEvent.click(alphas[1]);
 
-    // Interleaved transcript mutation BEFORE submitting the correction.
+    // The selected occurrence still exists, but it now belongs to a new revision.
     act(() => {
-      useAppStore.setState({ transcript: 'alpha gamma alpha delta' });
+      useAppStore.getState().setTranscript('alpha gamma alpha delta');
     });
 
     fireEvent.change(screen.getByPlaceholderText('Enter correct spelling...'), {
       target: { value: 'ALPHA2' },
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-
-    await waitFor(() => {
-      expect(
-        (window as any).electronAPI.addVocabularyTerm.mock.calls.length > 0,
-        'C8: splice — submitting the correction must call addVocabularyTerm'
-      ).toBe(true);
-    });
+    fireEvent.click(screen.getByRole('button', { name: 'Apply once' }));
 
     expect(
       useAppStore.getState().transcript,
-      'C8: splice must re-locate the chosen occurrence and replace the second alpha (base positionally splices the click-time index and replaces the wrong token)'
-    ).toBe('alpha gamma ALPHA2 delta');
+      'C8: applying to an earlier revision must not retarget an ordinal occurrence'
+    ).toBe('alpha gamma alpha delta');
+    expect(
+      (window as any).electronAPI.addVocabularyTerm,
+      'C8: Apply once must not persist a vocabulary mapping'
+    ).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert')).toHaveTextContent(/changed|conflict|select again|reselect/i);
+  });
+
+  it('keeps Training open until the manual editor composition conflict is resolved', async () => {
+    useAppStore.getState().setTranscript('Initial');
+    useAppStore.getState().setTrainingModeEnabled(true);
+    render(<TrainingMode />);
+    const manual = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Manual Edit (Full Transcript)' });
+    manual.focus();
+    fireEvent.compositionStart(manual);
+    fireEvent.input(manual, {
+      target: { value: 'Composition' }, data: 'Composition', inputType: 'insertCompositionText', isComposing: true,
+    });
+    act(() => useAppStore.getState().setTranscript('Competing update'));
+    await act(async () => { fireEvent.compositionEnd(manual, { data: 'Composition' }); });
+    expect(screen.getByRole('alert')).toHaveTextContent(/changed while.*composing/i);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Exit Training Mode' }));
+    expect(useAppStore.getState().trainingModeEnabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Keep composed text' }));
+    expect(useAppStore.getState().transcript).toBe('Composition');
+    fireEvent.click(screen.getByRole('button', { name: 'Exit Training Mode' }));
+    expect(useAppStore.getState().trainingModeEnabled).toBe(false);
+  });
+
+  it('edits the effective clean rule when an older punctuated rule also exists', async () => {
+    useAppStore.getState().setTranscript('small mass');
+    useAppStore.getState().setTrainingModeEnabled(true);
+    (window as any).electronAPI.getVocabularyTerms = vi.fn(async () => ({
+      corrections: { 'mass.': 'legacy', mass: 'current' },
+    }));
+    render(<TrainingMode />);
+    await screen.findByText('2 correction(s)');
+
+    fireEvent.click(screen.getByRole('button', { name: 'mass' }));
+    const input = screen.getByPlaceholderText('Enter correct spelling...');
+    expect(input).toHaveValue('current');
+    fireEvent.change(input, { target: { value: 'nodule' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Remember' }));
+    await waitFor(() => expect(window.electronAPI.addVocabularyTerm).toHaveBeenCalledWith('mass', 'nodule'));
   });
 
   it('C8: alignment — corrections empty state is top-aligned like the populated list', async () => {
