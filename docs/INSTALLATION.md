@@ -207,7 +207,7 @@ Test-Path "$env:LOCALAPPDATA\Programs\OMSAT-C\resources\data\vocabulary\radlex-c
 **Run automated test:**
 ```powershell
 # From project root (for IT validation)
-.\scripts\test_install.ps1 -InstallerPath ".\OMSAT-C-1.0.24-setup.exe" -SkipLaunchTest
+.\scripts\test_install.ps1 -InstallerPath ".\radiology-electron\release\1.0.24\OMSAT-C-1.0.24-setup.exe" -SkipLaunchTest
 ```
 
 ## Uninstallation
