@@ -118,7 +118,7 @@ test('AC1: Training, Settings, Help and loading keep Stop reachable for every fo
         await app.evaluate(({ BrowserWindow }) => {
           BrowserWindow.getAllWindows()[0].webContents.send('backend-status', { status: 'ready', message: 'Ready' });
         });
-        await page.getByText('Ready', { exact: true }).first().waitFor({ timeout: 5000 });
+        await expect.poll(() => start.isEnabled(), { timeout: 5000 }).toBe(true);
       }
     }
   }
