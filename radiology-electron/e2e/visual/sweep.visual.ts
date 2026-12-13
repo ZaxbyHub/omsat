@@ -66,11 +66,12 @@ for (const state of MANIFEST.states) {
   for (const theme of MANIFEST.themes) {
     test(`${state.id} [${theme}] ${tags(state, '@sweep-pixels')}`, async ({ page }) => {
       await reach(page, state, theme);
+      // Collect every pixel mismatch before reporting failure for this state.
       for (const vp of state.viewports) {
         await useViewport(page, vp);
         await settle(page);
         const key = `${state.id}--${theme}--${vp}`;
-        await expect(page, key).toHaveScreenshot(fullPageShot(state.id, theme, vp), {
+        await expect.soft(page, key).toHaveScreenshot(fullPageShot(state.id, theme, vp), {
           ...EXACT,
           ...PIXEL_EXCEPTIONS[key]?.options,
         });
@@ -82,7 +83,7 @@ for (const state of MANIFEST.states) {
           const key = `${state.id}--${theme}--${el}`;
           const target = ELEMENTS[el](page);
           await expect(target, `${key}: one element`).toHaveCount(1);
-          await expect(target, key).toHaveScreenshot(elementShot(state.id, el, theme), {
+          await expect.soft(target, key).toHaveScreenshot(elementShot(state.id, el, theme), {
             ...EXACT,
             ...PIXEL_EXCEPTIONS[key]?.options,
           });
