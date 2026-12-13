@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from 'vitest';
+import type { Locator } from 'playwright';
 import { launchSession, type Session } from './closeout-electron-helper';
 import { watchStopRecording } from './closeout-capture-helper';
 
@@ -91,6 +92,19 @@ test.each(matrix)('AC2: $width×$height, $noticeCount notices, both themes and f
     { name: 'lower-right inset', x: 0.8, y: 0.8 },
   ];
 
+  const clickAt = async (button: Locator, name: string, point: (typeof points)[number]) => {
+    const box = await button.boundingBox();
+    expect(box, `AC2: ${name} must be laid out at ${point.name}`).not.toBeNull();
+    const x = box!.x + box!.width * point.x;
+    const y = box!.y + box!.height * point.y;
+    const hit = await page.evaluate(({ x: px, y: py }) => {
+      const element = document.elementFromPoint(px, py);
+      return element?.closest('button')?.getAttribute('aria-label') ?? null;
+    }, { x, y });
+    expect(hit, `AC2: ${point.name} must hit ${name} through the active notices`).toBe(name);
+    await page.mouse.click(x, y);
+  };
+
   for (const theme of ['light', 'dark'] as const) {
     await page.getByRole('button', { name: 'Open settings' }).click();
     await page.getByTestId(`theme-${theme}`).check();
@@ -99,24 +113,14 @@ test.each(matrix)('AC2: $width×$height, $noticeCount notices, both themes and f
 
     for (const point of points) {
       const startsAtRetry = await page.evaluate(() => (window as any).__captureProbe.starts);
-      await start.click();
+      await clickAt(start, 'Start Recording', point);
       await stop.waitFor({ state: 'visible', timeout: 10000 });
       expect(await page.evaluate(() => (window as any).__captureProbe.starts)).toBe(startsAtRetry + 1);
       expect(await notices.count()).toBe(noticeCount);
 
-      const box = await stop.boundingBox();
-      expect(box, `AC2: Stop Recording must be laid out at ${point.name}`).not.toBeNull();
-      const x = box!.x + box!.width * point.x;
-      const y = box!.y + box!.height * point.y;
-      const hit = await page.evaluate(({ x: px, y: py }) => {
-        const element = document.elementFromPoint(px, py);
-        return element?.closest('button')?.getAttribute('aria-label') ?? null;
-      }, { x, y });
-      expect(hit, `AC2: ${point.name} must hit Stop through the active notices`).toBe('Stop Recording');
-
       const stopsBefore = await page.evaluate(() => (window as any).__captureProbe.stops);
       const finalizationsBefore = await stopInvocations();
-      await page.mouse.click(x, y);
+      await clickAt(stop, 'Stop Recording', point);
       await start.waitFor({ state: 'visible', timeout: 10000 });
       await expect.poll(() => page.evaluate(() => (window as any).__captureProbe.stops), { timeout: 5000 }).toBe(stopsBefore + 1);
       await expect.poll(stopInvocations, { timeout: 5000 }).toBe(finalizationsBefore + 1);
@@ -125,7 +129,8 @@ test.each(matrix)('AC2: $width×$height, $noticeCount notices, both themes and f
   }
 
   expect(await page.evaluate(() => (window as any).__captureProbe.starts)).toBe(startsBefore + 11 + (noticeCount === 3 ? 2 : 0));
-  const dismiss = alerts.getByRole('button', { name: 'Dismiss notification' }).last();
-  await dismiss.click();
-  await expect.poll(() => notices.count()).toBe(noticeCount - 1);
+  for (let remaining = noticeCount; remaining > 0; remaining -= 1) {
+    await alerts.getByRole('button', { name: 'Dismiss notification' }).last().click();
+    await expect.poll(() => notices.count()).toBe(remaining - 1);
+  }
 }, 180000);
