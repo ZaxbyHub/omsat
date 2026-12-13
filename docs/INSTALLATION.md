@@ -6,7 +6,7 @@ This guide covers installing OMSAT-C for clinical use.
 
 ### For End Users
 
-1. Download `OMSAT-C-1.0.23-setup.exe`
+1. Download `OMSAT-C-1.0.24-setup.exe`
 2. Double-click to run
 3. Follow installation wizard
 4. Wait for completion (usually 1-5 minutes)
@@ -16,7 +16,7 @@ This guide covers installing OMSAT-C for clinical use.
 
 ```powershell
 # Silent installation
-.\OMSAT-C-1.0.23-setup.exe /S
+.\OMSAT-C-1.0.24-setup.exe /S
 
 # Verify installation
 Test-Path "$env:LOCALAPPDATA\Programs\OMSAT-C\OMSAT-C.exe"
@@ -62,7 +62,7 @@ See [Air-Gapped Deployment](AIR_GAPPED_DEPLOYMENT.md) for enterprise deployment.
 
 Obtain the installer from your organization's software repository or authorized distributor.
 
-**File:** `OMSAT-C-1.0.23-setup.exe`  
+**File:** `OMSAT-C-1.0.24-setup.exe`\
 **Contents:** Bundles the Python 3.11 runtime, the MedASR model assets, and the Electron app — see `RUNTIME_MANIFEST.md` and `models/MODEL_MANIFEST.md`  
 **SHA256:** See `radiology-electron/release/INSTALLER_MANIFEST.md`, generated at build time by `scripts/build_and_verify_installer.py` (not committed to the repo; obtain it alongside the installer from the build machine or release package)
 
@@ -73,7 +73,7 @@ Before installing, verify the file integrity:
 **PowerShell:**
 ```powershell
 $expectedHash = "YOUR_SHA256_HASH_HERE"
-$actualHash = (Get-FileHash OMSAT-C-1.0.23-setup.exe -Algorithm SHA256).Hash
+$actualHash = (Get-FileHash OMSAT-C-1.0.24-setup.exe -Algorithm SHA256).Hash
 
 if ($actualHash -eq $expectedHash) {
     Write-Host "✓ File verified" -ForegroundColor Green
@@ -84,7 +84,7 @@ if ($actualHash -eq $expectedHash) {
 
 **Command Prompt:**
 ```cmd
-certutil -hashfile OMSAT-C-1.0.23-setup.exe SHA256
+certutil -hashfile OMSAT-C-1.0.24-setup.exe SHA256
 ```
 
 ## Installation Methods
@@ -92,7 +92,7 @@ certutil -hashfile OMSAT-C-1.0.23-setup.exe SHA256
 ### Method 1: Interactive Installation (Recommended for Individuals)
 
 1. **Launch Installer**
-   - Double-click `OMSAT-C-1.0.23-setup.exe`
+   - Double-click `OMSAT-C-1.0.24-setup.exe`
    - If Windows SmartScreen appears, click "More info" → "Run anyway"
 
 2. **License Agreement**
@@ -123,16 +123,16 @@ certutil -hashfile OMSAT-C-1.0.23-setup.exe SHA256
 
 **Command:**
 ```powershell
-OMSAT-C-1.0.23-setup.exe /S
+OMSAT-C-1.0.24-setup.exe /S
 ```
 
 **Options:**
 ```powershell
 # Silent install with custom directory
-OMSAT-C-1.0.23-setup.exe /S /D=C:\Custom\Path
+OMSAT-C-1.0.24-setup.exe /S /D=C:\Custom\Path
 
 # Silent install and create log
-OMSAT-C-1.0.23-setup.exe /S /LOG="C:\install.log"
+OMSAT-C-1.0.24-setup.exe /S /LOG="C:\install.log"
 ```
 
 **Verification:**
@@ -148,11 +148,11 @@ if (Test-Path "$env:LOCALAPPDATA\Programs\OMSAT-C\OMSAT-C.exe") {
 **Group Policy / SCCM:**
 
 ```powershell
-# Detection method script (version range comparison: matches 1.0.23 or later)
+# Detection method script (version range comparison: matches 1.0.24 or later)
 $installPath = "$env:LOCALAPPDATA\Programs\OMSAT-C\OMSAT-C.exe"
 if (Test-Path $installPath) {
     $version = [version](Get-Item $installPath).VersionInfo.FileVersion
-    $required = [version]"1.0.23"
+    $required = [version]"1.0.24"
     if ($version -ge $required) {
         exit 0  # Installed
     }
@@ -162,7 +162,7 @@ exit 1  # Not installed
 
 **Installation command:**
 ```
-OMSAT-C-1.0.23-setup.exe /S
+OMSAT-C-1.0.24-setup.exe /S
 ```
 
 ## Post-Installation
@@ -207,7 +207,7 @@ Test-Path "$env:LOCALAPPDATA\Programs\OMSAT-C\resources\data\vocabulary\radlex-c
 **Run automated test:**
 ```powershell
 # From project root (for IT validation)
-.\scripts\test_install.ps1 -InstallerPath ".\OMSAT-C-1.0.23-setup.exe" -SkipLaunchTest
+.\scripts\test_install.ps1 -InstallerPath ".\radiology-electron\release\1.0.24\OMSAT-C-1.0.24-setup.exe" -SkipLaunchTest
 ```
 
 ## Uninstallation
@@ -382,7 +382,7 @@ Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=(Get-Date).AddM
 **Silent:** Use `/D` parameter (must be last parameter)
 
 ```powershell
-OMSAT-C-1.0.23-setup.exe /S /D=C:\OMSAT
+OMSAT-C-1.0.24-setup.exe /S /D=C:\OMSAT
 ```
 
 ### Registry Entries
@@ -425,6 +425,6 @@ See `CHANGELOG.md` for detailed version history.
 
 ---
 
-**Version:** 1.0.23  
-**Last Updated:** 2026-09-29  
+**Version:** 1.0.24\
+**Last Updated:** 2026-12-13\
 **Document:** docs/INSTALLATION.md
