@@ -97,7 +97,7 @@ Training Mode on, no word selected.
 
 | shot | dark | light |
 | --- | --- | --- |
-| default | ![sweep/training-on--dark--default.png](../__screenshots__/win32/sweep/training-on--dark--default.png)<br>`85d1ff113b57` | ![sweep/training-on--light--default.png](../__screenshots__/win32/sweep/training-on--light--default.png)<br>`089b1a8fa7f8` |
+| default | ![sweep/training-on--dark--default.png](../__screenshots__/win32/sweep/training-on--dark--default.png)<br>`4b695ee0153b` | ![sweep/training-on--light--default.png](../__screenshots__/win32/sweep/training-on--light--default.png)<br>`a012f54107ff` |
 | element: vocab-panel | ![sweep/training-on--vocab-panel--dark.png](../__screenshots__/win32/sweep/training-on--vocab-panel--dark.png)<br>`4290afc3d2a5` | ![sweep/training-on--vocab-panel--light.png](../__screenshots__/win32/sweep/training-on--vocab-panel--light.png)<br>`0f04be42b442` |
 
 ## training-active
@@ -106,10 +106,10 @@ Training Mode with a word selected (correction form).
 
 | shot | dark | light |
 | --- | --- | --- |
-| min | ![sweep/training-active--dark--min.png](../__screenshots__/win32/sweep/training-active--dark--min.png)<br>`e6fb3a745ab7` | ![sweep/training-active--light--min.png](../__screenshots__/win32/sweep/training-active--light--min.png)<br>`dede4947f24d` |
-| default | ![sweep/training-active--dark--default.png](../__screenshots__/win32/sweep/training-active--dark--default.png)<br>`d407711c3e82` | ![sweep/training-active--light--default.png](../__screenshots__/win32/sweep/training-active--light--default.png)<br>`244f8531599b` |
-| wide | ![sweep/training-active--dark--wide.png](../__screenshots__/win32/sweep/training-active--dark--wide.png)<br>`a6536916d772` | ![sweep/training-active--light--wide.png](../__screenshots__/win32/sweep/training-active--light--wide.png)<br>`e0a041310eb1` |
-| element: correction-form | ![sweep/training-active--correction-form--dark.png](../__screenshots__/win32/sweep/training-active--correction-form--dark.png)<br>`00b363ce5eeb` | ![sweep/training-active--correction-form--light.png](../__screenshots__/win32/sweep/training-active--correction-form--light.png)<br>`50c5b1175404` |
+| min | ![sweep/training-active--dark--min.png](../__screenshots__/win32/sweep/training-active--dark--min.png)<br>`e0cfcfe98125` | ![sweep/training-active--light--min.png](../__screenshots__/win32/sweep/training-active--light--min.png)<br>`49e568804a83` |
+| default | ![sweep/training-active--dark--default.png](../__screenshots__/win32/sweep/training-active--dark--default.png)<br>`fc6f79fae392` | ![sweep/training-active--light--default.png](../__screenshots__/win32/sweep/training-active--light--default.png)<br>`09b69ceb6409` |
+| wide | ![sweep/training-active--dark--wide.png](../__screenshots__/win32/sweep/training-active--dark--wide.png)<br>`16d01add998b` | ![sweep/training-active--light--wide.png](../__screenshots__/win32/sweep/training-active--light--wide.png)<br>`14c8f0943476` |
+| element: correction-form | ![sweep/training-active--correction-form--dark.png](../__screenshots__/win32/sweep/training-active--correction-form--dark.png)<br>`b972ecf64b80` | ![sweep/training-active--correction-form--light.png](../__screenshots__/win32/sweep/training-active--correction-form--light.png)<br>`8ba5bdb97a03` |
 
 ## training-vocab-error
 
@@ -117,7 +117,7 @@ Training Mode: vocabulary failed to load.
 
 | shot | dark | light |
 | --- | --- | --- |
-| default | ![sweep/training-vocab-error--dark--default.png](../__screenshots__/win32/sweep/training-vocab-error--dark--default.png)<br>`7d40e7dfc4d2` | ![sweep/training-vocab-error--light--default.png](../__screenshots__/win32/sweep/training-vocab-error--light--default.png)<br>`a8d13b26b88e` |
+| default | ![sweep/training-vocab-error--dark--default.png](../__screenshots__/win32/sweep/training-vocab-error--dark--default.png)<br>`98ee0abbbec4` | ![sweep/training-vocab-error--light--default.png](../__screenshots__/win32/sweep/training-vocab-error--light--default.png)<br>`040932994cce` |
 
 ## settings-top
 
@@ -184,4 +184,4 @@ The fast 7-shot smoke (smoke.visual.ts), dark theme, default viewport.
 | keyboard-help | ![keyboard-help.png](../__screenshots__/win32/keyboard-help.png)<br>`01bd28aa9360` |
 | recording-draft | ![recording-draft.png](../__screenshots__/win32/recording-draft.png)<br>`d5e9b5c5027d` |
 | settings-dialog | ![settings-dialog.png](../__screenshots__/win32/settings-dialog.png)<br>`fd17f0f4e495` |
-| training-mode | ![training-mode.png](../__screenshots__/win32/training-mode.png)<br>`63b80033f578` |
+| training-mode | ![training-mode.png](../__screenshots__/win32/training-mode.png)<br>`fc6f79fae392` |
