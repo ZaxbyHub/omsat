@@ -2,6 +2,8 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, vi } from 'vitest';
 import { useAppStore } from '../src/stores/appStore';
 import App from '../src/App';
+import { SAMPLE_RATE, WINDOW_SECONDS } from '../src/lib/windowScheduler';
+import type { ElectronAPI } from '../../preload/electronAPI';
 
 export interface CaptureTrack {
   label: string;
@@ -76,8 +78,8 @@ export function mediaStream(track: CaptureTrack): MediaStream {
 }
 
 export function installCaptureHarness(
-  getUserMedia: ReturnType<typeof vi.fn>,
-  transcribeAudio = vi.fn(async () => ({ text: '' })),
+  getUserMedia: (constraints?: MediaStreamConstraints) => Promise<MediaStream>,
+  transcribeAudio: ElectronAPI['transcribeAudio'] = vi.fn(async () => ({ text: '' })),
 ): void {
   localStorage.clear();
   CaptureAudioContext.instances.length = 0;
@@ -143,6 +145,13 @@ export function feedSamples(processor: CaptureProcessor, count: number, value: n
     const samples = new Float32Array(4096).fill(value);
     callback({ inputBuffer: { getChannelData: () => samples } });
   }
+}
+
+// The scheduler commits a complete window before it can preview a draft of that size.
+export function isFullCaptureWindow(audio: Uint8Array): boolean {
+  const wavHeaderBytes = 44;
+  const bytesPerSample = 2;
+  return audio.byteLength === wavHeaderBytes + WINDOW_SECONDS * SAMPLE_RATE * bytesPerSample;
 }
 
 export function processorForAttempt(index: number): CaptureProcessor {

@@ -16,6 +16,7 @@ import {
   captureStatus,
   feedSamples,
   installCaptureHarness,
+  isFullCaptureWindow,
   makeCaptureTrack,
   mediaStream,
   processorForAttempt,
@@ -33,9 +34,9 @@ describe('AC1 (#86): microphone attempt notices and stale event ownership', () =
       .mockResolvedValueOnce(mediaStream(firstTrack))
       .mockResolvedValueOnce(mediaStream(quietTrack))
       .mockResolvedValueOnce(mediaStream(retryTrack));
-    const transcribeAudio = vi.fn()
-      .mockResolvedValueOnce({ error: 'SYNTHETIC_ENGINE_FAILURE' })
-      .mockResolvedValue({ text: '' });
+    const transcribeAudio = vi.fn(async (audio: Uint8Array) => (
+      isFullCaptureWindow(audio) ? { error: 'SYNTHETIC_ENGINE_FAILURE' } : { text: '' }
+    ));
 
     installCaptureHarness(getUserMedia, transcribeAudio);
     renderCaptureApp();

@@ -11,12 +11,12 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import {
+  CAPTURE_WINDOW_LOST,
   DEFAULT_VIEWPORT,
   ELEMENTS,
   EXACT,
   MANIFEST,
   STATES,
-  TRANSCRIPTION_FAILED,
   elementShot,
   fullPageShot,
   guardOrigin,
@@ -206,7 +206,7 @@ test('Lumen z-contract with a dialog and a toast open together @sweep-recording 
     (window as unknown as { __omsatSmoke: { mode: string } }).__omsatSmoke.mode = 'error';
   });
   await page.keyboard.press('Escape');
-  await expect(toastAlert(page)).toContainText(TRANSCRIPTION_FAILED);
+  await expect(toastAlert(page)).toContainText(CAPTURE_WINDOW_LOST);
   await page.keyboard.press('Control+Comma');
   await expect(settingsDialog(page)).toBeVisible();
   await settle(page);

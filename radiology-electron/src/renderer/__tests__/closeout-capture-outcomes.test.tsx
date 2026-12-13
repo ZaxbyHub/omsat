@@ -13,6 +13,7 @@ import {
   captureStatus,
   feedSamples,
   installCaptureHarness,
+  isFullCaptureWindow,
   makeCaptureTrack,
   mediaStream,
   processorForAttempt,
@@ -32,9 +33,12 @@ describe('AC2 (#86): each recording outcome has truthful, attempt-scoped status'
       .mockResolvedValueOnce(mediaStream(tracks[1]))
       .mockResolvedValueOnce(mediaStream(tracks[2]))
       .mockResolvedValueOnce(mediaStream(tracks[3]));
-    const transcribeAudio = vi.fn()
+    const transcribeCommit = vi.fn()
       .mockRejectedValueOnce(new Error('synthetic offline interval'))
       .mockResolvedValue({ text: 'Synthetic retry transcript' });
+    const transcribeAudio = vi.fn(async (audio: Uint8Array) => (
+      isFullCaptureWindow(audio) ? transcribeCommit() : { text: '' }
+    ));
     installCaptureHarness(getUserMedia, transcribeAudio);
     renderCaptureApp();
 
@@ -66,7 +70,7 @@ describe('AC2 (#86): each recording outcome has truthful, attempt-scoped status'
       await Promise.resolve();
     });
     expect(await screen.findByText(/Audio from take 3, window 1 was lost/)).toBeVisible();
-    expect(transcribeAudio).toHaveBeenCalledTimes(1);
+    expect(transcribeCommit).toHaveBeenCalledTimes(1);
     await activate('Stop Recording');
     await screen.findByRole('button', { name: 'Start Recording' });
     await screen.findByText(/Recording stopped/i);
