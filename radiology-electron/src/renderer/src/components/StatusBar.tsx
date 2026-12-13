@@ -1,24 +1,51 @@
+import type { CaptureAttemptStatus } from '../hooks/useAudioRecorder';
 import { useAppStore } from '../stores/appStore';
-import { StatusPill } from '../ui';
+import { Button, StatusPill } from '../ui';
 
-export function StatusBar() {
-  // Use selective subscription to prevent re-renders on unrelated store changes
+interface StatusBarProps {
+  captureStatus?: CaptureAttemptStatus | null;
+  onRetry?: () => void;
+}
+
+function describeCapture(capture: CaptureAttemptStatus): string {
+  switch (capture.phase) {
+    case 'starting':
+      return 'Opening microphone';
+    case 'recording':
+      return capture.device ? `Recording · ${capture.device}` : 'Recording';
+    case 'failed':
+      return capture.message ?? 'Microphone unavailable';
+    case 'stopped':
+      return capture.message ? `Recording stopped · ${capture.message}` : 'Recording stopped';
+  }
+}
+
+export function StatusBar({ captureStatus, onRetry }: StatusBarProps = {}) {
   const backendInfo = useAppStore((state) => state.backendInfo);
   const backendReady = useAppStore((state) => state.backendReady);
-
-  // Note: Backend info is fetched by App.tsx on startup.
-  // StatusBar just reads from the store without duplicating the IPC call.
+  const recordingStatus = useAppStore((state) => state.recordingStatus);
+  const retry = captureStatus?.retryable && recordingStatus === 'idle' && onRetry;
+  const text = recordingStatus === 'stopping'
+    ? 'Finishing recording'
+    : captureStatus ? describeCapture(captureStatus) : backendReady ? 'Ready' : 'Initializing...';
+  const tone = captureStatus?.retryable ? 'warning' : backendReady ? 'success' : 'info';
 
   return (
-    <div role="status" aria-live="polite" className="w-full bg-background border-t border-border-color h-8 flex items-center justify-between px-4 text-xs">
-      <div className="flex items-center gap-4">
-        <span className="text-text-secondary">{backendInfo?.runtime || 'Unknown Runtime'}</span>
-        <span className="text-text-secondary">{backendInfo?.model || 'Unknown Model'}</span>
+    <div className="w-full bg-background border-t border-border-color h-8 flex items-center gap-2 px-4 text-xs">
+      <div role="status" aria-label="Microphone status" aria-live="polite" className="flex min-w-0 flex-1 items-center justify-between gap-2">
+        <div className="flex shrink-0 items-center gap-4">
+          <span className="text-text-secondary">{backendInfo?.runtime || 'Unknown Runtime'}</span>
+          <span className="text-text-secondary">{backendInfo?.model || 'Unknown Model'}</span>
+        </div>
+        <StatusPill status={tone} className="min-w-0">
+          <span className="truncate" title={captureStatus ? text : undefined}>{text}</span>
+        </StatusPill>
       </div>
-      {/* Lumen StatusPill: an icon and text, so the state never relies on color alone. */}
-      <StatusPill status={backendReady ? 'success' : 'info'}>
-        {backendReady ? 'Ready' : 'Initializing...'}
-      </StatusPill>
+      {retry && (
+        <Button variant="ghost" size="sm" disabled={!backendReady} onClick={retry}>
+          Retry microphone
+        </Button>
+      )}
     </div>
   );
 }

@@ -38,9 +38,13 @@ function AppContent(): JSX.Element {
     backendProgress, trainingModeEnabled, recorderNotice,
   } = useAppStore();
   const { showToast } = useToast();
+  const showCaptureLoss = useCallback((message: string) => {
+    showToast(message, 'error', { persistent: true });
+  }, [showToast]);
 
-  const { startRecording, stopRecording, discardRecording, audioLevel, error: transcriptionError, clearError } = useAudioRecorder({
-    onTranscription: (text) => appendTranscript(text)
+  const { startRecording, stopRecording, discardRecording, audioLevel, captureStatus, error: transcriptionError, clearError } = useAudioRecorder({
+    onTranscription: appendTranscript,
+    onCaptureLoss: showCaptureLoss,
   });
 
   useKeyboardShortcuts();
@@ -144,6 +148,8 @@ function AppContent(): JSX.Element {
   }, [recorderNotice, showToast]);
 
   const recordingBusy = recordingStatus === 'starting' || recordingStatus === 'stopping';
+  const captureOwnsControls = isRecording || recordingStatus !== 'idle';
+  const startUnavailable = !backendReady || trainingModeEnabled;
 
   const handleRecordToggle = useCallback(async () => {
     if (closingRef.current) return;
@@ -151,7 +157,7 @@ function AppContent(): JSX.Element {
     // ready, Training Mode off) from fresh state. Stopping an active
     // recording is always allowed.
     const fresh = useAppStore.getState();
-    if (!fresh.isRecording && (!fresh.backendReady || fresh.trainingModeEnabled)) return;
+    if (!fresh.isRecording && (!fresh.backendReady || fresh.trainingModeEnabled || fresh.settingsOpen || fresh.helpOpen)) return;
     // The store owns the transition: re-entrant toggles are rejected here and
     // the returned decision is the only branch selector (issue #18, F-056).
     const decision = requestRecordToggle();
@@ -239,7 +245,7 @@ function AppContent(): JSX.Element {
 
   return (
     <>
-      {!backendReady && (
+      {!backendReady && !captureOwnsControls && (
         <LoadingScreen
           status={backendStatus.state}
           message={backendStatus.message}
@@ -265,7 +271,7 @@ function AppContent(): JSX.Element {
 
         {/* Footer */}
         <footer className="z-chrome">
-          <StatusBar />
+          <StatusBar captureStatus={captureStatus} onRetry={handleRecordToggle} />
         </footer>
 
         {/* Full-width audio visualizer strip above record button.
@@ -281,18 +287,17 @@ function AppContent(): JSX.Element {
           />
         </div>
 
-        {/* Floating Record Button — click-inert while the backend is not ready
-            or Training Mode overlays it (affordance stays visible). */}
+        {/* An active capture keeps Stop available while the speech engine reloads. */}
         <section
           aria-label="Recording"
           className={`absolute bottom-8 left-1/2 -translate-x-1/2 z-control${
-            !backendReady || trainingModeEnabled ? ' pointer-events-none opacity-50' : ''
+            !isRecording && startUnavailable ? ' pointer-events-none opacity-50' : ''
           }`}
         >
           <RecordButton
             recording={isRecording}
             onClick={handleRecordToggle}
-            disabled={!backendReady || recordingBusy}
+            disabled={recordingBusy || (!isRecording && startUnavailable)}
           />
         </section>
 

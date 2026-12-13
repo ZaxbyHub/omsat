@@ -96,3 +96,7 @@ Upstream may want these fixes too; when re-vendoring, re-apply or drop an entry 
 - What: also parses `toast.css`: every `animation` / `transition` rule there must be set to `none` under `prefers-reduced-motion: reduce`.
 - Why: the guard only read `ui.css`, so the toast motion was unchecked.
 - Review: TF-3.
+
+### `src/ui/toast.css`
+- What: leaves room below the notice viewport for the recording control and timer. Keeps scrollable notices below the toolbar at minimum window size.
+- Why: persistent interruption and loss notices could intercept Start and Stop in a small window (#85).
