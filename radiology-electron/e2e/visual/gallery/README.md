@@ -69,7 +69,7 @@ Stopping: the final window is being transcribed (passes the recording gate first
 
 ## dialog-over-recording
 
-Settings opened over a recording (passes the recording gate first).
+Settings waits while a recording is active (passes the recording gate first).
 
 | shot | dark | light |
 | --- | --- | --- |

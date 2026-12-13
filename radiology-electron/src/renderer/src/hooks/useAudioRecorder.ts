@@ -654,14 +654,13 @@ export function useAudioRecorder({ onTranscription, onCaptureLoss }: UseAudioRec
       // store out from under the newer start (review round-2 Q1).
       if (startGenerationRef.current === myGeneration) {
         const detail = err instanceof Error ? err.message : 'Microphone access failed';
-        setCaptureStatus({ phase: 'failed', device: captureAttempt.device, message: detail, retryable: true });
+        // App reports the specific rejection through a persistent assertive toast.
+        // The status bar keeps the single retry action without repeating the reason.
+        const message = onCaptureLossRef.current ? undefined : detail;
+        setCaptureStatus({ phase: 'failed', device: captureAttempt.device, message, retryable: true });
         setRecording(false);
-        // Existing direct hook callers receive the original rejection. The App
-        // supplies onCaptureLoss and renders this attempt's single retry action.
-        if (!onCaptureLossRef.current) {
-          setError('Failed to access microphone');
-          throw err;
-        }
+        if (!onCaptureLossRef.current) setError('Failed to access microphone');
+        throw err;
       } else if (!onCaptureLossRef.current) {
         // Preserve the direct-hook rejection contract for a superseded start.
         throw err;

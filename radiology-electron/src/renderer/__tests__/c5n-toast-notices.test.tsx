@@ -167,9 +167,9 @@ describe('AC4 (issue #64): notices and errors render through the Toast live regi
       await vi.advanceTimersByTimeAsync(50);
     });
     const { assertive } = regions();
-    // The App's own record-failure toast and the recorder hook's error, both persistent.
     expect(assertive.textContent).toContain('Recording failed: microphone busy');
-    expect(assertive.textContent).toContain('Failed to access microphone');
+    expect(assertive.querySelectorAll('[data-toast-id]')).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: 'Retry microphone' })).toHaveLength(1);
     const shown = assertive.textContent;
     advance(TOAST_DURATION_MS * 4);
     expect(assertive.textContent, 'AC4: a record failure is never timed out').toBe(shown);

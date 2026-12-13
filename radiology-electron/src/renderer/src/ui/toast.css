@@ -1,4 +1,4 @@
-/* VENDORED-FROM trainingapp@ce6b7c6 */
+/* VENDORED-FROM trainingapp@ce6b7c6 (patched: see PATCHES.md) */
 /* Toasts (Lumen phase 7, docs/design/design-language.md section 4). Lumen tokens only
    (enforced by ui-token-hygiene.test.ts); the toast body is a ui Banner, so tone colours
    and its forced-colors border come from ui.css. Kept out of ui.css so this stylesheet
@@ -10,10 +10,9 @@
    visible together with its first message is not reliably announced). */
 .ui-toast-viewport {
   /* Keep notices above the recording button and its elapsed time. */
-  --recording-control-clearance: calc(var(--space-8) + var(--space-16) + var(--space-3));
   position: fixed;
   inset-inline-end: var(--space-6);
-  inset-block-end: var(--recording-control-clearance);
+  inset-block-end: calc(var(--space-8) + var(--space-16) + var(--space-3));
   z-index: 1200;
   display: flex;
   flex-direction: column;
@@ -21,11 +20,11 @@
   width: min(360px, calc(100vw - 2 * var(--space-4)));
   pointer-events: none;
   /* A burst never grows past the viewport: it scrolls, so every dismiss stays reachable. */
-  max-block-size: calc(100vh - var(--recording-control-clearance) - var(--space-16));
+  max-block-size: calc(100vh - var(--space-8) - var(--space-16) - var(--space-3) - var(--space-16));
   overflow-y: auto;
 }
 @supports (height: 100dvh) {
-  .ui-toast-viewport { max-block-size: calc(100dvh - var(--recording-control-clearance) - var(--space-16)); }
+  .ui-toast-viewport { max-block-size: calc(100dvh - var(--space-8) - var(--space-16) - var(--space-3) - var(--space-16)); }
 }
 .ui-toast-region { display: flex; flex-direction: column; gap: var(--space-3); margin: 0; padding: 0; }
 
