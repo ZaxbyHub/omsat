@@ -18,6 +18,7 @@ import { render, fireEvent, act, screen, within } from '@testing-library/react';
 import { useAppStore, type RecorderNotice } from '../src/stores/appStore';
 import { TOAST_DURATION_MS, TOAST_EXIT_MS } from '../src/ui/Toast';
 import App from '../src/App';
+import { installCaptureHarness, makeCaptureTrack, mediaStream } from './closeout-capture-harness';
 
 function installElectronAPI(): void {
   (window as any).electronAPI = {
@@ -150,13 +151,20 @@ describe('AC4 (issue #64): notices and errors render through the Toast live regi
     expect(assertive.textContent).toContain('Chunk dropped — backend stayed busy');
   });
 
-  it('a record-start failure is a persistent assertive error', async () => {
-    (window as any).electronAPI.startRecording = vi.fn(async () => {
-      throw new Error('device busy');
-    });
-    (navigator as any).mediaDevices.getUserMedia = vi.fn(async () => {
-      throw new Error('microphone busy');
-    });
+  it.each(['permission', 'engine'] as const)('a record-start %s failure is a persistent assertive error', async (failure) => {
+    const track = makeCaptureTrack('Synthetic microphone');
+    const retryTrack = makeCaptureTrack('Synthetic retry microphone');
+    const reason = failure === 'permission' ? 'microphone busy' : 'device busy';
+    const getUserMedia = vi.fn(async () => mediaStream(retryTrack));
+    const startRecording = vi.fn(async () => undefined);
+    if (failure === 'permission') {
+      getUserMedia.mockRejectedValueOnce(new Error(reason));
+    } else {
+      getUserMedia.mockResolvedValueOnce(mediaStream(track));
+      startRecording.mockRejectedValueOnce(new Error(reason));
+    }
+    installCaptureHarness(getUserMedia);
+    window.electronAPI.startRecording = startRecording;
     vi.useFakeTimers();
     render(<App />);
     await act(async () => {
@@ -167,12 +175,28 @@ describe('AC4 (issue #64): notices and errors render through the Toast live regi
       await vi.advanceTimersByTimeAsync(50);
     });
     const { assertive } = regions();
-    // The App's own record-failure toast and the recorder hook's error, both persistent.
-    expect(assertive.textContent).toContain('Recording failed: microphone busy');
-    expect(assertive.textContent).toContain('Failed to access microphone');
+    expect(startRecording).toHaveBeenCalledTimes(failure === 'engine' ? 1 : 0);
+    expect(track.stop).toHaveBeenCalledTimes(failure === 'engine' ? 1 : 0);
+    expect(assertive.textContent).toContain(`Recording failed: ${reason}`);
+    expect(assertive.querySelectorAll('[data-toast-id]')).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: 'Retry microphone' })).toHaveLength(1);
     const shown = assertive.textContent;
     advance(TOAST_DURATION_MS * 4);
     expect(assertive.textContent, 'AC4: a record failure is never timed out').toBe(shown);
+
+    const lost = 'Audio from a previous take was lost';
+    notify({ kind: 'dropped', text: lost });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Retry microphone' }));
+    });
+    expect(screen.getByRole('status', { name: 'Microphone status' })).toHaveTextContent(/Recording.*Synthetic retry microphone/);
+    expect(assertive.textContent).not.toContain(`Recording failed: ${reason}`);
+    expect(assertive.textContent).toContain(lost);
+    expect(startRecording).toHaveBeenCalledTimes(failure === 'engine' ? 2 : 1);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Stop Recording' }));
+    });
+    expect(retryTrack.stop).toHaveBeenCalledTimes(1);
   });
 
   it('the draft preview keeps its own polite status region and the sr-only "not yet final" prefix', () => {

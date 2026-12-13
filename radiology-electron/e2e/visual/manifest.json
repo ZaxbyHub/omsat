@@ -15,7 +15,7 @@
     { "id": "recording", "title": "Recording (frozen wave and timer)", "recording": true, "viewports": ["min", "default", "wide"], "elements": ["record-button"] },
     { "id": "recording-draft", "title": "Recording with the live draft preview", "recording": true, "viewports": ["default"], "elements": [] },
     { "id": "processing", "title": "Stopping: the final window is being transcribed", "recording": true, "viewports": ["default"], "elements": [] },
-    { "id": "dialog-over-recording", "title": "Settings opened over a recording", "recording": true, "viewports": ["default"], "elements": [] },
+    { "id": "dialog-over-recording", "title": "Settings waits while a recording is active", "recording": true, "viewports": ["default"], "elements": [] },
     { "id": "toast-error", "title": "Error toast: a failed transcription stays until dismissed", "recording": true, "viewports": ["default"], "elements": [] },
     { "id": "toast-info", "title": "Info toast (window pin failed), inside its 5 s window", "viewports": ["default"], "elements": [] },
     { "id": "training-on", "title": "Training Mode on, no word selected", "viewports": ["default"], "elements": ["vocab-panel"] },

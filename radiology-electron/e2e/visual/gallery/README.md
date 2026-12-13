@@ -46,9 +46,9 @@ Recording (frozen wave and timer) (passes the recording gate first).
 
 | shot | dark | light |
 | --- | --- | --- |
-| min | ![sweep/recording--dark--min.png](../__screenshots__/win32/sweep/recording--dark--min.png)<br>`c74697d3a9fe` | ![sweep/recording--light--min.png](../__screenshots__/win32/sweep/recording--light--min.png)<br>`add374278bee` |
-| default | ![sweep/recording--dark--default.png](../__screenshots__/win32/sweep/recording--dark--default.png)<br>`84735feb700d` | ![sweep/recording--light--default.png](../__screenshots__/win32/sweep/recording--light--default.png)<br>`ee764dec1a9c` |
-| wide | ![sweep/recording--dark--wide.png](../__screenshots__/win32/sweep/recording--dark--wide.png)<br>`178b7ad9cd49` | ![sweep/recording--light--wide.png](../__screenshots__/win32/sweep/recording--light--wide.png)<br>`6d9c89a9f721` |
+| min | ![sweep/recording--dark--min.png](../__screenshots__/win32/sweep/recording--dark--min.png)<br>`ad23771d8695` | ![sweep/recording--light--min.png](../__screenshots__/win32/sweep/recording--light--min.png)<br>`ed53fa53323b` |
+| default | ![sweep/recording--dark--default.png](../__screenshots__/win32/sweep/recording--dark--default.png)<br>`82b52feb077d` | ![sweep/recording--light--default.png](../__screenshots__/win32/sweep/recording--light--default.png)<br>`e440245dbef6` |
+| wide | ![sweep/recording--dark--wide.png](../__screenshots__/win32/sweep/recording--dark--wide.png)<br>`4078af10a540` | ![sweep/recording--light--wide.png](../__screenshots__/win32/sweep/recording--light--wide.png)<br>`e54ffac8f7f8` |
 | element: record-button | ![sweep/recording--record-button--dark.png](../__screenshots__/win32/sweep/recording--record-button--dark.png)<br>`f45f085f3aa3` | ![sweep/recording--record-button--light.png](../__screenshots__/win32/sweep/recording--record-button--light.png)<br>`18c49aac6b15` |
 
 ## recording-draft
@@ -57,7 +57,7 @@ Recording with the live draft preview (passes the recording gate first).
 
 | shot | dark | light |
 | --- | --- | --- |
-| default | ![sweep/recording-draft--dark--default.png](../__screenshots__/win32/sweep/recording-draft--dark--default.png)<br>`cf1423c29de6` | ![sweep/recording-draft--light--default.png](../__screenshots__/win32/sweep/recording-draft--light--default.png)<br>`9fea5e023628` |
+| default | ![sweep/recording-draft--dark--default.png](../__screenshots__/win32/sweep/recording-draft--dark--default.png)<br>`377c3a077e9b` | ![sweep/recording-draft--light--default.png](../__screenshots__/win32/sweep/recording-draft--light--default.png)<br>`cc6f89ae5c20` |
 
 ## processing
 
@@ -65,15 +65,15 @@ Stopping: the final window is being transcribed (passes the recording gate first
 
 | shot | dark | light |
 | --- | --- | --- |
-| default | ![sweep/processing--dark--default.png](../__screenshots__/win32/sweep/processing--dark--default.png)<br>`587a3ef87eed` | ![sweep/processing--light--default.png](../__screenshots__/win32/sweep/processing--light--default.png)<br>`7faef0a5ba42` |
+| default | ![sweep/processing--dark--default.png](../__screenshots__/win32/sweep/processing--dark--default.png)<br>`a12a9a381861` | ![sweep/processing--light--default.png](../__screenshots__/win32/sweep/processing--light--default.png)<br>`763ce9dd8fd0` |
 
 ## dialog-over-recording
 
-Settings opened over a recording (passes the recording gate first).
+Settings waits while a recording is active (passes the recording gate first).
 
 | shot | dark | light |
 | --- | --- | --- |
-| default | ![sweep/dialog-over-recording--dark--default.png](../__screenshots__/win32/sweep/dialog-over-recording--dark--default.png)<br>`38faf3e2019b` | ![sweep/dialog-over-recording--light--default.png](../__screenshots__/win32/sweep/dialog-over-recording--light--default.png)<br>`b82e9234a404` |
+| default | ![sweep/dialog-over-recording--dark--default.png](../__screenshots__/win32/sweep/dialog-over-recording--dark--default.png)<br>`82b52feb077d` | ![sweep/dialog-over-recording--light--default.png](../__screenshots__/win32/sweep/dialog-over-recording--light--default.png)<br>`e440245dbef6` |
 
 ## toast-error
 
@@ -81,7 +81,7 @@ Error toast: a failed transcription stays until dismissed (passes the recording 
 
 | shot | dark | light |
 | --- | --- | --- |
-| default | ![sweep/toast-error--dark--default.png](../__screenshots__/win32/sweep/toast-error--dark--default.png)<br>`1bfadfd05607` | ![sweep/toast-error--light--default.png](../__screenshots__/win32/sweep/toast-error--light--default.png)<br>`7585604beedf` |
+| default | ![sweep/toast-error--dark--default.png](../__screenshots__/win32/sweep/toast-error--dark--default.png)<br>`933e2fe6dfb0` | ![sweep/toast-error--light--default.png](../__screenshots__/win32/sweep/toast-error--light--default.png)<br>`fbb81fd53190` |
 
 ## toast-info
 
@@ -89,7 +89,7 @@ Info toast (window pin failed), inside its 5 s window.
 
 | shot | dark | light |
 | --- | --- | --- |
-| default | ![sweep/toast-info--dark--default.png](../__screenshots__/win32/sweep/toast-info--dark--default.png)<br>`4ba67413c5a0` | ![sweep/toast-info--light--default.png](../__screenshots__/win32/sweep/toast-info--light--default.png)<br>`53003312a7a1` |
+| default | ![sweep/toast-info--dark--default.png](../__screenshots__/win32/sweep/toast-info--dark--default.png)<br>`ad6699139824` | ![sweep/toast-info--light--default.png](../__screenshots__/win32/sweep/toast-info--light--default.png)<br>`69d1f04f1319` |
 
 ## training-on
 
@@ -97,7 +97,7 @@ Training Mode on, no word selected.
 
 | shot | dark | light |
 | --- | --- | --- |
-| default | ![sweep/training-on--dark--default.png](../__screenshots__/win32/sweep/training-on--dark--default.png)<br>`05bf8e430ffe` | ![sweep/training-on--light--default.png](../__screenshots__/win32/sweep/training-on--light--default.png)<br>`2713031b3882` |
+| default | ![sweep/training-on--dark--default.png](../__screenshots__/win32/sweep/training-on--dark--default.png)<br>`85d1ff113b57` | ![sweep/training-on--light--default.png](../__screenshots__/win32/sweep/training-on--light--default.png)<br>`089b1a8fa7f8` |
 | element: vocab-panel | ![sweep/training-on--vocab-panel--dark.png](../__screenshots__/win32/sweep/training-on--vocab-panel--dark.png)<br>`4290afc3d2a5` | ![sweep/training-on--vocab-panel--light.png](../__screenshots__/win32/sweep/training-on--vocab-panel--light.png)<br>`0f04be42b442` |
 
 ## training-active
@@ -106,9 +106,9 @@ Training Mode with a word selected (correction form).
 
 | shot | dark | light |
 | --- | --- | --- |
-| min | ![sweep/training-active--dark--min.png](../__screenshots__/win32/sweep/training-active--dark--min.png)<br>`1dd5b1a24cd9` | ![sweep/training-active--light--min.png](../__screenshots__/win32/sweep/training-active--light--min.png)<br>`d01143320bca` |
-| default | ![sweep/training-active--dark--default.png](../__screenshots__/win32/sweep/training-active--dark--default.png)<br>`63b80033f578` | ![sweep/training-active--light--default.png](../__screenshots__/win32/sweep/training-active--light--default.png)<br>`7f18e6852720` |
-| wide | ![sweep/training-active--dark--wide.png](../__screenshots__/win32/sweep/training-active--dark--wide.png)<br>`26dfc419ffdc` | ![sweep/training-active--light--wide.png](../__screenshots__/win32/sweep/training-active--light--wide.png)<br>`27384f84a2e0` |
+| min | ![sweep/training-active--dark--min.png](../__screenshots__/win32/sweep/training-active--dark--min.png)<br>`e6fb3a745ab7` | ![sweep/training-active--light--min.png](../__screenshots__/win32/sweep/training-active--light--min.png)<br>`dede4947f24d` |
+| default | ![sweep/training-active--dark--default.png](../__screenshots__/win32/sweep/training-active--dark--default.png)<br>`d407711c3e82` | ![sweep/training-active--light--default.png](../__screenshots__/win32/sweep/training-active--light--default.png)<br>`244f8531599b` |
+| wide | ![sweep/training-active--dark--wide.png](../__screenshots__/win32/sweep/training-active--dark--wide.png)<br>`a6536916d772` | ![sweep/training-active--light--wide.png](../__screenshots__/win32/sweep/training-active--light--wide.png)<br>`e0a041310eb1` |
 | element: correction-form | ![sweep/training-active--correction-form--dark.png](../__screenshots__/win32/sweep/training-active--correction-form--dark.png)<br>`00b363ce5eeb` | ![sweep/training-active--correction-form--light.png](../__screenshots__/win32/sweep/training-active--correction-form--light.png)<br>`50c5b1175404` |
 
 ## training-vocab-error
@@ -117,7 +117,7 @@ Training Mode: vocabulary failed to load.
 
 | shot | dark | light |
 | --- | --- | --- |
-| default | ![sweep/training-vocab-error--dark--default.png](../__screenshots__/win32/sweep/training-vocab-error--dark--default.png)<br>`8b3e3426eece` | ![sweep/training-vocab-error--light--default.png](../__screenshots__/win32/sweep/training-vocab-error--light--default.png)<br>`73e531d474af` |
+| default | ![sweep/training-vocab-error--dark--default.png](../__screenshots__/win32/sweep/training-vocab-error--dark--default.png)<br>`7d40e7dfc4d2` | ![sweep/training-vocab-error--light--default.png](../__screenshots__/win32/sweep/training-vocab-error--light--default.png)<br>`a8d13b26b88e` |
 
 ## settings-top
 
@@ -179,9 +179,9 @@ The fast 7-shot smoke (smoke.visual.ts), dark theme, default viewport.
 | shot | image |
 | --- | --- |
 | engine-error | ![engine-error.png](../__screenshots__/win32/engine-error.png)<br>`7c11187727b3` |
-| error-toast | ![error-toast.png](../__screenshots__/win32/error-toast.png)<br>`402013efff49` |
+| error-toast | ![error-toast.png](../__screenshots__/win32/error-toast.png)<br>`98a6d48a2234` |
 | idle | ![idle.png](../__screenshots__/win32/idle.png)<br>`ac8773ad95ea` |
 | keyboard-help | ![keyboard-help.png](../__screenshots__/win32/keyboard-help.png)<br>`01bd28aa9360` |
-| recording-draft | ![recording-draft.png](../__screenshots__/win32/recording-draft.png)<br>`bd89c105619b` |
+| recording-draft | ![recording-draft.png](../__screenshots__/win32/recording-draft.png)<br>`d5e9b5c5027d` |
 | settings-dialog | ![settings-dialog.png](../__screenshots__/win32/settings-dialog.png)<br>`fd17f0f4e495` |
 | training-mode | ![training-mode.png](../__screenshots__/win32/training-mode.png)<br>`63b80033f578` |

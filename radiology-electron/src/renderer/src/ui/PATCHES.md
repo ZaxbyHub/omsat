@@ -61,9 +61,9 @@ Upstream may want these fixes too; when re-vendoring, re-apply or drop an entry 
 - Review: #64 P1.
 
 ### `src/ui/Toast.tsx`
-- What: `showToast(message, type, options?)` accepts `{ persistent: true }`: such a toast starts no auto-dismiss timer, is never dropped by the MAX_TOASTS cap (nor is the toast just added), and an identical repeat makes a showing toast persistent.
+- What: `showToast(message, type, options?)` accepts `{ persistent: true }`: such a toast starts no auto-dismiss timer, is never dropped by the MAX_TOASTS cap (nor is the toast just added), and an identical repeat makes a showing toast persistent. A replacement key groups related notices and lets an explicit new recording attempt acknowledge only its own startup error.
 - Why: clinical errors must stay until the user dismisses them (issue #64 AC4); the vendored toast always auto-dismissed after 5 s and the cap could evict an unread error.
-- Review: #64 AC4.
+- Review: #64 AC4, #86.
 
 ### `src/ui/ui.css`
 - What: removed the unused AppShell rules (`.ui-shell*` and their forced-colors lines; the page header keeps its forced-colors border); added `.ui-tooltip--end.ui-tooltip--start`, the flipped `end` placement and its hover bridge.
@@ -96,3 +96,9 @@ Upstream may want these fixes too; when re-vendoring, re-apply or drop an entry 
 - What: also parses `toast.css`: every `animation` / `transition` rule there must be set to `none` under `prefers-reduced-motion: reduce`.
 - Why: the guard only read `ui.css`, so the toast motion was unchecked.
 - Review: TF-3.
+
+### `src/ui/toast.css`
+- What: leaves room below the notice viewport for the recording control and timer. Keeps scrollable notices below the toolbar at minimum window size.
+- Why: persistent interruption and loss notices could intercept Start and Stop in a small window (#85).
+- Review: #85.
+- The Toast provider supports a replacement key so consecutive lost windows can update one live notice per take (#86).

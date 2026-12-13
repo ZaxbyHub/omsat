@@ -97,6 +97,10 @@ interface AppState {
   cancelDiscard: (token?: number) => void;
 }
 
+function captureOwnsControls(state: Pick<AppState, 'isRecording' | 'recordingStatus'>) {
+  return state.isRecording || state.recordingStatus !== 'idle';
+}
+
 // In-flight toggle latch: checked FIRST by requestRecordToggle, taken when a
 // toggle is admitted, held until the recorder's terminal writer runs, and
 // released on failure as well as success (issue #18 plan, critic R2-NF5).
@@ -188,11 +192,14 @@ export const useAppStore = create<AppState>()(
       setProcessingChunk: (processing) =>
         set((state) => state.isProcessingChunk === processing ? state : ({ ...invalidateDiscard(), isProcessingChunk: processing })),
       setSettingsOpen: (open) =>
-        set((state) => state.settingsOpen === open ? state : ({ ...invalidateDiscard(), settingsOpen: open })),
+        set((state) => state.settingsOpen === open || (open && captureOwnsControls(state))
+          ? state : ({ ...invalidateDiscard(), settingsOpen: open })),
       setHelpOpen: (open) =>
-        set((state) => state.helpOpen === open ? state : ({ ...invalidateDiscard(), helpOpen: open })),
+        set((state) => state.helpOpen === open || (open && captureOwnsControls(state))
+          ? state : ({ ...invalidateDiscard(), helpOpen: open })),
       setTrainingModeEnabled: (enabled) =>
-        set((state) => state.trainingModeEnabled === enabled ? state : ({ ...invalidateDiscard(), trainingModeEnabled: enabled })),
+        set((state) => state.trainingModeEnabled === enabled || (enabled && captureOwnsControls(state))
+          ? state : ({ ...invalidateDiscard(), trainingModeEnabled: enabled })),
       setSelectedDevice: (deviceId) => set({ selectedDevice: deviceId }),
       setAlwaysOnTop: (enabled) => set({ alwaysOnTop: enabled }),
       setHighpassHz: (hz) =>

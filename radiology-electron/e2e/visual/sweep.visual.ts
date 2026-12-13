@@ -11,12 +11,12 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import {
+  CAPTURE_WINDOW_LOST,
   DEFAULT_VIEWPORT,
   ELEMENTS,
   EXACT,
   MANIFEST,
   STATES,
-  TRANSCRIPTION_FAILED,
   elementShot,
   fullPageShot,
   guardOrigin,
@@ -121,7 +121,7 @@ const intersects = (a: Box, b: Box): boolean =>
   a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
 
 const recordButton = (page: Page): Locator => page.locator('button[aria-label$="Recording"]');
-const statusBar = (page: Page): Locator => page.getByRole('status').filter({ hasText: 'MedASR CTC (smoke stub)' });
+const statusBar = ELEMENTS['status-bar'];
 /** The visualizer strip: the svg's wrapper chain up to the absolutely positioned strip. */
 const visualizerStrip = (page: Page): Locator => page.locator('svg.overflow-visible').locator('xpath=ancestor::div[contains(@class,"absolute")][1]');
 
@@ -206,7 +206,7 @@ test('Lumen z-contract with a dialog and a toast open together @sweep-recording 
     (window as unknown as { __omsatSmoke: { mode: string } }).__omsatSmoke.mode = 'error';
   });
   await page.keyboard.press('Escape');
-  await expect(toastAlert(page)).toContainText(TRANSCRIPTION_FAILED);
+  await expect(toastAlert(page)).toContainText(CAPTURE_WINDOW_LOST);
   await page.keyboard.press('Control+Comma');
   await expect(settingsDialog(page)).toBeVisible();
   await settle(page);
