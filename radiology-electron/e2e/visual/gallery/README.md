@@ -126,7 +126,7 @@ Settings: top (stub device list selected).
 | shot | dark | light |
 | --- | --- | --- |
 | min | ![sweep/settings-top--dark--min.png](../__screenshots__/win32/sweep/settings-top--dark--min.png)<br>`90de85ace3de` | ![sweep/settings-top--light--min.png](../__screenshots__/win32/sweep/settings-top--light--min.png)<br>`af892babb946` |
-| default | ![sweep/settings-top--dark--default.png](../__screenshots__/win32/sweep/settings-top--dark--default.png)<br>`b712a9d75b1d` | ![sweep/settings-top--light--default.png](../__screenshots__/win32/sweep/settings-top--light--default.png)<br>`44739a0ba483` |
+| default | ![sweep/settings-top--dark--default.png](../__screenshots__/win32/sweep/settings-top--dark--default.png)<br>`70a24ae195f1` | ![sweep/settings-top--light--default.png](../__screenshots__/win32/sweep/settings-top--light--default.png)<br>`2f02b9e539f3` |
 | wide | ![sweep/settings-top--dark--wide.png](../__screenshots__/win32/sweep/settings-top--dark--wide.png)<br>`26a22488318e` | ![sweep/settings-top--light--wide.png](../__screenshots__/win32/sweep/settings-top--light--wide.png)<br>`9972d4025e0a` |
 | element: settings-audio-device | ![sweep/settings-top--settings-audio-device--dark.png](../__screenshots__/win32/sweep/settings-top--settings-audio-device--dark.png)<br>`6da2726e2866` | ![sweep/settings-top--settings-audio-device--light.png](../__screenshots__/win32/sweep/settings-top--settings-audio-device--light.png)<br>`684bcd6a0122` |
 | element: settings-appearance | ![sweep/settings-top--settings-appearance--dark.png](../__screenshots__/win32/sweep/settings-top--settings-appearance--dark.png)<br>`2626a7417e10` | ![sweep/settings-top--settings-appearance--light.png](../__screenshots__/win32/sweep/settings-top--settings-appearance--light.png)<br>`76798044b601` |
@@ -137,7 +137,7 @@ Settings: scrolled to the end (engine, backend information).
 
 | shot | dark | light |
 | --- | --- | --- |
-| default | ![sweep/settings-bottom--dark--default.png](../__screenshots__/win32/sweep/settings-bottom--dark--default.png)<br>`f2b0a849b91e` | ![sweep/settings-bottom--light--default.png](../__screenshots__/win32/sweep/settings-bottom--light--default.png)<br>`f4674a61aa75` |
+| default | ![sweep/settings-bottom--dark--default.png](../__screenshots__/win32/sweep/settings-bottom--dark--default.png)<br>`047af34ec310` | ![sweep/settings-bottom--light--default.png](../__screenshots__/win32/sweep/settings-bottom--light--default.png)<br>`f4674a61aa75` |
 
 ## keyboard-help
 
