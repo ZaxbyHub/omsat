@@ -1607,7 +1607,6 @@ async function spawnWorkerRoutine(ctx: SpawnRoutineContext): Promise<void> {
 				const status = typeof payload.status === "string" ? payload.status : "loading";
 				const message = typeof payload.message === "string" ? payload.message : "";
 				if (status === "error") {
-					backendReady = false;
 					// Model failed to load — surface the error immediately instead of
 					// waiting up to 35 minutes for the first-run startup timeout.
 					console.error("[Main] Worker startup error:", payload.error ?? message);
@@ -2188,14 +2187,12 @@ const handleRestartBackendWithErrorBoundary = withErrorBoundary(() => {
 	const run = (async () => {
 		workerStageRestarting = true;
 		workerStageSnapshot.clear();
-		backendReady = false;
 		sendBackendStatus({ status: "loading", message: "Restarting engine..." });
 		console.log("[Main] Manual backend restart requested via IPC");
 		stopWorkerHealthCheck();
 		await killWorkerTree();
 		restartAttempts = 0;
 		shouldRestartWorker = true;
-		backendReady = false;
 		// PRR-003: reseed before respawn so the pre-ready window reports the env
 		// request, not the previous worker's last state.
 		workerBackend = resolveBackend(process.env.INFERENCE_BACKEND);

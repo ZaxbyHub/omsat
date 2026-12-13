@@ -226,7 +226,7 @@ function AppContent(): JSX.Element {
         return;
       }
       lifecycleSeen = true;
-      invalidateBackendInfo();
+      invalidateBackendInfo(setBackendInfo);
       setBackendStatus({ state: payload.status, message: payload.message });
       setBackendReady(payload.status === 'ready');
       if (payload.status === 'ready') refresh(false);
@@ -236,7 +236,7 @@ function AppContent(): JSX.Element {
     refresh(true);
     return () => {
       mounted = false;
-      invalidateBackendInfo();
+      invalidateBackendInfo(setBackendInfo);
       unsubscribe();
     };
   }, []);

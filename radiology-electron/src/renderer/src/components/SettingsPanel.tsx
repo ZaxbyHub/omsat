@@ -2,7 +2,7 @@ import React, { useRef, useState } from 'react';
 import { useAppStore } from '../stores/appStore';
 import { useAudioDevices } from '../hooks/useAudioDevices';
 import { isIpcFailure } from '../lib/ipcResult';
-import { fetchCurrentBackendInfo, invalidateBackendInfo } from '../lib/backendInfo';
+import { BackendInfoIpcError, fetchCurrentBackendInfo, invalidateBackendInfo } from '../lib/backendInfo';
 import { useTheme, type ThemePreference } from '../lib/theme';
 import { Banner, Button, Checkbox, Dialog, KeyValueList, SegmentedControl, Select, TextInput } from '../ui';
 import './SettingsPanel.css';
@@ -59,9 +59,14 @@ export function SettingsPanel() {
         setBackendReady(false);
         setBackendStatus({ state: 'error', message: `Engine restart failed${detail}` });
       }
-    } catch {
+    } catch (error) {
       setBackendReady(false);
-      setBackendStatus({ state: 'error', message: 'Engine restart failed; engine status is unknown' });
+      setBackendStatus({
+        state: 'error',
+        message: error instanceof BackendInfoIpcError
+          ? 'Engine restart failed'
+          : 'Engine restart failed; engine status is unknown',
+      });
     }
   };
 
@@ -70,7 +75,7 @@ export function SettingsPanel() {
     restartingRef.current = true;
     setRestarting(true);
     setRestartOutcome(null);
-    invalidateBackendInfo();
+    invalidateBackendInfo(setBackendInfo);
     setBackendReady(false);
     setBackendStatus({ state: 'loading', message: 'Restarting engine...' });
     try {

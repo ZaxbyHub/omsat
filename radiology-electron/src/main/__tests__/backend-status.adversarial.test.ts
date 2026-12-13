@@ -24,14 +24,24 @@ describe("ADVERSARIAL: backend readiness (source-anchored)", () => {
 	});
 
 	describe("Attack Vector 3: stale-ready flag scenarios (the real clearing sites)", () => {
-		it("backendReady is cleared on all five lifecycle paths: spawn start, worker error, worker close, manual restart, hung-worker recovery", () => {
+		it("backendReady clears at the status and worker lifecycle boundaries", () => {
 			// The old suite documented this discipline with expect(true); this
 			// counts the real assignment sites at line start (the declaration's
 			// `let backendReady = false;` does not match this anchored pattern).
-			// Issue #73 added the fifth: hung-worker recovery clears ready
-			// before its kill escalation runs.
+			// The shared non-ready status path clears readiness for both worker
+			// status errors and manual restart. The original direct guards still
+			// clear it on spawn, worker error/close, and hung-worker recovery.
 			const clearingSites = [...INDEX_SOURCE.matchAll(/^[ \t]*backendReady = false;$/gm)];
 			expect(clearingSites.length, `expected 5 clearing sites, found ${clearingSites.length}`).toBe(5);
+			const statusStart = INDEX_SOURCE.indexOf("function sendBackendStatus(");
+			const statusEnd = INDEX_SOURCE.indexOf("\n}", statusStart);
+			const statusBody = INDEX_SOURCE.slice(statusStart, statusEnd);
+			expect(statusBody).toMatch(/payload\.status !== "ready"[\s\S]*backendReady = false;/);
+			const restartStart = INDEX_SOURCE.indexOf("const handleRestartBackendWithErrorBoundary");
+			const restartEnd = INDEX_SOURCE.indexOf("await killWorkerTree()", restartStart);
+			const beforeKill = INDEX_SOURCE.slice(restartStart, restartEnd);
+			expect(beforeKill).toContain('sendBackendStatus({ status: "loading"');
+			expect(beforeKill).toContain("workerStageSnapshot.clear()");
 		});
 	});
 
