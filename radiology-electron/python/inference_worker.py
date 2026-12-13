@@ -2428,7 +2428,7 @@ def _numeric_match_is_whole_value(text: str, match: re.Match) -> bool:
         return False
     if value.endswith("%") is False and right.startswith("%"):
         return False
-    if value[:1] not in ("+", "-", ".", "\u2013", "\u2212"):
+    if value[:1] not in ("+", "-", "\u2013", "\u2212"):
         if left and left[-1] in "+-.\u2013\u2212":
             return False
         if re.search(r"(?:^|\s)[-+\u2013\u2212]\s*$", left):

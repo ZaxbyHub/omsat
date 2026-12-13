@@ -154,6 +154,39 @@ def test_saved_unicode_signed_numbers_remain_distinct_from_positive_values(
     ) == "−4, –4, 5, +5, -5"
 
 
+@pytest.mark.parametrize("signed_result", ["-.5", "-.4"])
+def test_saved_leading_decimal_does_not_rewrite_signed_values(
+    tmp_path, monkeypatch, signed_result
+):
+    monkeypatch.setattr(iw, "app_data_dir", str(tmp_path))
+    monkeypatch.setattr(iw, "ENABLE_ABBREVIATION_EXPANSION", False)
+    monkeypatch.setattr(iw, "ENABLE_SPELL_CORRECTION", False)
+    iw.invalidate_vocab_cache()
+    corrections = {".5": ".7"}
+    if signed_result == "-.4":
+        corrections["-.5"] = signed_result
+    (tmp_path / "user_vocab.json").write_text(
+        json.dumps({"corrections": corrections}),
+        encoding="utf-8",
+    )
+
+    cases = {
+        ".5": ".7",
+        "-.5": signed_result,
+        "+.5": "+.5",
+        "–.5": "–.5",
+        "−.5": "−.5",
+        "3.5": "3.5",
+    }
+    results = {
+        source: iw.postprocess_results(source, capitalise_start=False)
+        for source in cases
+    }
+    assert results == cases
+    assert iw.apply_user_vocab("- .5", corrections) == "- .5"
+    assert iw.apply_user_vocab("+ .5", corrections) == "+ .5"
+
+
 def test_digit_bearing_spell_candidate_is_rejected(monkeypatch):
     class Suggestion:
         term = "1.2"
