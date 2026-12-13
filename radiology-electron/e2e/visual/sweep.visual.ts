@@ -121,7 +121,7 @@ const intersects = (a: Box, b: Box): boolean =>
   a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
 
 const recordButton = (page: Page): Locator => page.locator('button[aria-label$="Recording"]');
-const statusBar = (page: Page): Locator => page.getByRole('status').filter({ hasText: 'MedASR CTC (smoke stub)' });
+const statusBar = ELEMENTS['status-bar'];
 /** The visualizer strip: the svg's wrapper chain up to the absolutely positioned strip. */
 const visualizerStrip = (page: Page): Locator => page.locator('svg.overflow-visible').locator('xpath=ancestor::div[contains(@class,"absolute")][1]');
 

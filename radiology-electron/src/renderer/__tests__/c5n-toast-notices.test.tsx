@@ -18,6 +18,7 @@ import { render, fireEvent, act, screen, within } from '@testing-library/react';
 import { useAppStore, type RecorderNotice } from '../src/stores/appStore';
 import { TOAST_DURATION_MS, TOAST_EXIT_MS } from '../src/ui/Toast';
 import App from '../src/App';
+import { installCaptureHarness, makeCaptureTrack, mediaStream } from './closeout-capture-harness';
 
 function installElectronAPI(): void {
   (window as any).electronAPI = {
@@ -150,13 +151,15 @@ describe('AC4 (issue #64): notices and errors render through the Toast live regi
     expect(assertive.textContent).toContain('Chunk dropped — backend stayed busy');
   });
 
-  it('a record-start failure is a persistent assertive error', async () => {
-    (window as any).electronAPI.startRecording = vi.fn(async () => {
-      throw new Error('device busy');
-    });
-    (navigator as any).mediaDevices.getUserMedia = vi.fn(async () => {
-      throw new Error('microphone busy');
-    });
+  it.each(['permission', 'engine'] as const)('a record-start %s failure is a persistent assertive error', async (failure) => {
+    const track = makeCaptureTrack('Synthetic microphone');
+    const reason = failure === 'permission' ? 'microphone busy' : 'device busy';
+    installCaptureHarness(vi.fn(async () => {
+      if (failure === 'permission') throw new Error(reason);
+      return mediaStream(track);
+    }));
+    const startRecording = vi.fn(async () => { throw new Error(reason); });
+    window.electronAPI.startRecording = startRecording;
     vi.useFakeTimers();
     render(<App />);
     await act(async () => {
@@ -167,7 +170,9 @@ describe('AC4 (issue #64): notices and errors render through the Toast live regi
       await vi.advanceTimersByTimeAsync(50);
     });
     const { assertive } = regions();
-    expect(assertive.textContent).toContain('Recording failed: microphone busy');
+    expect(startRecording).toHaveBeenCalledTimes(failure === 'engine' ? 1 : 0);
+    expect(track.stop).toHaveBeenCalledTimes(failure === 'engine' ? 1 : 0);
+    expect(assertive.textContent).toContain(`Recording failed: ${reason}`);
     expect(assertive.querySelectorAll('[data-toast-id]')).toHaveLength(1);
     expect(screen.getAllByRole('button', { name: 'Retry microphone' })).toHaveLength(1);
     const shown = assertive.textContent;
