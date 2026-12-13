@@ -153,12 +153,17 @@ describe('AC4 (issue #64): notices and errors render through the Toast live regi
 
   it.each(['permission', 'engine'] as const)('a record-start %s failure is a persistent assertive error', async (failure) => {
     const track = makeCaptureTrack('Synthetic microphone');
+    const retryTrack = makeCaptureTrack('Synthetic retry microphone');
     const reason = failure === 'permission' ? 'microphone busy' : 'device busy';
-    installCaptureHarness(vi.fn(async () => {
-      if (failure === 'permission') throw new Error(reason);
-      return mediaStream(track);
-    }));
-    const startRecording = vi.fn(async () => { throw new Error(reason); });
+    const getUserMedia = vi.fn(async () => mediaStream(retryTrack));
+    const startRecording = vi.fn(async () => undefined);
+    if (failure === 'permission') {
+      getUserMedia.mockRejectedValueOnce(new Error(reason));
+    } else {
+      getUserMedia.mockResolvedValueOnce(mediaStream(track));
+      startRecording.mockRejectedValueOnce(new Error(reason));
+    }
+    installCaptureHarness(getUserMedia);
     window.electronAPI.startRecording = startRecording;
     vi.useFakeTimers();
     render(<App />);
@@ -178,6 +183,20 @@ describe('AC4 (issue #64): notices and errors render through the Toast live regi
     const shown = assertive.textContent;
     advance(TOAST_DURATION_MS * 4);
     expect(assertive.textContent, 'AC4: a record failure is never timed out').toBe(shown);
+
+    const lost = 'Audio from a previous take was lost';
+    notify({ kind: 'dropped', text: lost });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Retry microphone' }));
+    });
+    expect(screen.getByRole('status', { name: 'Microphone status' })).toHaveTextContent(/Recording.*Synthetic retry microphone/);
+    expect(assertive.textContent).not.toContain(`Recording failed: ${reason}`);
+    expect(assertive.textContent).toContain(lost);
+    expect(startRecording).toHaveBeenCalledTimes(failure === 'engine' ? 2 : 1);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Stop Recording' }));
+    });
+    expect(retryTrack.stop).toHaveBeenCalledTimes(1);
   });
 
   it('the draft preview keeps its own polite status region and the sr-only "not yet final" prefix', () => {

@@ -44,6 +44,7 @@ export interface ToastOptions {
 
 export interface ToastContextValue {
   showToast: (message: string, type: ToastTone, options?: ToastOptions) => void;
+  dismissToastByKey: (replacementKey: string) => void;
 }
 
 const ToastContext = createContext<ToastContextValue | undefined>(undefined);
@@ -145,7 +146,15 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     setToasts(toastsRef.current);
   }, []);
 
-  const value = useMemo<ToastContextValue>(() => ({ showToast }), [showToast]);
+  // A user action can acknowledge a notice by key without dismissing other errors.
+  const dismissToastByKey = useCallback((replacementKey: string) => {
+    const toast = toastsRef.current.find((item) => item.replacementKey === replacementKey);
+    if (!toast) return;
+    const element = viewportRef.current?.querySelector(`[data-toast-id="${toast.id}"]`);
+    removeToast(toast.id, element?.contains(document.activeElement) ?? false);
+  }, [removeToast]);
+
+  const value = useMemo<ToastContextValue>(() => ({ showToast, dismissToastByKey }), [showToast, dismissToastByKey]);
   const polite = toasts.filter((t) => t.type !== 'error');
   const assertive = toasts.filter((t) => t.type === 'error');
   const renderItem = (t: Toast) => (

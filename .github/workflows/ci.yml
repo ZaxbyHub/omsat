@@ -77,7 +77,6 @@ jobs:
           path: ${{ runner.temp }}/netlog/
           if-no-files-found: ignore
       - name: Visual smoke and whole-app sweep (win32 pixel baselines)
-        id: pr104_regular_visual
         # Issue #64 AC6: the production renderer built above, served from 127.0.0.1 with
         # the electronAPI stub seam, compared against e2e/visual/__screenshots__/win32.
         # Issue #65: --all adds the sweep (sweep.visual.ts: both themes, three viewports,
@@ -111,50 +110,6 @@ jobs:
           path: radiology-electron/e2e/visual/.results/
           if-no-files-found: ignore
           include-hidden-files: true
-      - name: Capture updated Win32 baselines for PR 104 validation
-        id: capture_pr104_baselines
-        if: ${{ !cancelled() && failure() && runner.os == 'Windows' && github.event.pull_request.number == 104 && steps.pr104_regular_visual.outcome == 'failure' }}
-        timeout-minutes: 15
-        run: |
-          Set-StrictMode -Version Latest
-          $ErrorActionPreference = 'Stop'
-          npx playwright install chromium
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $tempRoot = (Resolve-Path -LiteralPath $env:RUNNER_TEMP).Path
-          $priorTemp = $env:TEMP
-          $priorTmp = $env:TMP
-          $ownedTemp = Join-Path $tempRoot ('omsat-pr104-' + [Guid]::NewGuid().ToString('N'))
-          New-Item -ItemType Directory -Path $ownedTemp | Out-Null
-          $env:TEMP = $ownedTemp
-          $env:TMP = $ownedTemp
-          try {
-            node e2e/visual/run-smoke.mjs --all --update-snapshots --reporter=dot
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            node e2e/visual/verify-manifest.mjs
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            node e2e/visual/generate-gallery.mjs
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          } finally {
-            $env:TEMP = $priorTemp
-            $env:TMP = $priorTmp
-            $resolvedTemp = (Resolve-Path -LiteralPath $ownedTemp).Path
-            if ((Split-Path $resolvedTemp) -ne $tempRoot -or (Split-Path $resolvedTemp -Leaf) -notlike 'omsat-pr104-*') {
-              throw 'Unexpected visual cleanup target'
-            }
-            Remove-Item -LiteralPath $resolvedTemp -Recurse -Force
-            if (Test-Path -LiteralPath $ownedTemp) { throw 'Visual workspace cleanup incomplete' }
-            Write-Output 'PR 104 visual capture workspace removed'
-          }
-      - name: Upload PR 104 Win32 baseline candidate
-        if: ${{ !cancelled() && runner.os == 'Windows' && steps.capture_pr104_baselines.outcome == 'success' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: pr104-win32-baseline-candidate
-          path: |
-            radiology-electron/e2e/visual/__screenshots__/win32/
-            radiology-electron/e2e/visual/gallery/README.md
-          if-no-files-found: error
-          retention-days: 1
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@v4

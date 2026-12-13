@@ -16,6 +16,8 @@ import { noticeTone } from './lib/noticeTone';
 import { ToastProvider, useToast, Dialog, Button } from './ui';
 import { ThemeProvider } from './lib/theme';
 
+const CAPTURE_START_FAILURE = 'capture-start-failure';
+
 /**
  * The toast live regions (ui/Toast) mount here rather than in main.tsx, so every render
  * of <App /> (the tests mount it directly) has them (issue #64). The theme provider (issue
@@ -37,7 +39,7 @@ function AppContent(): JSX.Element {
     backendReady, backendStatus, setBackendReady, setBackendStatus, setBackendInfo,
     backendProgress, trainingModeEnabled, recorderNotice,
   } = useAppStore();
-  const { showToast } = useToast();
+  const { showToast, dismissToastByKey } = useToast();
   const showCaptureLoss = useCallback((message: string, replacementKey?: string) => {
     showToast(message, 'error', { persistent: true, replacementKey });
   }, [showToast]);
@@ -166,6 +168,8 @@ function AppContent(): JSX.Element {
       if (decision === 'stop') {
         await stopRecording();
       } else {
+        // Starting again acknowledges the last startup failure, not lost audio.
+        dismissToastByKey(CAPTURE_START_FAILURE);
         await startRecording(selectedDevice || undefined);
       }
     } catch (err) {
@@ -174,9 +178,12 @@ function AppContent(): JSX.Element {
       // start's failure must not touch a newer start's state) — surface the
       // failure as a persistent error toast (no blocking dialog) so it is
       // visible until dismissed and announced by the assertive region.
-      showToast(`Recording failed: ${err instanceof Error ? err.message : 'Unknown error'}`, 'error', { persistent: true });
+      showToast(`Recording failed: ${err instanceof Error ? err.message : 'Unknown error'}`, 'error', {
+        persistent: true,
+        replacementKey: decision === 'start' ? CAPTURE_START_FAILURE : undefined,
+      });
     }
-  }, [selectedDevice, requestRecordToggle, startRecording, stopRecording, showToast]);
+  }, [selectedDevice, requestRecordToggle, startRecording, stopRecording, showToast, dismissToastByKey]);
 
   // Listen for keyboard shortcut event
   useEffect(() => {
