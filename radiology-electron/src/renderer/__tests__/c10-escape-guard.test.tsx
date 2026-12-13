@@ -118,7 +118,7 @@ describe('C10 (AC10): Escape guard — single and repeated Escape must not wipe 
     installAudioContext();
   });
 
-  it('test_single_escape_does_not_wipe_transcript', async () => {
+  it('test_single_escape_is_inert_and_preserves_transcript', async () => {
     useAppStore.setState({ transcript: 'clinical note text' });
     render(<App />);
     // Sanity (GREEN at base): the seeded transcript is live before the keypress.
@@ -130,28 +130,23 @@ describe('C10 (AC10): Escape guard — single and repeated Escape must not wipe 
 
     expect(
       useAppStore.getState().transcript,
-      'C10: a single Escape press must NOT clear the transcript — it must route through the same arm-confirm flow as the New Session button (base wipes the transcript on the first keystroke)'
+      'C10: a single Escape press must NOT clear the transcript (base wipes the transcript on the first keystroke)'
     ).toBe('clinical note text');
   });
 
-  it('the armed clear state is announced via a polite live region', async () => {
-    // AC10 clause (implementation review finding 3): arming the destructive
-    // confirm must be ANNOUNCED — a polite live region, not just the button
-    // label. RED at base: base has no arm state at all.
+  it('idle Escape never opens a discard prompt', async () => {
     useAppStore.setState({ transcript: 'clinical note text' });
     render(<App />);
     await act(async () => {
       fireEvent.keyDown(window, { code: 'Escape', key: 'Escape' });
     });
-    const liveRegions = screen.getAllByRole('status');
-    expect(
-      liveRegions.some(
-        (el) =>
-          el.getAttribute('aria-live') === 'polite' &&
-          /confirm/i.test(el.textContent || '')
-      ),
-      'C10: arming the clear confirmation must be announced by a polite live region whose text mentions the confirm step'
-    ).toBe(true);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(useAppStore.getState().transcript).toBe('clinical note text');
+
+    fireEvent.click(screen.getByRole('button', { name: 'New Session' }));
+    const dialog = screen.getByRole('dialog', { name: 'Start a new session?' });
+    expect(dialog).toHaveAttribute('aria-modal', 'true');
+    expect(screen.getByRole('button', { name: 'Keep' })).toHaveFocus();
   });
 
   it('test_repeat_escape_is_ignored_entirely', async () => {
@@ -169,7 +164,7 @@ describe('C10 (AC10): Escape guard — single and repeated Escape must not wipe 
     // Guard sub-assertion (GREEN at base): a repeat press must not even arm
     // the clear confirmation.
     expect(
-      screen.queryByText('Confirm clear?'),
+      screen.queryByRole('dialog'),
       'C10: a repeat Escape must not arm the clear confirmation either'
     ).toBeNull();
   });

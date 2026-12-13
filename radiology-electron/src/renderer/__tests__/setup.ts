@@ -9,6 +9,7 @@ import { useAppStore } from '../src/stores/appStore';
 
 afterEach(() => {
   cleanup();
+  useAppStore.getState().cancelDiscard();
   // Suite-level store hygiene (review PRR-004): the per-file resetStore
   // blocks predate the fields issue #18 added, so release the module-level
   // toggle latch via its owning action and clear those fields here — within

@@ -97,6 +97,9 @@ export interface ProgressUpdate {
  * All methods are typed with proper return types and validation.
  */
 export interface ElectronAPI {
+  completeWindowClose(id: number, discard: boolean): Promise<{ success: boolean }>
+  onWindowCloseRequested(handler: (id: number) => void): () => void
+
   // --- Audio Recording ---
 
   /**

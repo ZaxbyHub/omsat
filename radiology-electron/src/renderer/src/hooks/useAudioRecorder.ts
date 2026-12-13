@@ -86,6 +86,55 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
   // Late-bound reference to stopRecording so the disconnect handler defined
   // in startRecording can reach it without an ordering cycle.
   const stopRecordingRef = useRef<(() => Promise<void>) | null>(null);
+  const releasedStreamsRef = useRef(new WeakSet<MediaStream>());
+
+  const releaseStream = useCallback((stream: MediaStream) => {
+    // A pending start may still have a reference to the stream detached
+    // by an approved close. Both owners use the same release marker.
+    if (releasedStreamsRef.current.has(stream)) return;
+    releasedStreamsRef.current.add(stream);
+    stream.getTracks().forEach(track => track.stop());
+  }, []);
+
+  const releaseCapture = useCallback((): AudioContext | null => {
+    const stream = streamRef.current;
+    const source = sourceRef.current;
+    const filter = filterRef.current;
+    const processor = processorRef.current;
+    const analyser = analyserRef.current;
+    const context = contextRef.current;
+
+    streamRef.current = null;
+    sourceRef.current = null;
+    filterRef.current = null;
+    processorRef.current = null;
+    analyserRef.current = null;
+    contextRef.current = null;
+
+    if (processor) processor.onaudioprocess = null;
+    if (stream) releaseStream(stream);
+    source?.disconnect();
+    filter?.disconnect();
+    processor?.disconnect();
+    analyser?.disconnect();
+    return context;
+  }, [releaseStream]);
+
+  const discardRecording = useCallback(() => {
+    // Native exit must never wait for inference or feed further audio to the
+    // worker. Keep committed text intact until the window actually closes.
+    startGenerationRef.current += 1;
+    stopRequestedRef.current = true;
+    stopInFlightRef.current = false;
+    useAppStore.setState((state) => ({
+      sessionEpoch: state.sessionEpoch + 1,
+      draftText: '',
+    }));
+    const context = releaseCapture();
+    if (context) void context.close().catch(() => undefined);
+    setAudioLevel(0);
+    setRecording(false);
+  }, [releaseCapture, setRecording]);
 
   // A New Session clear mid-recording: audio already captured belongs to
   // the old session. The pending window stops owning it, the seam tail is
@@ -133,10 +182,14 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
     if (stopRequestedRef.current) {
       return Promise.resolve();
     }
+    const epochAtSubmit = useAppStore.getState().sessionEpoch;
+    const settleCurrent = () => {
+      if (useAppStore.getState().sessionEpoch === epochAtSubmit) settleCommit(request.index);
+    };
     if (!hasSpeech(request.samples, request.keep, SILENCE_RMS_THRESHOLD)) {
       // Visible feedback instead of a silent vanish (issue #18, F-059).
       setRecorderNotice({ kind: 'silence', text: 'Quiet audio skipped — no speech detected' });
-      const skipped = commitChainRef.current.then(() => settleCommit(request.index));
+      const skipped = commitChainRef.current.then(settleCurrent);
       commitChainRef.current = skipped;
       return track(skipped);
     }
@@ -144,11 +197,8 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
     // Convert to WAV (16-bit PCM)
     const wavBuffer = encodeWAV(request.samples, 16000);
 
-    // Session epoch at SUBMIT time: a result whose IPC resolves after a
-    // clear belongs to a prior session and must be dropped (issue #18, F-061).
-    const epochAtSubmit = useAppStore.getState().sessionEpoch;
-
     const submit = async (attempt: number): Promise<void> => {
+      if (useAppStore.getState().sessionEpoch !== epochAtSubmit) return;
       // In-flight counter, not a bare boolean: overlapping submits (a BUSY
       // retry chain crossing the next window boundary, or inference
       // latency > cadence) must keep the Processing indicator truthful
@@ -189,6 +239,7 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
           );
         }
       } catch (err) {
+        if (useAppStore.getState().sessionEpoch !== epochAtSubmit) return;
         console.error('[submitCommit] Transcription error:', err);
         const detail = err instanceof Error ? err.message : String(err);
         setError(`Transcription failed: ${detail}`);
@@ -203,7 +254,7 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
 
     const queued = commitChainRef.current
       .then(() => submit(1))
-      .finally(() => settleCommit(request.index));
+      .finally(settleCurrent);
     commitChainRef.current = queued.catch(() => undefined);
     return track(queued);
   }, [onTranscription, setProcessingChunk, setRecorderNotice, settleCommit, track]);
@@ -268,13 +319,14 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
       return;
     }
     stopInFlightRef.current = true;
-    startGenerationRef.current += 1; // invalidate any in-flight start
+    const stopGeneration = ++startGenerationRef.current;
     try {
       setRecordingStatus('stopping');
 
       // Submit the last, partial window, then wait for EVERY in-flight
       // window transcription — not just the latest one (issue #18, PRR-003).
       await flushFinal();
+      if (startGenerationRef.current !== stopGeneration) return;
       // From here on, refuse NEW submissions: a window boundary crossing
       // inside the await-all window must not add a window that stop will
       // never await (review PRR-005).
@@ -282,51 +334,29 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
       if (transcriptionPromisesRef.current.size > 0) {
         await Promise.allSettled([...transcriptionPromisesRef.current]);
       }
+      if (startGenerationRef.current !== stopGeneration) return;
 
-      // Cleanup
-      if (streamRef.current) {
-        streamRef.current.getTracks().forEach(track => track.stop());
-        streamRef.current = null;
-      }
-
-      if (sourceRef.current) {
-        sourceRef.current.disconnect();
-        sourceRef.current = null;
-      }
-
-      if (filterRef.current) {
-        filterRef.current.disconnect();
-        filterRef.current = null;
-      }
-
-      if (processorRef.current) {
-        processorRef.current.disconnect();
-        processorRef.current = null;
-      }
-
-      if (contextRef.current) {
-        const context = contextRef.current;
-        // Null the ref BEFORE awaiting close: a second racer re-reading the
-        // ref must see null and skip, never double-close (issue #18, F-056).
-        contextRef.current = null;
-        await context.close().catch(() => undefined);
-      }
+      const context = releaseCapture();
+      if (context) await context.close().catch(() => undefined);
 
       await window.electronAPI.stopRecording();
     } catch (err) {
+      if (startGenerationRef.current !== stopGeneration) return;
       // Stop failures are surfaced, never thrown: the recorder must always
       // land idle (issue #18 plan, FSM transition stopping→idle incl. failure).
       console.error('[useAudioRecorder] stopRecording failed:', err);
       setRecorderNotice({ kind: 'info', text: 'Recording stopped with cleanup errors' });
     } finally {
-      setAudioLevel(0);
-      // The final window has committed (or failed): no draft outlives stop.
-      draftIndexRef.current = null;
-      setDraftText('');
-      setRecording(false);
-      stopInFlightRef.current = false;
+      if (startGenerationRef.current === stopGeneration) {
+        setAudioLevel(0);
+        // The final window has committed (or failed): no draft outlives stop.
+        draftIndexRef.current = null;
+        setDraftText('');
+        setRecording(false);
+        stopInFlightRef.current = false;
+      }
     }
-  }, [flushFinal, setDraftText, setRecording, setRecordingStatus, setRecorderNotice]);
+  }, [flushFinal, releaseCapture, setDraftText, setRecording, setRecordingStatus, setRecorderNotice]);
 
   stopRecordingRef.current = stopRecording;
 
@@ -357,6 +387,9 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
           autoGainControl: true,
         }
       });
+      if (startGenerationRef.current !== myGeneration) {
+        throw new Error('Recording start superseded before capture opened');
+      }
       streamRef.current = stream;
 
       // Disconnect detection (issue #18, F-072): an unplugged or OS-muted
@@ -391,6 +424,9 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
 
       if (context.state === 'suspended') {
         await context.resume();
+      }
+      if (startGenerationRef.current !== myGeneration || contextRef.current !== context) {
+        throw new Error('Recording start superseded before capture resumed');
       }
 
       // Sample-rate truth (issue #18, A-recorder-026): the encode path
@@ -491,11 +527,9 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
       // Ownership guard (review round-2 Q1): each teardown step touches only
       // a ref that still points at THIS start's object; a newer generation's
       // graph is never torn down by a superseded start.
-      if (streamRef.current === stream && stream) {
-        stream.getTracks().forEach(track => track.stop());
-        streamRef.current = null;
-      } else if (stream) {
-        stream.getTracks().forEach(track => track.stop());
+      if (stream) {
+        if (streamRef.current === stream) streamRef.current = null;
+        releaseStream(stream);
       }
       if (sourceRef.current === mine.source && mine.source) {
         mine.source.disconnect();
@@ -522,7 +556,7 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
       }
       throw err;
     }
-  }, [submitCommit, maybeDraft, setDraftText, setRecording, setRecordingStatus, setRecorderNotice]);
+  }, [submitCommit, maybeDraft, releaseStream, setDraftText, setRecording, setRecordingStatus, setRecorderNotice]);
 
   // Helper: Encode Float32Array to 16-bit PCM WAV ArrayBuffer.
   // Bulk conversion (issue #18, M9): one typed-array view over the data
@@ -577,6 +611,7 @@ export function useAudioRecorder({ onTranscription }: UseAudioRecorderProps = {}
   return {
     startRecording,
     stopRecording,
+    discardRecording,
     audioLevel,
     error,
     clearError: () => setError(null),

@@ -145,7 +145,7 @@ Keyboard shortcuts dialog.
 
 | shot | dark | light |
 | --- | --- | --- |
-| default | ![sweep/keyboard-help--dark--default.png](../__screenshots__/win32/sweep/keyboard-help--dark--default.png)<br>`52f5f2cf632e` | ![sweep/keyboard-help--light--default.png](../__screenshots__/win32/sweep/keyboard-help--light--default.png)<br>`2a3b683d6f33` |
+| default | ![sweep/keyboard-help--dark--default.png](../__screenshots__/win32/sweep/keyboard-help--dark--default.png)<br>`2ed960703c6b` | ![sweep/keyboard-help--light--default.png](../__screenshots__/win32/sweep/keyboard-help--light--default.png)<br>`a029ed6e9b17` |
 
 ## loading-initializing
 

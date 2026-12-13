@@ -32,6 +32,7 @@ import {
 import {
 	app,
 	BrowserWindow,
+	Menu,
 	ipcMain,
 	shell,
 	systemPreferences,
@@ -637,6 +638,31 @@ interface BackendInfoResponse {
 }
 
 let mainWindow: BrowserWindow | null = null;
+let closeRequestSequence = 0;
+let closeRequest: { id: number; frame: Electron.WebFrameMain; action: 'close' | 'quit'; timer: ReturnType<typeof setTimeout> } | null = null;
+let rendererEstablished = false;
+let rendererAvailable = false;
+let closeApproved = false;
+let quitApproved = false;
+
+function cancelCloseRequest(): void {
+	if (closeRequest) clearTimeout(closeRequest.timer);
+	closeRequest = null;
+}
+
+function requestWindowClose(action: 'close' | 'quit'): void {
+	const window = mainWindow;
+	if (!window || window.isDestroyed() || !rendererAvailable || closeRequest) return;
+	const frame = window.webContents.mainFrame;
+	const id = ++closeRequestSequence;
+	const timer = setTimeout(() => {
+		if (closeRequest?.id === id) cancelCloseRequest();
+	}, 30_000);
+	closeRequest = { id, frame, action, timer };
+	window.webContents.send('window-close-requested', id);
+}
+
+
 // Set at spawn (issue #13 AC2): negative-PID group signals are issued only
 // when the CURRENT worker was spawned as a POSIX group leader.
 let lastWorkerGroupKillAllowed = false;
@@ -2559,11 +2585,48 @@ function createWindow(): void {
 		},
 	});
 
+	// Reload roles are only available with the live Vite development server.
+	if (!is.dev || !process.env.ELECTRON_RENDERER_URL) {
+		const template: Electron.MenuItemConstructorOptions[] = [
+			...(process.platform === 'darwin' ? [{ role: 'appMenu' as const }] : []),
+			{ role: 'fileMenu' },
+			{ role: 'editMenu' },
+			{ label: 'View', submenu: [
+				{ role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' },
+				{ type: 'separator' }, { role: 'togglefullscreen' }, { role: 'toggleDevTools' },
+			] },
+			{ role: 'windowMenu' },
+		];
+		Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+	}
+	const createdWindow = mainWindow;
+	rendererEstablished = false;
+	rendererAvailable = false;
+	createdWindow.webContents.on('did-start-navigation', (_event, _url, _inPlace, isMainFrame) => {
+		if (isMainFrame) { rendererAvailable = false; cancelCloseRequest(); }
+	});
+	createdWindow.webContents.on('did-finish-load', () => {
+		rendererEstablished = true;
+		rendererAvailable = true;
+	});
+	createdWindow.webContents.on('render-process-gone', () => {
+		rendererAvailable = false;
+		cancelCloseRequest();
+	});
+	createdWindow.on('close', event => {
+		if (closeApproved) { closeApproved = false; return; }
+		if (!rendererEstablished) return;
+		event.preventDefault();
+		requestWindowClose('close');
+	});
+
 	mainWindow.on("ready-to-show", () => {
 		mainWindow?.show();
 	});
 
 	mainWindow.on("closed", () => {
+		cancelCloseRequest();
+		rendererAvailable = false;
 		mainWindow = null;
 	});
 
@@ -2696,6 +2759,28 @@ app.whenReady().then(async () => {
 	// lastBackendStatus through getBackendInfo on mount. A dedicated
 	// ready-signal channel is deliberately NOT added.
 
+	registerIpcHandler("omsat:completeWindowClose", (event: IpcMainInvokeEvent, id: unknown, discard: unknown) => {
+		const pending = closeRequest;
+		if (!pending || !Number.isSafeInteger(id) || pending.id !== id ||
+			typeof discard !== 'boolean' || event.senderFrame !== pending.frame ||
+			event.senderFrame !== mainWindow?.webContents.mainFrame) return { success: false };
+		const window = mainWindow;
+		cancelCloseRequest();
+		if (!discard || !window) return { success: true };
+		setImmediate(() => {
+			if (mainWindow !== window || window.isDestroyed() || !rendererAvailable ||
+				window.webContents.mainFrame !== pending.frame) return;
+			closeApproved = true;
+			if (pending.action === 'quit') {
+				quitApproved = true;
+				app.quit();
+			} else {
+				window.close();
+			}
+		});
+		return { success: true };
+	});
+
 	// Start recording - spawns worker
 	registerIpcHandler("omsat:startRecording", async (event) =>
 		handleStartRecordingWithErrorBoundary(event),
@@ -2803,6 +2888,11 @@ app.whenReady().then(async () => {
 // (after settle/timeout calls app.quit()) proceeds for real.
 let workerShutdownStarted = false;
 app.on("before-quit", (event) => {
+	if (!quitApproved && mainWindow && rendererEstablished) {
+		event.preventDefault();
+		requestWindowClose('quit');
+		return;
+	}
 	stopWorkerHealthCheck();
 	// Timer ownership at quit (issue #37 F-007/F-012): a pending respawn or a
 	// live metrics interval must not outlive the app.

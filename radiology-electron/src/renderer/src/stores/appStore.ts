@@ -23,6 +23,14 @@ export interface BackendProgress {
   message: string;
 }
 
+interface DiscardRequest {
+  token: number;
+  transcriptRevision: number;
+  sessionEpoch: number;
+  closeRequestId: number | null;
+  expiresAt: number;
+}
+
 interface AppState {
   transcript: string;
   // Live draft of the audio since the last committed window: shown greyed
@@ -53,9 +61,8 @@ interface AppState {
   // Session epoch (issue #18, F-061): bumped on every clear; the recorder
   // drops chunk results whose IPC resolved after the bump.
   sessionEpoch: number;
-  // Two-step arm shared by the New Session button and Escape (issue #18,
-  // F-061b): first request arms, a second within the window clears. Fresh
-  // mounts always start disarmed (TranscriptionPanel disarm-on-mount).
+  transcriptRevision: number;
+  discardRequest: DiscardRequest | null;
   clearArmed: boolean;
 
   // Actions
@@ -83,8 +90,11 @@ interface AppState {
   setRecorderNotice: (notice: RecorderNotice | null) => void;
   /** Bump the epoch and clear the transcript (the only sanctioned clear). */
   clearSession: () => void;
-  /** Two-step arm request shared by the button and the Escape shortcut. */
   requestClear: () => void;
+  requestDiscard: (closeRequestId?: number) => number | null;
+  confirmNewSession: (token: number) => boolean;
+  isDiscardCurrent: (token: number) => boolean;
+  cancelDiscard: (token?: number) => void;
 }
 
 // In-flight toggle latch: checked FIRST by requestRecordToggle, taken when a
@@ -94,11 +104,15 @@ interface AppState {
 // the release points.
 let toggleInFlight = false;
 
-// Arm timer for the two-step clear; disarmed on confirm and by
-// TranscriptionPanel's unmount cleanup.
-let clearArmTimer: ReturnType<typeof setTimeout> | null = null;
+let discardTimer: ReturnType<typeof setTimeout> | undefined;
+let discardGeneration = 0;
+const DISCARD_CONFIRMATION_MS = 25_000;
 
-const CLEAR_ARM_WINDOW_MS = 3000;
+function invalidateDiscard() {
+  clearTimeout(discardTimer);
+  discardTimer = undefined;
+  return { discardRequest: null, clearArmed: false } as const;
+}
 
 export const useAppStore = create<AppState>()(
   persist(
@@ -120,6 +134,8 @@ export const useAppStore = create<AppState>()(
       backendProgress: null,
       recorderNotice: null,
       sessionEpoch: 0,
+      transcriptRevision: 0,
+      discardRequest: null,
       clearArmed: false,
 
       // Manual transcript edits flow through here too: wiping the transcript
@@ -127,7 +143,9 @@ export const useAppStore = create<AppState>()(
       // empty and in-flight chunk results are dropped (issue #18 review
       // finding 6 — AC9's "every transcript clear bumps the epoch").
       setTranscript: (text) =>
-        set((state) => ({
+        set((state) => text === state.transcript ? state : ({
+          ...invalidateDiscard(),
+          transcriptRevision: state.transcriptRevision + 1,
           transcript: text,
           draftText: text === '' && state.transcript !== '' ? '' : state.draftText,
           sessionEpoch:
@@ -136,20 +154,25 @@ export const useAppStore = create<AppState>()(
       // One space between word chunks; none before a chunk that opens with
       // punctuation or a line break rendered from a spoken command.
       appendTranscript: (text) =>
-        set((state) => ({ transcript: joinTranscript(state.transcript, text) })),
-      setDraftText: (text) => set({ draftText: text }),
+        set((state) => {
+          const transcript = joinTranscript(state.transcript, text);
+          if (transcript === state.transcript) return state;
+          return { ...invalidateDiscard(), transcript, transcriptRevision: state.transcriptRevision + 1 };
+        }),
+      setDraftText: (text) =>
+        set((state) => text === state.draftText ? state : ({ ...invalidateDiscard(), draftText: text })),
       // Legacy combined writer, kept for callers/tests that only know the
       // boolean: terminal states of the FSM in one write. This is ALSO the
       // toggle latch's release point — every start/stop path (success or
       // failure) terminates here (issue #18 plan, critic R2-NF5).
       setRecording: (recording) => {
         toggleInFlight = false;
-        set({
-          isRecording: recording,
-          recordingStatus: recording ? 'recording' : 'idle',
-        });
+        const recordingStatus = recording ? 'recording' : 'idle';
+        set((state) => state.isRecording === recording && state.recordingStatus === recordingStatus
+          ? state : ({ ...invalidateDiscard(), isRecording: recording, recordingStatus }));
       },
-      setRecordingStatus: (status) => set({ recordingStatus: status }),
+      setRecordingStatus: (status) =>
+        set((state) => state.recordingStatus === status ? state : ({ ...invalidateDiscard(), recordingStatus: status })),
       requestRecordToggle: () => {
         // Latch first: a second toggle while a request is in flight is a
         // no-op regardless of state (issue #18, F-056/PRR-004).
@@ -159,13 +182,17 @@ export const useAppStore = create<AppState>()(
         // because the latch is already known false.
         const recording = get().isRecording;
         toggleInFlight = true;
-        set({ recordingStatus: recording ? 'stopping' : 'starting' });
+        set({ ...invalidateDiscard(), recordingStatus: recording ? 'stopping' : 'starting' });
         return recording ? 'stop' : 'start';
       },
-      setProcessingChunk: (processing) => set({ isProcessingChunk: processing }),
-      setSettingsOpen: (open) => set({ settingsOpen: open }),
-      setHelpOpen: (open) => set({ helpOpen: open }),
-      setTrainingModeEnabled: (enabled) => set({ trainingModeEnabled: enabled }),
+      setProcessingChunk: (processing) =>
+        set((state) => state.isProcessingChunk === processing ? state : ({ ...invalidateDiscard(), isProcessingChunk: processing })),
+      setSettingsOpen: (open) =>
+        set((state) => state.settingsOpen === open ? state : ({ ...invalidateDiscard(), settingsOpen: open })),
+      setHelpOpen: (open) =>
+        set((state) => state.helpOpen === open ? state : ({ ...invalidateDiscard(), helpOpen: open })),
+      setTrainingModeEnabled: (enabled) =>
+        set((state) => state.trainingModeEnabled === enabled ? state : ({ ...invalidateDiscard(), trainingModeEnabled: enabled })),
       setSelectedDevice: (deviceId) => set({ selectedDevice: deviceId }),
       setAlwaysOnTop: (enabled) => set({ alwaysOnTop: enabled }),
       setHighpassHz: (hz) =>
@@ -177,36 +204,47 @@ export const useAppStore = create<AppState>()(
       setRecorderNotice: (notice) => set({ recorderNotice: notice }),
       clearSession: () =>
         set((state) => ({
+          ...invalidateDiscard(),
           transcript: '',
           draftText: '',
+          transcriptRevision: state.transcriptRevision + 1,
           sessionEpoch: state.sessionEpoch + 1,
-          clearArmed: false,
         })),
-      requestClear: () => {
+      requestClear: () => { get().requestDiscard(); },
+      requestDiscard: (closeRequestId) => {
         const state = get();
-        if (!state.transcript) {
-          // Nothing to clear — never arm on an empty transcript.
-          if (clearArmTimer) {
-            clearTimeout(clearArmTimer);
-            clearArmTimer = null;
-          }
-          if (state.clearArmed) set({ clearArmed: false });
-          return;
+        if (closeRequestId === undefined &&
+            (!state.transcript || state.trainingModeEnabled || state.settingsOpen || state.helpOpen ||
+              state.discardRequest?.closeRequestId != null)) return null;
+        invalidateDiscard();
+        const token = ++discardGeneration;
+        const discardRequest = {
+          token,
+          transcriptRevision: state.transcriptRevision,
+          sessionEpoch: state.sessionEpoch,
+          closeRequestId: closeRequestId ?? null,
+          expiresAt: Date.now() + DISCARD_CONFIRMATION_MS,
+        };
+        discardTimer = setTimeout(() => get().cancelDiscard(token), DISCARD_CONFIRMATION_MS);
+        set({ discardRequest, clearArmed: true });
+        return token;
+      },
+      isDiscardCurrent: (token) => {
+        const { discardRequest, transcriptRevision, sessionEpoch } = get();
+        return discardRequest?.token === token &&
+          discardRequest.transcriptRevision === transcriptRevision &&
+          discardRequest.sessionEpoch === sessionEpoch && Date.now() < discardRequest.expiresAt;
+      },
+      cancelDiscard: (token) => {
+        const { discardRequest } = get();
+        if (discardRequest && (token === undefined || discardRequest.token === token)) {
+          set(invalidateDiscard());
         }
-        if (!state.clearArmed) {
-          set({ clearArmed: true });
-          if (clearArmTimer) clearTimeout(clearArmTimer);
-          clearArmTimer = setTimeout(() => {
-            clearArmTimer = null;
-            set({ clearArmed: false });
-          }, CLEAR_ARM_WINDOW_MS);
-          return;
-        }
-        if (clearArmTimer) {
-          clearTimeout(clearArmTimer);
-          clearArmTimer = null;
-        }
+      },
+      confirmNewSession: (token) => {
+        if (!get().isDiscardCurrent(token) || get().discardRequest?.closeRequestId !== null) return false;
         get().clearSession();
+        return true;
       },
     }),
     {

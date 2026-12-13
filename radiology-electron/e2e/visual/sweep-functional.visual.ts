@@ -66,32 +66,34 @@ test.describe(`keyboard contract ${TAG}`, () => {
     await expect(transcript(page)).toHaveValue(REPORT_TEXT);
   });
 
-  test('Escape when idle arms, a second Escape clears', async ({ page }) => {
+  test('idle Escape preserves the note; New Session requires Keep or Discard', async ({ page }) => {
     await open(page, { theme: 'dark', freeze: false });
     await expectReady(page);
     await fillTranscript(page, REPORT_TEXT);
     await page.keyboard.press('Escape');
-    await expect(page.getByRole('button', { name: 'Confirm clear?' })).toBeVisible();
-    await expect(transcript(page), 'one Escape never clears').toHaveValue(REPORT_TEXT);
     await page.keyboard.press('Escape');
+    await expect(transcript(page)).toHaveValue(REPORT_TEXT);
+    await page.getByRole('button', { name: 'New Session' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Start a new session?' });
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole('button', { name: 'Keep' }).click();
+    await expect(dialog).toBeHidden();
+    await expect(transcript(page)).toHaveValue(REPORT_TEXT);
+    await page.getByRole('button', { name: 'New Session' }).click();
+    await page.getByRole('dialog', { name: 'Start a new session?' }).getByRole('button', { name: 'Discard' }).click();
     await expect(transcript(page)).toHaveValue('');
-    await expect(page.getByRole('button', { name: 'New Session' })).toBeVisible();
   });
 
-  test('the armed clear disarms on its own after 3 s', async ({ page }) => {
+  test('editing the note invalidates an open discard confirmation', async ({ page }) => {
     await open(page, { theme: 'dark', freeze: false });
     await expectReady(page);
     await fillTranscript(page, REPORT_TEXT);
-    await page.keyboard.press('Escape');
-    const armed = page.getByRole('button', { name: 'Confirm clear?' });
-    await expect(armed).toBeVisible();
-    const t0 = Date.now();
-    await expect(page.getByRole('button', { name: 'New Session' })).toBeVisible({ timeout: 6_000 });
-    expect(Date.now() - t0, 'disarmed no earlier than the 3 s window').toBeGreaterThanOrEqual(2_500);
-    // A later single Escape arms again rather than clearing.
-    await page.keyboard.press('Escape');
-    await expect(armed).toBeVisible();
-    await expect(transcript(page)).toHaveValue(REPORT_TEXT);
+    await page.getByRole('button', { name: 'New Session' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Start a new session?' });
+    await expect(dialog).toBeVisible();
+    await transcript(page).fill(REPORT_TEXT + ' updated');
+    await expect(dialog).toBeHidden();
+    await expect(transcript(page)).toHaveValue(REPORT_TEXT + ' updated');
   });
 });
 

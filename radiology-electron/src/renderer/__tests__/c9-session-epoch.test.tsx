@@ -155,10 +155,9 @@ test('test_late_result_after_clear_is_dropped', async () => {
   const transcribeAudio = (window as any).electronAPI.transcribeAudio as ReturnType<typeof vi.fn>;
   expect(fullWindowCalls(transcribeAudio), 'C9: setup — the loud window must have been sent').toHaveLength(1);
 
-  // While the chunk is in flight, clear the session via the armed
-  // 'New Session' button (arm click + confirm click within the 3 s window).
+  // While the chunk is in flight, clear the session via the visible New Session confirmation.
   fireEvent.click(screen.getByRole('button', { name: 'New Session' }));
-  fireEvent.click(screen.getByRole('button', { name: 'Confirm clear?' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
   expect(useAppStore.getState().transcript, 'C9: setup — transcript must be cleared before the late result lands').toBe('');
 
   // The late backend result arrives AFTER the clear.

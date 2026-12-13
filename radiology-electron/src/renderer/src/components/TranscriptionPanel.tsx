@@ -1,22 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useAppStore } from '../stores/appStore';
-import { Button } from '../ui';
+import { Button, Dialog } from '../ui';
 
 export function TranscriptionPanel() {
-  const { transcript, draftText, setTranscript, isProcessingChunk, clearArmed, requestClear } = useAppStore();
+  const { transcript, draftText, setTranscript, isProcessingChunk, discardRequest, requestDiscard, cancelDiscard, confirmNewSession } = useAppStore();
+  const handleClear = () => { requestDiscard(); };
   const [copied, setCopied] = useState(false);
-
-  // The clear arm is fresh-mount-scoped UI state (issue #18 plan, critic
-  // R1-3): a mount never inherits an armed confirmation from a previous
-  // mount, and unmount cancels any pending disarm timer.
-  useEffect(() => {
-    if (useAppStore.getState().clearArmed) {
-      useAppStore.setState({ clearArmed: false });
-    }
-    return () => {
-      useAppStore.setState({ clearArmed: false });
-    };
-  }, []);
 
   const handleCopy = async () => {
     let success = false;
@@ -49,13 +38,6 @@ export function TranscriptionPanel() {
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     }
-  };
-
-  // Two-step arm shared with the Escape shortcut via the store's
-  // requestClear (issue #18, F-061b): first call arms, second within the
-  // 3-second window clears. The label below renders the shared arm state.
-  const handleClear = () => {
-    requestClear();
   };
 
   const wordCount = transcript.trim().split(/\s+/).filter((w) => w.length > 0).length;
@@ -130,24 +112,16 @@ export function TranscriptionPanel() {
             (App.tsx, issue #64): errors stay until dismissed. */}
       </div>
 
-      {/* New Session button */}
       <div className="flex justify-end mt-4">
-        {/* The armed destructive-confirm is announced to assistive tech and
-            visible in its own right (issue #18, AC10 / PRR-024 remainder). */}
-        {clearArmed && (
-          <p role="status" aria-live="polite" className="mr-auto self-center text-xs text-accent-record">
-            Press New Session again to confirm clearing the transcript.
-          </p>
-        )}
-        <Button
-          variant={clearArmed ? 'danger' : 'secondary'}
-          onClick={handleClear}
-          disabled={!transcript}
-          className="disabled:opacity-50 disabled:cursor-not-allowed"
-        >
-          {clearArmed ? 'Confirm clear?' : 'New Session'}
-        </Button>
+        <Button variant="secondary" onClick={handleClear} disabled={!transcript} className="disabled:opacity-50 disabled:cursor-not-allowed">New Session</Button>
       </div>
+      <Dialog open={!!discardRequest && discardRequest.closeRequestId === null} title="Start a new session?" initialFocus="first" onClose={() => discardRequest && cancelDiscard(discardRequest.token)}>
+        <p>This clears the current transcript and any uncommitted draft.</p>
+        <div className="mt-4 flex justify-end gap-2">
+          <Button variant="secondary" onClick={() => discardRequest && cancelDiscard(discardRequest.token)}>Keep</Button>
+          <Button variant="danger" onClick={() => discardRequest && confirmNewSession(discardRequest.token)}>Discard</Button>
+        </div>
+      </Dialog>
     </div>
   );
 }

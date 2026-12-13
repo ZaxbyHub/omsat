@@ -412,3 +412,7 @@ export function RecordingComponent() {
 ---
 
 For more information, see [README.md](./README.md).
+
+## Window close coordination
+
+The main process requests confirmation using `onWindowCloseRequested(handler)`. The callback receives a numeric request identifier and its returned function unsubscribes. Call `completeWindowClose(id, discard)` after the user decides and any confirmed recording teardown completes. A stale request, an invalid decision or an unauthorized frame is rejected.

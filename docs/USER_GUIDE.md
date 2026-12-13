@@ -121,7 +121,7 @@ Transcribed text appears in the main display area:
 ### Transcript Persistence
 
 OMSAT-C keeps the transcript for the current session only — there is no save or export dialog:
-- The transcript stays while you use the application, but is cleared by **New Session** (or `Esc` when idle, confirmed within 3 seconds) and is not written to disk when the application closes
+- The transcript stays while you use the application. **New Session** opens a confirmation before clearing it; idle `Esc` never discards it. The transcript is not written to disk when the application closes.
 - To keep a transcript, copy it (see above) and paste it into your EMR, notes, or any document before closing
 - Vocabulary corrections made in Training Mode *are* persisted (see [Medical Vocabulary](#medical-vocabulary))
 
@@ -276,7 +276,7 @@ OMSAT-C defines five application shortcuts. They are disabled while you are typi
 | Shortcut | Action |
 |----------|--------|
 | `Space` | Toggle record/stop |
-| `Esc` | Stop recording; when idle, arm the New Session confirm (press again within 3 seconds to clear the transcript). Also closes the Settings panel and the help overlay. |
+| `Esc` | Stop recording. When a dialog is open, close that dialog. Idle `Esc` never clears the transcript. |
 | `F2` | Toggle Training Mode (vocabulary correction) |
 | `Ctrl + ,` | Open/close Settings |
 | `?` (Shift + /) | Show/hide the keyboard help overlay |
