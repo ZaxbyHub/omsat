@@ -1,4 +1,5 @@
-import { useEffect, useCallback, useRef } from 'react';
+import { flushSync } from 'react-dom';
+import { useEffect, useCallback, useRef, useState } from 'react';
 import { ControlBar } from './components/ControlBar';
 import { TranscriptionPanel } from './components/TranscriptionPanel';
 import { RecordButton } from './components/RecordButton';
@@ -45,6 +46,13 @@ function AppContent(): JSX.Element {
   useKeyboardShortcuts();
   const discardRequest = useAppStore((state) => state.discardRequest);
   const pendingClose = useRef<{ id: number; token: number } | null>(null);
+  const [closing, setClosing] = useState(false);
+  const closingRef = useRef(false);
+
+  const lockForClose = useCallback((locked: boolean) => {
+    closingRef.current = locked;
+    flushSync(() => setClosing(locked));
+  }, []);
 
   useEffect(() => {
     const api = window.electronAPI;
@@ -60,7 +68,10 @@ function AppContent(): JSX.Element {
       const state = useAppStore.getState();
       if (!state.transcript && !state.draftText && !state.isRecording &&
           state.recordingStatus === 'idle' && !state.isProcessingChunk) {
-        void api.completeWindowClose(id, true).catch(() => undefined);
+        lockForClose(true);
+        void api.completeWindowClose(id, true).then((result) => {
+          if (!result?.success) lockForClose(false);
+        }).catch(() => lockForClose(false));
         return;
       }
       const token = state.requestDiscard(id);
@@ -80,7 +91,7 @@ function AppContent(): JSX.Element {
         void api.completeWindowClose(request.id, false).catch(() => undefined);
       }
     };
-  }, []);
+  }, [lockForClose]);
 
   const keepSession = () => {
     const request = pendingClose.current;
@@ -98,13 +109,16 @@ function AppContent(): JSX.Element {
     }
 
     pendingClose.current = null;
+    lockForClose(true);
     state.cancelDiscard(request.token);
     try {
       discardRecording();
-      await window.electronAPI.completeWindowClose(request.id, true);
+      const result = await window.electronAPI.completeWindowClose(request.id, true);
+      if (!result?.success) lockForClose(false);
     } catch {
       // An unavailable main process cannot approve navigation. Leave the
       // committed note visible and recoverable in the current renderer.
+      lockForClose(false);
     }
   };
 
@@ -132,6 +146,7 @@ function AppContent(): JSX.Element {
   const recordingBusy = recordingStatus === 'starting' || recordingStatus === 'stopping';
 
   const handleRecordToggle = useCallback(async () => {
+    if (closingRef.current) return;
     // #74: Space reaches here too, so apply the button's start rules (engine
     // ready, Training Mode off) from fresh state. Stopping an active
     // recording is always allowed.
@@ -235,7 +250,7 @@ function AppContent(): JSX.Element {
       {/* Stacking (tailwind.config.js zIndex, pinned by c7n-stacking-lumen.test.tsx):
           in-page tiers content < chrome < control, all below the Lumen overlay layers
           (loading gate at contained 200, dialogs 1000, toasts 1200). */}
-      <div className="grid grid-rows-[auto_1fr_auto] h-screen bg-background overflow-hidden text-text-primary font-sans">
+      <div ref={(element) => { if (element) element.inert = closing; }} className="grid grid-rows-[auto_1fr_auto] h-screen bg-background overflow-hidden text-text-primary font-sans">
         {/* Header. header / main / footer and the named record-control region are the page's
             landmarks, so every piece of content sits in one (axe "region", issue #65 sweep). */}
         <header className="p-4 z-content">

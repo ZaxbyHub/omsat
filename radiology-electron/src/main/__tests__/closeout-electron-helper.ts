@@ -33,27 +33,41 @@ export async function launchSession(profile?: string): Promise<Session> {
       '--use-fake-ui-for-media-stream', '--use-file-for-fake-audio-capture=' + wav + '%noloop'],
     env,
   });
+  const child = app.process();
   let page: Page;
   try {
     page = await app.firstWindow({ timeout: 25000 });
     page.setDefaultTimeout(5000);
     await page.getByText('Ready', { exact: true }).first().waitFor({ timeout: 45000 });
   } catch (error) {
-    const child = app.process();
     if (child.exitCode === null && child.signalCode === null) child.kill();
     await new Promise<void>((done) => { if (child.exitCode !== null || child.signalCode !== null) return done(); const timer = setTimeout(done, 4000); child.once('exit', () => { clearTimeout(timer); done(); }); });
     throw error;
   }
   return { app, page, profile: ownedProfile, close: async () => {
-    const child = app.process();
-    try { if (child.exitCode === null && child.signalCode === null) await app.evaluate(({ app }) => app.exit()).catch(() => undefined); }
-    finally {
-      if (child.exitCode === null && !child.killed) child.kill();
-      await new Promise<void>((done, reject) => {
-        if (child.exitCode !== null || child.signalCode !== null) return done();
-        const timeout = setTimeout(() => reject(new Error('Owned Electron process failed to exit')), 5000);
-        child.once('exit', () => { clearTimeout(timeout); done(); });
-      });
+    const exited = () => child.exitCode !== null || child.signalCode !== null;
+    const waitForExit = (ms: number) => new Promise<boolean>((done) => {
+      if (exited()) return done(true);
+      const onExit = () => { clearTimeout(timer); done(true); };
+      const timer = setTimeout(() => { child.removeListener('exit', onExit); done(false); }, ms);
+      child.once('exit', onExit);
+    });
+
+    if (exited()) return;
+    try {
+      // Normal quit runs worker cleanup. Calling app.exit() bypasses that
+      // path and can leave a worker alive until the outer job ends.
+      await app.evaluate(({ app }) => { setImmediate(() => app.quit()); });
+      if (!page.isClosed()) {
+        const confirm = page.getByRole('dialog', { name: 'Close OMSAT-C?' });
+        await confirm.getByRole('button', { name: 'Discard' }).click({ timeout: 2500 }).catch(() => undefined);
+      }
+      if (!(await waitForExit(6000))) throw new Error('Owned Electron process did not quit');
+    } finally {
+      if (!exited()) {
+        child.kill();
+        if (!(await waitForExit(5000))) throw new Error('Owned Electron process did not exit after stop');
+      }
     }
   } };
 }

@@ -34,11 +34,11 @@ Transcript populated.
 
 ## transcript-armed
 
-New Session armed (Escape once): confirm to clear.
+New Session: visible discard confirmation.
 
 | shot | dark | light |
 | --- | --- | --- |
-| default | ![sweep/transcript-armed--dark--default.png](../__screenshots__/win32/sweep/transcript-armed--dark--default.png)<br>`0db80daa14c2` | ![sweep/transcript-armed--light--default.png](../__screenshots__/win32/sweep/transcript-armed--light--default.png)<br>`bd87a5480396` |
+| default | ![sweep/transcript-armed--dark--default.png](../__screenshots__/win32/sweep/transcript-armed--dark--default.png)<br>`1ad6f0de9974` | ![sweep/transcript-armed--light--default.png](../__screenshots__/win32/sweep/transcript-armed--light--default.png)<br>`a6908dea9a69` |
 
 ## recording
 

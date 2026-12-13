@@ -232,8 +232,8 @@ export const STATES: Record<string, StateDriver> = {
     drive: async (page) => {
       await expectReady(page);
       await fillTranscript(page, REPORT_TEXT);
-      await page.keyboard.press('Escape');
-      await expect(page.getByRole('button', { name: 'Confirm clear?' })).toBeVisible();
+      await page.getByRole('button', { name: 'New Session' }).click();
+      await expect(page.getByRole('dialog', { name: 'Start a new session?' })).toBeVisible();
     },
   },
   recording: {

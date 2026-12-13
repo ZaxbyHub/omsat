@@ -60,3 +60,16 @@ test('Keep after app quit leaves the same note and capture running', async () =>
   await page.getByRole('button', { name: 'Stop Recording' }).click();
   await page.getByRole('button', { name: 'Start Recording' }).waitFor({timeout:15000});
 }, 70000);
+
+test('the window can close after its renderer has terminated', async () => {
+  session = await launchSession();
+  const { app, page } = session;
+  const child = app.process();
+  const win = await app.browserWindow(page);
+  await win.evaluate(window => new Promise<void>((resolve) => {
+    window.webContents.once('render-process-gone', () => resolve());
+    window.webContents.forcefullyCrashRenderer();
+  }));
+  await win.evaluate(window => { setImmediate(() => window.close()); });
+  await expect.poll(() => child.exitCode, { timeout: 15000 }).toBe(0);
+}, 70000);
