@@ -96,11 +96,13 @@ export function installCaptureHarness(
     recorderNotice: null,
   });
   (window as any).AudioContext = CaptureAudioContext;
+  const settingsProbe = mediaStream(makeCaptureTrack('Synthetic settings probe'));
   Object.defineProperty(navigator, 'mediaDevices', {
     configurable: true,
     writable: true,
     value: {
-      getUserMedia,
+      getUserMedia: (constraints?: MediaStreamConstraints) => constraints?.audio === true
+        ? Promise.resolve(settingsProbe) : getUserMedia(constraints),
       enumerateDevices: vi.fn(async () => []),
       addEventListener: vi.fn(),
       removeEventListener: vi.fn(),
