@@ -9,6 +9,17 @@ const validChannels = ['backend-status', 'backend-progress']
 // Custom API structure — the single bridge to the omsat:* IPC registry.
 // Types come from electronAPI.d.ts, the single source of truth (issue #14).
 const api = {
+  completeWindowClose: (id: number, discard: boolean): Promise<{ success: boolean }> =>
+    ipcRenderer.invoke('omsat:completeWindowClose', id, discard),
+
+  onWindowCloseRequested: (handler: (id: number) => void): (() => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, id: unknown) => {
+      if (Number.isSafeInteger(id)) handler(id as number);
+    };
+    ipcRenderer.on('window-close-requested', listener);
+    return () => ipcRenderer.removeListener('window-close-requested', listener);
+  },
+
   startRecording: (): Promise<void> => ipcRenderer.invoke('omsat:startRecording'),
 
   stopRecording: (): Promise<{ success: boolean }> => ipcRenderer.invoke('omsat:stopRecording'),

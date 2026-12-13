@@ -1,4 +1,5 @@
-import { useEffect, useCallback, useRef } from 'react';
+import { flushSync } from 'react-dom';
+import { useEffect, useCallback, useRef, useState } from 'react';
 import { ControlBar } from './components/ControlBar';
 import { TranscriptionPanel } from './components/TranscriptionPanel';
 import { RecordButton } from './components/RecordButton';
@@ -12,7 +13,7 @@ import { useAppStore } from './stores/appStore';
 import { useAudioRecorder } from './hooks/useAudioRecorder';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { noticeTone } from './lib/noticeTone';
-import { ToastProvider, useToast } from './ui';
+import { ToastProvider, useToast, Dialog, Button } from './ui';
 import { ThemeProvider } from './lib/theme';
 
 /**
@@ -38,11 +39,88 @@ function AppContent(): JSX.Element {
   } = useAppStore();
   const { showToast } = useToast();
 
-  const { startRecording, stopRecording, audioLevel, error: transcriptionError, clearError } = useAudioRecorder({
+  const { startRecording, stopRecording, discardRecording, audioLevel, error: transcriptionError, clearError } = useAudioRecorder({
     onTranscription: (text) => appendTranscript(text)
   });
 
   useKeyboardShortcuts();
+  const discardRequest = useAppStore((state) => state.discardRequest);
+  const pendingClose = useRef<{ id: number; token: number } | null>(null);
+  const [closing, setClosing] = useState(false);
+  const closingRef = useRef(false);
+
+  const lockForClose = useCallback((locked: boolean) => {
+    closingRef.current = locked;
+    flushSync(() => setClosing(locked));
+  }, []);
+
+  useEffect(() => {
+    const api = window.electronAPI;
+    if (typeof api.onWindowCloseRequested !== 'function') return;
+    const unsubscribeStore = useAppStore.subscribe((state) => {
+      const request = pendingClose.current;
+      if (request && state.discardRequest?.token !== request.token) {
+        pendingClose.current = null;
+        void api.completeWindowClose(request.id, false).catch(() => undefined);
+      }
+    });
+    const unsubscribeClose = api.onWindowCloseRequested((id) => {
+      const state = useAppStore.getState();
+      if (!state.transcript && !state.draftText && !state.isRecording &&
+          state.recordingStatus === 'idle' && !state.isProcessingChunk) {
+        lockForClose(true);
+        void api.completeWindowClose(id, true).then((result) => {
+          if (!result?.success) lockForClose(false);
+        }).catch(() => lockForClose(false));
+        return;
+      }
+      const token = state.requestDiscard(id);
+      if (token === null) {
+        void api.completeWindowClose(id, false).catch(() => undefined);
+        return;
+      }
+      pendingClose.current = { id, token };
+    });
+    return () => {
+      unsubscribeClose();
+      unsubscribeStore();
+      const request = pendingClose.current;
+      if (request) {
+        pendingClose.current = null;
+        useAppStore.getState().cancelDiscard(request.token);
+        void api.completeWindowClose(request.id, false).catch(() => undefined);
+      }
+    };
+  }, [lockForClose]);
+
+  const keepSession = () => {
+    const request = pendingClose.current;
+    if (request) useAppStore.getState().cancelDiscard(request.token);
+  };
+
+  const confirmNativeClose = async () => {
+    const request = pendingClose.current;
+    if (!request) return;
+
+    const state = useAppStore.getState();
+    if (!state.isDiscardCurrent(request.token) || state.discardRequest?.closeRequestId !== request.id) {
+      keepSession();
+      return;
+    }
+
+    pendingClose.current = null;
+    lockForClose(true);
+    state.cancelDiscard(request.token);
+    try {
+      discardRecording();
+      const result = await window.electronAPI.completeWindowClose(request.id, true);
+      if (!result?.success) lockForClose(false);
+    } catch {
+      // An unavailable main process cannot approve navigation. Leave the
+      // committed note visible and recoverable in the current renderer.
+      lockForClose(false);
+    }
+  };
 
   // Notices render as toasts (issue #64). An error stays until the user dismisses it: a
   // clinician who looked away must still see "Transcription failed". The recorder's error
@@ -68,6 +146,7 @@ function AppContent(): JSX.Element {
   const recordingBusy = recordingStatus === 'starting' || recordingStatus === 'stopping';
 
   const handleRecordToggle = useCallback(async () => {
+    if (closingRef.current) return;
     // #74: Space reaches here too, so apply the button's start rules (engine
     // ready, Training Mode off) from fresh state. Stopping an active
     // recording is always allowed.
@@ -171,7 +250,7 @@ function AppContent(): JSX.Element {
       {/* Stacking (tailwind.config.js zIndex, pinned by c7n-stacking-lumen.test.tsx):
           in-page tiers content < chrome < control, all below the Lumen overlay layers
           (loading gate at contained 200, dialogs 1000, toasts 1200). */}
-      <div className="grid grid-rows-[auto_1fr_auto] h-screen bg-background overflow-hidden text-text-primary font-sans">
+      <div ref={(element) => { if (element) element.inert = closing; }} className="grid grid-rows-[auto_1fr_auto] h-screen bg-background overflow-hidden text-text-primary font-sans">
         {/* Header. header / main / footer and the named record-control region are the page's
             landmarks, so every piece of content sits in one (axe "region", issue #65 sweep). */}
         <header className="p-4 z-content">
@@ -180,7 +259,7 @@ function AppContent(): JSX.Element {
 
         {/* Main Content */}
         <main className="relative min-h-0 p-4 overflow-hidden">
-          <TranscriptionPanel />
+          <div className="h-full" ref={(element) => { if (element) element.inert = trainingModeEnabled; }} aria-hidden={trainingModeEnabled ? true : undefined}><TranscriptionPanel /></div>
           <TrainingMode />
         </main>
 
@@ -218,6 +297,13 @@ function AppContent(): JSX.Element {
         </section>
 
         {/* Overlays (ui/Dialog, portaled to <body>) */}
+        <Dialog open={discardRequest?.closeRequestId != null} title="Close OMSAT-C?" onClose={keepSession}>
+          <p>Keep this session or discard it before closing.</p>
+          <div className="mt-4 flex justify-end gap-2">
+            <Button variant="secondary" onClick={keepSession}>Keep</Button>
+            <Button variant="danger" onClick={() => void confirmNativeClose()}>Discard</Button>
+          </div>
+        </Dialog>
         <SettingsPanel />
         <KeyboardHelp />
       </div>

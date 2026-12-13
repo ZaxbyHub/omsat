@@ -82,7 +82,7 @@ describe('AC3 (issue #64): Escape closes the Settings / Keyboard Help dialogs an
     window.removeEventListener('toggle-recording', countToggle, true);
   });
 
-  it('Settings (opened with Ctrl+,): Escape closes it, clearArmed stays false; the next Escape arms as before', async () => {
+  it('Settings (opened with Ctrl+,): Escape closes it, clearArmed stays false; the next Escape does nothing', async () => {
     render(<App />);
     await act(async () => {
       fireEvent.keyDown(window, { key: ',', code: 'Comma', ctrlKey: true });
@@ -95,15 +95,15 @@ describe('AC3 (issue #64): Escape closes the Settings / Keyboard Help dialogs an
     expect(screen.queryByRole('dialog'), 'AC3: Escape must close Settings').toBeNull();
     expect(useAppStore.getState().settingsOpen).toBe(false);
     expect(useAppStore.getState().clearArmed, 'AC3: the Escape that closed Settings must not arm the clear').toBe(false);
-    expect(screen.queryByText('Confirm clear?')).toBeNull();
+    expect(screen.queryByRole('dialog')).toBeNull();
     expect(useAppStore.getState().transcript).toBe('clinical note text');
 
     await pressEscape();
-    expect(useAppStore.getState().clearArmed, 'AC3: with no dialog open, Escape arms the clear exactly as before').toBe(true);
+    expect(screen.queryByRole('dialog'), 'AC3: idle Escape leaves the note alone').toBeNull();
     expect(useAppStore.getState().transcript).toBe('clinical note text');
   });
 
-  it('Keyboard Help (opened with ?): Escape closes it, clearArmed stays false; the next Escape arms as before', async () => {
+  it('Keyboard Help (opened with ?): Escape closes it, clearArmed stays false; the next Escape does nothing', async () => {
     render(<App />);
     await act(async () => {
       fireEvent.keyDown(window, { key: '?', code: 'Slash', shiftKey: true });
@@ -117,7 +117,7 @@ describe('AC3 (issue #64): Escape closes the Settings / Keyboard Help dialogs an
     expect(useAppStore.getState().clearArmed, 'AC3: the Escape that closed Help must not arm the clear').toBe(false);
 
     await pressEscape();
-    expect(useAppStore.getState().clearArmed).toBe(true);
+    expect(useAppStore.getState().clearArmed).toBe(false);
   });
 
   it('Escape with focus left on the page body still belongs to the open dialog', async () => {
@@ -146,7 +146,7 @@ describe('AC3 (issue #64): Escape closes the Settings / Keyboard Help dialogs an
     expect(useAppStore.getState().clearArmed).toBe(false);
 
     await pressEscape();
-    expect(useAppStore.getState().clearArmed).toBe(true);
+    expect(useAppStore.getState().clearArmed).toBe(false);
   });
 
   it('while recording: Escape in an open dialog closes it without stopping the recording', async () => {

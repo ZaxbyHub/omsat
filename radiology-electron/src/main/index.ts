@@ -32,6 +32,7 @@ import {
 import {
 	app,
 	BrowserWindow,
+	Menu,
 	ipcMain,
 	shell,
 	systemPreferences,
@@ -637,6 +638,31 @@ interface BackendInfoResponse {
 }
 
 let mainWindow: BrowserWindow | null = null;
+let closeRequestSequence = 0;
+let closeRequest: { id: number; frame: Electron.WebFrameMain; action: 'close' | 'quit'; expiresAt: number; timer: ReturnType<typeof setTimeout> } | null = null;
+let rendererEstablished = false;
+let rendererAvailable = false;
+let closeApproved = false;
+let quitApproved = false;
+
+function cancelCloseRequest(): void {
+	if (closeRequest) clearTimeout(closeRequest.timer);
+	closeRequest = null;
+}
+
+function requestWindowClose(action: 'close' | 'quit'): void {
+	const window = mainWindow;
+	if (!window || window.isDestroyed() || !rendererAvailable || closeRequest) return;
+	const frame = window.webContents.mainFrame;
+	const id = ++closeRequestSequence;
+	const timer = setTimeout(() => {
+		if (closeRequest?.id === id) cancelCloseRequest();
+	}, 30_000);
+	closeRequest = { id, frame, action, expiresAt: Date.now() + 30_000, timer };
+	window.webContents.send('window-close-requested', id);
+}
+
+
 // Set at spawn (issue #13 AC2): negative-PID group signals are issued only
 // when the CURRENT worker was spawned as a POSIX group leader.
 let lastWorkerGroupKillAllowed = false;
@@ -790,11 +816,11 @@ function isFirstRun(): boolean {
 const FIRST_RUN_STARTUP_TIMEOUT_MS = 2100000;
 const SUBSEQUENT_STARTUP_TIMEOUT_MS = 180000;
 let workerHealthCheckInterval: NodeJS.Timeout | null = null;
-// Respawn timer handle (issue #37 F-007): stored so before-quit — and every
+// Respawn timer handle (issue #37 F-007): stored so will-quit — and every
 // re-arm — can cancel a pending respawn instead of leaking a spawn of the
 // multi-GB model worker after the app has quit.
 let respawnTimer: NodeJS.Timeout | null = null;
-// Metrics interval handle (issue #37 F-012): cleared at before-quit so the
+// Metrics interval handle (issue #37 F-012): cleared at will-quit so the
 // 30s reporter cannot fire on a torn-down app.
 let metricsTimer: NodeJS.Timeout | undefined;
 let backendReady = false;
@@ -1805,7 +1831,7 @@ async function spawnWorkerRoutine(ctx: SpawnRoutineContext): Promise<void> {
 					: `Recovering from startup issue (${restartAttempts}/${MAX_RESTART_ATTEMPTS})...`,
 			});
 			// Cancel any pending respawn before arming a new one (no
-			// double-arm), and store the handle for before-quit cancellation
+			// double-arm), and store the handle for shutdown cancellation
 			// (issue #37 F-007).
 			stopWorkerRespawnTimer();
 			respawnTimer = setTimeout(spawnPythonWorker, delay);
@@ -2559,11 +2585,50 @@ function createWindow(): void {
 		},
 	});
 
+	// Reload roles are only available with the live Vite development server.
+	if (!is.dev || !process.env.ELECTRON_RENDERER_URL) {
+		const template: Electron.MenuItemConstructorOptions[] = [
+			...(process.platform === 'darwin' ? [{ role: 'appMenu' as const }] : []),
+			{ role: 'fileMenu' },
+			{ role: 'editMenu' },
+			{ label: 'View', submenu: [
+				{ role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' },
+				{ type: 'separator' }, { role: 'togglefullscreen' }, { role: 'toggleDevTools' },
+			] },
+			{ role: 'windowMenu' },
+		];
+		Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+	}
+	const createdWindow = mainWindow;
+	rendererEstablished = false;
+	rendererAvailable = false;
+	createdWindow.webContents.on('did-start-navigation', (_event, _url, _inPlace, isMainFrame) => {
+		if (isMainFrame) { rendererAvailable = false; cancelCloseRequest(); }
+	});
+	createdWindow.webContents.on('did-finish-load', () => {
+		rendererEstablished = true;
+		rendererAvailable = true;
+	});
+	createdWindow.webContents.on('render-process-gone', () => {
+		// A terminated renderer no longer owns a recoverable in-memory note.
+		rendererEstablished = false;
+		rendererAvailable = false;
+		cancelCloseRequest();
+	});
+	createdWindow.on('close', event => {
+		if (closeApproved) { closeApproved = false; return; }
+		if (!rendererEstablished) return;
+		event.preventDefault();
+		requestWindowClose('close');
+	});
+
 	mainWindow.on("ready-to-show", () => {
 		mainWindow?.show();
 	});
 
 	mainWindow.on("closed", () => {
+		cancelCloseRequest();
+		rendererAvailable = false;
 		mainWindow = null;
 	});
 
@@ -2696,6 +2761,28 @@ app.whenReady().then(async () => {
 	// lastBackendStatus through getBackendInfo on mount. A dedicated
 	// ready-signal channel is deliberately NOT added.
 
+	registerIpcHandler("omsat:completeWindowClose", (event: IpcMainInvokeEvent, id: unknown, discard: unknown) => {
+		const pending = closeRequest;
+		if (!pending || Date.now() >= pending.expiresAt || !Number.isSafeInteger(id) || pending.id !== id ||
+			typeof discard !== 'boolean' || event.senderFrame !== pending.frame ||
+			event.senderFrame !== mainWindow?.webContents.mainFrame) return { success: false };
+		const window = mainWindow;
+		cancelCloseRequest();
+		if (!discard || !window) return { success: true };
+		setImmediate(() => {
+			if (mainWindow !== window || window.isDestroyed() || !rendererAvailable ||
+				window.webContents.mainFrame !== pending.frame) return;
+			closeApproved = true;
+			if (pending.action === 'quit') {
+				quitApproved = true;
+				app.quit();
+			} else {
+				window.close();
+			}
+		});
+		return { success: true };
+	});
+
 	// Start recording - spawns worker
 	registerIpcHandler("omsat:startRecording", async (event) =>
 		handleStartRecordingWithErrorBoundary(event),
@@ -2784,7 +2871,7 @@ app.whenReady().then(async () => {
 	startWorkerHealthCheck();
 
 	// Start periodic process monitoring (every 30 seconds). The handle is
-	// stored (issue #37 F-012) so before-quit clears the interval — the base
+	// stored (issue #37 F-012) so will-quit clears the interval — the base
 	// fire-and-forget form kept the reporter alive on a quitting app.
 	metricsTimer = setInterval(reportProcessMetrics, 30000);
 
@@ -2798,11 +2885,19 @@ app.whenReady().then(async () => {
 // Quit when all windows are closed, except on macOS. There, it's common
 // for applications and their menu bar to stay active until the user quits
 // explicitly with Cmd + Q.
-// Graceful worker shutdown state (issue #12): the first before-quit pass
-// holds the quit open while the worker sweeps temp_audio; the second pass
+// Graceful worker shutdown state (issue #12): the first will-quit pass, after all
+// windows close, holds quit while the worker sweeps temp_audio. The second pass
 // (after settle/timeout calls app.quit()) proceeds for real.
 let workerShutdownStarted = false;
 app.on("before-quit", (event) => {
+	if (!quitApproved && mainWindow && rendererEstablished) {
+		event.preventDefault();
+		requestWindowClose('quit');
+		return;
+	}
+});
+
+app.on("will-quit", (event) => {
 	stopWorkerHealthCheck();
 	// Timer ownership at quit (issue #37 F-007/F-012): a pending respawn or a
 	// live metrics interval must not outlive the app.

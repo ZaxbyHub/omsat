@@ -214,6 +214,10 @@ vi.mock("electron", () => {
 			isPackaged: false,
 		},
 		BrowserWindow,
+		Menu: {
+			buildFromTemplate: (template: unknown[]) => template,
+			setApplicationMenu: () => {},
+		},
 		ipcMain: {
 			handle: (channel: string, fn: (...args: unknown[]) => unknown) => h.ipcHandlers.set(channel, fn),
 		},

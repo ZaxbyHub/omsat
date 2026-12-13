@@ -34,11 +34,11 @@ Transcript populated.
 
 ## transcript-armed
 
-New Session armed (Escape once): confirm to clear.
+New Session: visible discard confirmation.
 
 | shot | dark | light |
 | --- | --- | --- |
-| default | ![sweep/transcript-armed--dark--default.png](../__screenshots__/win32/sweep/transcript-armed--dark--default.png)<br>`0db80daa14c2` | ![sweep/transcript-armed--light--default.png](../__screenshots__/win32/sweep/transcript-armed--light--default.png)<br>`bd87a5480396` |
+| default | ![sweep/transcript-armed--dark--default.png](../__screenshots__/win32/sweep/transcript-armed--dark--default.png)<br>`1ad6f0de9974` | ![sweep/transcript-armed--light--default.png](../__screenshots__/win32/sweep/transcript-armed--light--default.png)<br>`a6908dea9a69` |
 
 ## recording
 
@@ -145,7 +145,7 @@ Keyboard shortcuts dialog.
 
 | shot | dark | light |
 | --- | --- | --- |
-| default | ![sweep/keyboard-help--dark--default.png](../__screenshots__/win32/sweep/keyboard-help--dark--default.png)<br>`52f5f2cf632e` | ![sweep/keyboard-help--light--default.png](../__screenshots__/win32/sweep/keyboard-help--light--default.png)<br>`2a3b683d6f33` |
+| default | ![sweep/keyboard-help--dark--default.png](../__screenshots__/win32/sweep/keyboard-help--dark--default.png)<br>`2ed960703c6b` | ![sweep/keyboard-help--light--default.png](../__screenshots__/win32/sweep/keyboard-help--light--default.png)<br>`a029ed6e9b17` |
 
 ## loading-initializing
 

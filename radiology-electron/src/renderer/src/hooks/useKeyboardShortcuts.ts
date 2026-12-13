@@ -4,7 +4,6 @@ import { useAppStore } from '../stores/appStore';
 export function useKeyboardShortcuts() {
   const {
     isRecording,
-    requestClear,
     setSettingsOpen,
     settingsOpen,
     setTrainingModeEnabled,
@@ -38,18 +37,9 @@ export function useKeyboardShortcuts() {
         window.dispatchEvent(new CustomEvent('toggle-recording'));
       }
 
-      // Escape: Stop recording, or clear transcript when idle. The idle
-      // branch routes through the same two-step arm as the New Session
-      // button — one Escape press can no longer wipe the session
-      // (issue #18, F-061b), and a held-down repeat key does nothing.
+      // Escape stops active recording; idle Escape never discards a session.
       if (e.code === 'Escape') {
-        e.preventDefault();
-        if (e.repeat) return;
-        if (isRecording) {
-          window.dispatchEvent(new CustomEvent('toggle-recording'));
-        } else {
-          requestClear();
-        }
+        if (isRecording) { e.preventDefault(); if (!e.repeat) window.dispatchEvent(new CustomEvent('toggle-recording')); }
       }
 
       // F2: Toggle training mode
@@ -79,5 +69,5 @@ export function useKeyboardShortcuts() {
       window.removeEventListener('keydown', handleKeyDown);
     };
   }, [isRecording, settingsOpen, trainingModeEnabled, helpOpen,
-      requestClear, setSettingsOpen, setTrainingModeEnabled, setHelpOpen]);
+      setSettingsOpen, setTrainingModeEnabled, setHelpOpen]);
 }

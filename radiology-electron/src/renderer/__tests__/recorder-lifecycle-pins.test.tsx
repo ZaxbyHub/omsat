@@ -203,6 +203,25 @@ test('each recording starts a fresh window schedule (no audio or state from the 
   await act(async () => { await result.current.stopRecording(); });
 });
 
+test('discardRecording retires a pending worker result without clearing the note', async () => {
+  let releaseWorker!: (value: { text: string }) => void;
+  (window as any).electronAPI.transcribeAudio = vi.fn(() => new Promise<{ text: string }>((resolve) => { releaseWorker = resolve; }));
+  useAppStore.getState().setTranscript('existing note');
+  const { result } = renderHook(() => useAudioRecorder({ onTranscription: (text) => useAppStore.getState().appendTranscript(text) }));
+  await act(async () => { await result.current.startRecording(); });
+  const processor = FakeAudioContext.instances[0].scriptProcessors[0];
+  await act(async () => { feedFirstWindow(processor); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+  expect((window as any).electronAPI.transcribeAudio).toHaveBeenCalled();
+  const epochBefore = useAppStore.getState().sessionEpoch;
+  act(() => { result.current.discardRecording(); });
+  expect(latestTrack.stop).toHaveBeenCalledTimes(1);
+  expect(useAppStore.getState().sessionEpoch).toBeGreaterThan(epochBefore);
+  expect(useAppStore.getState().transcript).toBe('existing note');
+  await act(async () => { releaseWorker({ text: 'late result' }); await Promise.resolve(); });
+  expect(useAppStore.getState().transcript).toBe('existing note');
+});
+
 test('manually wiping the transcript bumps the session epoch (review finding 6)', async () => {
   const store = useAppStore.getState();
   store.setTranscript('dictated text');
@@ -222,34 +241,27 @@ test('manually wiping the transcript bumps the session epoch (review finding 6)'
   expect(useAppStore.getState().sessionEpoch).toBe(afterWipe);
 });
 
-test('requestClear drives the two-step arm: clears on confirm, auto-disarms after 3s (review PRR-003)', async () => {
+test('discard confirmation binds to transcript revision and expires', async () => {
   useAppStore.getState().setTranscript('clinical note');
-  // First press arms.
-  useAppStore.getState().requestClear();
-  expect(useAppStore.getState().clearArmed, 'pin(3): the first requestClear must ARM, not clear').toBe(true);
-  // Second press within the window clears and bumps the epoch.
-  const epochBefore = useAppStore.getState().sessionEpoch;
-  useAppStore.getState().requestClear();
-  expect(useAppStore.getState().transcript).toBe('');
-  expect(useAppStore.getState().clearArmed).toBe(false);
-  expect(useAppStore.getState().sessionEpoch).toBe(epochBefore + 1);
+  const epoch = useAppStore.getState().sessionEpoch;
+  const revision = useAppStore.getState().transcriptRevision;
+  const token = useAppStore.getState().requestDiscard();
+  expect(token).not.toBeNull();
+  expect(useAppStore.getState().isDiscardCurrent(token!)).toBe(true);
+  useAppStore.getState().setTranscript('clinical note edited');
+  expect(useAppStore.getState().transcriptRevision).toBe(revision + 1);
+  expect(useAppStore.getState().isDiscardCurrent(token!)).toBe(false);
+  expect(useAppStore.getState().confirmNewSession(token!)).toBe(false);
+  expect(useAppStore.getState().transcript).toBe('clinical note edited');
 
-  // Arm again, let the window lapse: the disarm timer must fire (a removed
-  // or over-long timer leaves this RED — mutation-verified invisible before
-  // this pin existed).
-  useAppStore.getState().setTranscript('clinical note again');
-  useAppStore.getState().requestClear();
-  expect(useAppStore.getState().clearArmed).toBe(true);
-  await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
-  expect(
-    useAppStore.getState().clearArmed,
-    'pin(3): the armed clear must AUTO-DISARM after the 3s window'
-  ).toBe(false);
-  // After a disarm, a fresh arm is required before a clear can happen.
-  useAppStore.getState().requestClear();
-  expect(useAppStore.getState().clearArmed).toBe(true);
-  expect(useAppStore.getState().transcript).toBe('clinical note again');
+  const nextToken = useAppStore.getState().requestDiscard();
+  expect(nextToken).not.toBeNull();
+  await act(async () => { await vi.advanceTimersByTimeAsync(25_000); });
+  expect(useAppStore.getState().isDiscardCurrent(nextToken!)).toBe(false);
+  expect(useAppStore.getState().transcript).toBe('clinical note edited');
+  expect(useAppStore.getState().sessionEpoch).toBe(epoch);
 });
+
 
 test('setHighpassHz clamps to the 50-500 window and rounds (review PRR-003)', () => {
   const cases: Array<[number, number]> = [

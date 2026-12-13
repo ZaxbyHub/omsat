@@ -16,6 +16,7 @@
  * entry without its preload method (and vice versa).
  */
 export const ValidIpcNamespaces = new Set([
+	"omsat:completeWindowClose",
 	"omsat:startRecording",
 	"omsat:stopRecording",
 	"omsat:transcribeAudio",

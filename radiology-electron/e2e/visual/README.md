@@ -210,3 +210,16 @@ The sweep's first run found the following. All were fixed in the same PR.
 | axe `html-has-lang` | Fixed here: `<html lang="en">`. | every state |
 | axe `region`: content outside landmarks | Fixed here: header, footer, a named Recording region, and the loading screen as a labelled region. | every state |
 | Native widgets (select, scrollbars) stayed light-styled in the dark theme | Fixed here: `color-scheme` follows `data-theme`. | `settings-*--dark--*` |
+
+## Native discard acceptance
+
+The two discard specs under `src/main/__tests__/` launch the compiled Electron app. Run them individually on Windows with a bounded supervisor that owns the entire Electron and Python child process tree. The ordinary Vitest suite runs without the two real-window specs.
+
+Build the checkout under test and provision the pinned Sherpa model and Python requirements. Set `OMSAT_TEST_APP_DIR` to that checkout’s absolute `radiology-electron` path and `OMSAT_TEST_MIC_WAV` to a synthetic 16 kHz mono WAV. Put the verified worker Python on PATH and set its absolute executable as `OMSAT_TEST_PYTHON`. The pending-finalization case temporarily pauses only that owned worker and independently resumes it within a fixed deadline. Use a fresh, owned temporary directory for TEMP and TMP. From the repository root, run each command separately in the supervisor.
+
+```text
+npm --prefix radiology-electron test -- src/main/__tests__/closeout-native-discard.test.ts
+npm --prefix radiology-electron test -- src/main/__tests__/closeout-discard-teardown.test.ts
+```
+
+Verify the process cleanup receipt, then remove the owned temporary directory. Electron uses separate user data, roaming and local directories within that directory. The test cases exercise native menu and window behavior. The regular visual suite uses its Chromium stub.

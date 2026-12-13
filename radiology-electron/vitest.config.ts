@@ -1,4 +1,11 @@
-import { defineConfig } from 'vitest/config'
+import { configDefaults, defineConfig } from 'vitest/config'
+
+// These two acceptance specs launch the built Electron application. The
+// guarded native runner supplies the disposable profile and fake-mic WAV.
+const nativeDiscardSpecs = [
+  'src/main/__tests__/closeout-native-discard.test.ts',
+  'src/main/__tests__/closeout-discard-teardown.test.ts',
+]
 
 export default defineConfig({
   test: {
@@ -17,6 +24,9 @@ export default defineConfig({
         test: {
           name: 'main',
           include: ['src/main/**/*.test.{ts,js}'],
+          exclude: process.env.OMSAT_TEST_APP_DIR
+            ? configDefaults.exclude
+            : [...configDefaults.exclude, ...nativeDiscardSpecs],
           environment: 'node',
           globals: false,
         },

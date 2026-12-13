@@ -11,7 +11,7 @@
   "states": [
     { "id": "idle", "title": "Idle: engine ready, empty transcript", "viewports": ["min", "default", "wide"], "elements": ["record-button", "status-bar", "control-bar"] },
     { "id": "transcript-populated", "title": "Transcript populated", "viewports": ["min", "default", "wide"], "elements": ["transcript-panel"] },
-    { "id": "transcript-armed", "title": "New Session armed (Escape once): confirm to clear", "viewports": ["default"], "elements": [] },
+    { "id": "transcript-armed", "title": "New Session: visible discard confirmation", "viewports": ["default"], "elements": [] },
     { "id": "recording", "title": "Recording (frozen wave and timer)", "recording": true, "viewports": ["min", "default", "wide"], "elements": ["record-button"] },
     { "id": "recording-draft", "title": "Recording with the live draft preview", "recording": true, "viewports": ["default"], "elements": [] },
     { "id": "processing", "title": "Stopping: the final window is being transcribed", "recording": true, "viewports": ["default"], "elements": [] },

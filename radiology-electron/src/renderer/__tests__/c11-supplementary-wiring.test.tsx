@@ -394,11 +394,11 @@ describe('C11 supplementary (issue #17): wiring, inertness, render rate, splice,
     ).toBe('gamma ALPHA2 beta');
   });
 
-  it('(12) KeyboardHelp Escape row is the plan G9 literal verbatim', () => {
+  it('(12) KeyboardHelp Escape row describes the current behavior', () => {
     const src = read('../src/components/KeyboardHelp.tsx');
     expect(
-      src.includes('Close this help · Close Settings · Stop recording · Clear transcript (when idle)'),
-      'C11: the Escape row must carry the plan G9 literal byte-for-byte (C9 only pins the substring, not the binding)'
+      src.includes('Close dialogs · Stop recording; idle Escape never discards the transcript'),
+      'C11: the Escape row must describe closing dialogs and stopping a take'
     ).toBe(true);
   });
 
