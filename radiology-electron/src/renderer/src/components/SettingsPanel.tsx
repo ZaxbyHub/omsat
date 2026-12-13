@@ -1,7 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { useAppStore } from '../stores/appStore';
 import { useAudioDevices } from '../hooks/useAudioDevices';
 import { isIpcFailure } from '../lib/ipcResult';
+import { BackendInfoIpcError, fetchCurrentBackendInfo, invalidateBackendInfo } from '../lib/backendInfo';
 import { useTheme, type ThemePreference } from '../lib/theme';
 import { Banner, Button, Checkbox, Dialog, KeyValueList, SegmentedControl, Select, TextInput } from '../ui';
 import './SettingsPanel.css';
@@ -26,59 +27,46 @@ const THEME_OPTIONS: { value: ThemePreference; label: string; testId: string }[]
 export function SettingsPanel() {
   const {
     settingsOpen, setSettingsOpen, trainingModeEnabled, setTrainingModeEnabled, highpassHz, setHighpassHz,
-    isRecording, recordingStatus, setBackendReady, setBackendStatus,
+    isRecording, recordingStatus, setBackendReady, setBackendStatus, backendInfo, setBackendInfo,
   } = useAppStore();
   // A restart kills the worker and loses any recording in progress (or one
   // that is starting/stopping). It stays enabled while the engine is loading
   // or failed: that is the recovery control.
   const recordingActive = isRecording || recordingStatus === 'starting' || recordingStatus === 'stopping';
   const { devices, selectedDevice, handleDeviceChange, error: deviceError, deviceNotice } = useAudioDevices();
-  const [backendInfo, setBackendInfo] = useState<any>(null);
-  const [loading, setLoading] = useState(false);
   const [restarting, setRestarting] = useState(false);
   const [restartOutcome, setRestartOutcome] = useState<{ ok: boolean; text: string } | null>(null);
   const restartingRef = useRef(false);
   const closeRef = useRef<HTMLButtonElement>(null);
   const { preference, setPreference } = useTheme();
 
-  useEffect(() => {
-    async function fetchBackendInfo() {
-      setLoading(true);
-      try {
-        const info = await window.electronAPI.getBackendInfo();
-        setBackendInfo(info);
-      } catch (error) {
-        console.error('Failed to fetch backend info:', error);
-      }
-      setLoading(false);
-    }
-
-    if (settingsOpen) {
-      fetchBackendInfo();
-    }
-  }, [settingsOpen]);
-
   // Success means the main process killed the old worker and spawned a new
   // one; the engine may still be loading, so the text says "started".
-  // Main only emits 'loading' after it has killed the old worker (a ~2 s
-  // grace), so close the start gate immediately; otherwise the record button
-  // or Space could start a recording during the kill window.
+  // Close the start gate immediately so the record button or Space cannot
+  // start a recording while the old worker is stopping.
   const restoreBackendState = async () => {
     try {
-      const info = await window.electronAPI.getBackendInfo();
-      if (!isIpcFailure(info) && info.ready) {
+      const info = await fetchCurrentBackendInfo();
+      if (!info) return;
+      setBackendInfo(info);
+      if (info.ready) {
         setBackendReady(true);
         setBackendStatus({ state: 'ready', message: 'Ready' });
       } else {
         // The restart failed and the engine is not ready: show the error
         // state so the loading screen offers Retry instead of a spinner.
-        const detail = !isIpcFailure(info) && info.message ? `: ${info.message}` : '';
+        const detail = info.message ? `: ${info.message}` : '';
         setBackendReady(false);
         setBackendStatus({ state: 'error', message: `Engine restart failed${detail}` });
       }
-    } catch {
+    } catch (error) {
       setBackendReady(false);
-      setBackendStatus({ state: 'error', message: 'Engine restart failed; engine status is unknown' });
+      setBackendStatus({
+        state: 'error',
+        message: error instanceof BackendInfoIpcError
+          ? 'Engine restart failed'
+          : 'Engine restart failed; engine status is unknown',
+      });
     }
   };
 
@@ -87,6 +75,7 @@ export function SettingsPanel() {
     restartingRef.current = true;
     setRestarting(true);
     setRestartOutcome(null);
+    invalidateBackendInfo(setBackendInfo);
     setBackendReady(false);
     setBackendStatus({ state: 'loading', message: 'Restarting engine...' });
     try {
@@ -186,10 +175,20 @@ export function SettingsPanel() {
             <span className="text-text-primary text-sm font-medium block">
               Decoding: greedy CTC (fastest, fixed for the MedASR model)
             </span>
-            <span className="text-sm text-text-secondary">
-              Post-processing includes VAD filtering,
-              abbreviation expansion, and clinical spell correction.
-            </span>
+            <p className="text-xs text-text-secondary mt-2">
+              Optional stages reported when this engine started. A stage can fail later during use.
+            </p>
+            <dl className="text-sm text-text-secondary mt-2 space-y-1">
+              <div><dt className="inline">Silero VAD </dt><dd className="inline">{backendInfo?.stages?.vad ?? 'unknown'}</dd></div>
+              <div><dt className="inline">Abbreviation expansion </dt><dd className="inline">{backendInfo?.stages?.abbreviations ?? 'unknown'}</dd></div>
+              <div><dt className="inline">Clinical spelling </dt><dd className="inline">{backendInfo?.stages?.spelling ?? 'unknown'}</dd></div>
+            </dl>
+            {(backendInfo?.stages?.vad === 'missing' || backendInfo?.stages?.vad === 'failed') && (
+              <p className="text-xs text-text-secondary mt-2">Silero VAD is unavailable. Dictation continues without VAD filtering. See %APPDATA%\OMSAT-C\worker.log.</p>
+            )}
+            {(backendInfo?.stages?.spelling === 'failed' || backendInfo?.stages?.spelling === 'missing' || backendInfo?.stages?.abbreviations === 'failed' || backendInfo?.stages?.abbreviations === 'missing') && (
+              <p className="text-xs text-text-secondary mt-2">An optional text stage could not load. Check %APPDATA%\OMSAT-C\worker.log. Reinstall OMSAT-C if the installation is incomplete, then restart the engine.</p>
+            )}
           </div>
         </section>
 
@@ -253,16 +252,12 @@ export function SettingsPanel() {
         {/* Backend Info Section */}
         <section>
           <h3 className={sectionHeading}>Backend Information</h3>
-          {loading ? (
-            <div className="p-3 bg-sunken rounded-card text-text-secondary text-sm">
-              Loading...
-            </div>
-          ) : backendInfo ? (
+          {backendInfo ? (
             <KeyValueList
               items={[
                 { key: 'runtime', label: 'Runtime', value: <span className="font-mono">{backendInfo.runtime}</span> },
-                { key: 'device', label: 'Device', value: <span className="font-mono">{backendInfo.device}</span> },
-                { key: 'model', label: 'Model', value: <span className="font-mono">{backendInfo.model}</span> },
+                { key: 'device', label: 'Device', value: <span className="font-mono">{backendInfo.ready ? backendInfo.device : 'Unknown'}</span> },
+                { key: 'model', label: 'Model', value: <span className="font-mono">{backendInfo.ready ? backendInfo.model : 'Unknown'}</span> },
               ]}
             />
           ) : (

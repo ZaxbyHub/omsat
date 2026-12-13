@@ -14,6 +14,7 @@ import { useAudioRecorder } from './hooks/useAudioRecorder';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { noticeTone } from './lib/noticeTone';
 import { isTranscriptComposing, settleTranscriptCompositions } from './lib/transcriptComposition';
+import { fetchCurrentBackendInfo, invalidateBackendInfo } from './lib/backendInfo';
 import { ToastProvider, useToast, Dialog, Button } from './ui';
 import { ThemeProvider } from './lib/theme';
 
@@ -194,47 +195,51 @@ function AppContent(): JSX.Element {
     return () => window.removeEventListener('toggle-recording', handleToggle);
   }, [handleRecordToggle]);
 
-  // Listen for backend status updates - runs once on mount
+  // Subscribe before the initial snapshot so a newer lifecycle event can
+  // invalidate any older in-flight response.
   useEffect(() => {
     let mounted = true;
-    window.electronAPI.getBackendInfo().then((info) => {
-      if (!mounted) return;
-      setBackendInfo(info);
-      if (info.ready) {
-        setBackendReady(true);
-        setBackendStatus({ state: 'ready', message: 'Ready' });
-      } else if (info.status && info.status !== 'initializing') {
-        // Recover status that may have been emitted before this listener registered
-        setBackendStatus({ state: info.status, message: info.message });
-        if (info.status === 'ready') setBackendReady(true);
-      }
-    }).catch((err) => {
-      if (mounted) console.error('getBackendInfo failed:', err);
-    });
+    let lifecycleSeen = false;
+    const refresh = (restoreStatus: boolean) => {
+      void fetchCurrentBackendInfo().then((info) => {
+        if (!mounted || !info) return;
+        setBackendInfo(info);
+        if (restoreStatus) {
+          if (info.ready) {
+            setBackendReady(true);
+            setBackendStatus({ state: 'ready', message: 'Ready' });
+          } else if (info.status && info.status !== 'initializing') {
+            setBackendReady(false);
+            setBackendStatus({ state: info.status, message: info.message });
+          }
+        }
+      }).catch((err) => {
+        if (mounted) console.error('getBackendInfo failed:', err);
+      });
+    };
 
-    const handleStatus = (_event: any, payload: { status: string; message: string }) => {
-      const status = { state: payload.status, message: payload.message };
-      setBackendStatus(status);
-      setBackendReady(status.state === 'ready');
-      // PR-review PRR-008 (issue #39 AC2): the mount-time getBackendInfo
-      // holds the ORIGINAL backend's device/model strings forever — after a
-      // mid-session backend flip (worker-reported truth), re-fetch so the
-      // StatusBar names the ACTIVE backend.
-      if (payload.status === 'ready') {
-        window.electronAPI.getBackendInfo().then((info) => {
-          if (mounted) setBackendInfo(info);
-        }).catch(() => {
-          // Keep the last known info; the next status event retries.
-        });
+    const handleStatus = (_event: unknown, payload: { status: string; message: string; stagesChanged?: boolean }) => {
+      if (payload.stagesChanged) {
+        // If ready predated renderer mount, the newer metadata response is
+        // the first available source of readiness as well.
+        refresh(!lifecycleSeen);
+        return;
       }
+      lifecycleSeen = true;
+      invalidateBackendInfo(setBackendInfo);
+      setBackendStatus({ state: payload.status, message: payload.message });
+      setBackendReady(payload.status === 'ready');
+      if (payload.status === 'ready') refresh(false);
     };
 
     const unsubscribe = window.electronAPI.on('backend-status', handleStatus);
+    refresh(true);
     return () => {
       mounted = false;
+      invalidateBackendInfo(setBackendInfo);
       unsubscribe();
     };
-  }, []); // Empty dependency array - run once on mount
+  }, []);
 
   // Backend load progress (issue #18, F-075): main emits 'backend-progress'
   // with { percent, message } but nothing consumed it — the LoadingScreen

@@ -92,7 +92,7 @@ const KNOWN_MODEL_HASHES = {
   'data/vocabulary/hotwords.txt':
     '23828792ae791b5e98efb793ba560ffc44bc411eb1cfebebc9af0329fc61dae8',
   'data/vocabulary/clinical_lexicon.txt':
-    'f493dc756e6738a2e00839f1788412d0d0e6d4eec12714be3d64f03832721a59'
+    'e4d76683815ecd48f2f31396344b4052c542a8be9b6e0280a4189f426e8eaad2'
 };
 
 /**

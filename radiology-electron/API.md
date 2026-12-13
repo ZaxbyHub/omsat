@@ -105,8 +105,15 @@ Returns information about the backend runtime.
   ready: boolean           // Is backend ready for transcription?
   status: string           // Cached status message ('ready' | 'loading' | 'stopped' | ...)
   message: string          // Cached human-readable status detail
+  stages?: {
+    vad: StageState
+    abbreviations: StageState
+    spelling: StageState
+  }
 }
 ```
+
+`StageState` is `active`, `disabled`, `missing`, `failed`, or `unknown`. This is initialization evidence from the current worker. An absent `stages` field is unknown, including before a new or legacy worker reports capabilities. Transcription readiness is reported separately.
 
 **Example:**
 ```typescript

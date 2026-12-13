@@ -23,6 +23,10 @@ describe('Training Mode vocabulary key', () => {
     expect(spokenKey('-5')).toBe('-5');
     expect(spokenKey('.5')).toBe('.5');
     expect(spokenKey('-.5,')).toBe('-.5');
+    expect(spokenKey('−5,')).toBe('−5');
+    expect(spokenKey('–.5,')).toBe('–.5');
+    expect(splitEdgePunctuation('(−.5%),')).toEqual({ lead: '(', core: '−.5%', trail: '),' });
+    expect(spokenKey('–finding,')).toBe('finding');
     expect(spokenKey('5%.')).toBe('5%');
     expect(spokenKey('5.')).toBe('5');
     expect(new Set(['-5', '.5', '5%', '5'].map(spokenKey)).size).toBe(4);

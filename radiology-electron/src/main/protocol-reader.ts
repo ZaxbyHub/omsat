@@ -62,6 +62,12 @@ export interface ProtocolEnvelope {
 // cached status/message; backend-status also reports "error" states) and are
 // asserted at their construction sites in index.ts.
 
+export const BackendStagesSchema = z.object({
+  vad: z.enum(["active", "disabled", "missing", "failed", "unknown"]),
+  abbreviations: z.enum(["active", "disabled", "missing", "failed", "unknown"]),
+  spelling: z.enum(["active", "disabled", "missing", "failed", "unknown"]),
+}).strict();
+
 export const BackendInfoResponseSchema = z
 	.object({
 		runtime: z.string(),
@@ -70,6 +76,7 @@ export const BackendInfoResponseSchema = z
 		ready: z.boolean(),
 		status: z.string(),
 		message: z.string(),
+		stages: BackendStagesSchema.optional(),
 	})
 	.strict();
 

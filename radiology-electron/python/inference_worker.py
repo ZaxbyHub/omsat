@@ -867,15 +867,18 @@ _vocab_regex_cache: dict = {}  # Pre-compiled patterns keyed by lowercased wrong
 _abbreviations_cache = None  # type: Optional[Dict[str, str]]
 _abbreviations_mtime = 0.0
 _abbreviations_size = -1
+_abbreviations_stage_state = "unknown"
 # Operator-facing metrics emission throttle (issue #15)
 _last_metrics_emit = None  # type: Optional[float]
 
 
 # ── Phase 1: Medical spell checker ────────────────────────────────────────────
 _symspell = None  # SymSpell instance, or False (load failed/unavailable)
+_spelling_stage_state = "unknown"
 
 # ── Voice Activity Detection (Silero VAD via sherpa-onnx) ─────────────────────
 _vad = None  # VoiceActivityDetector instance, or False (unavailable)
+_vad_stage_state = "unknown"
 
 
 # Worker startup time for uptime tracking
@@ -2216,16 +2219,19 @@ def load_abbreviations() -> Dict[str, str]:
         Dictionary mapping abbreviation → expansion, or empty dict on error.
     """
     global _abbreviations_cache, _abbreviations_mtime, _abbreviations_size
-    if not ABBREV_PATH.exists():
-        logger.warning(
-            f"Abbreviation file not found: {ABBREV_PATH}, returning empty dict"
-        )
-        return {}
+    global _abbreviations_stage_state
     try:
         stat = ABBREV_PATH.stat()
         current_mtime = stat.st_mtime
         current_size = stat.st_size
+    except FileNotFoundError:
+        _abbreviations_stage_state = "missing"
+        logger.warning(
+            f"Abbreviation file not found: {ABBREV_PATH}, returning empty dict"
+        )
+        return {}
     except OSError as e:
+        _abbreviations_stage_state = "failed"
         logger.warning(f"Failed to stat abbreviation file {ABBREV_PATH}: {e}")
         return {}
     if (
@@ -2233,6 +2239,7 @@ def load_abbreviations() -> Dict[str, str]:
         and current_mtime == _abbreviations_mtime
         and current_size == _abbreviations_size
     ):
+        _abbreviations_stage_state = "active"
         return _abbreviations_cache
     try:
         with open(ABBREV_PATH, "r", encoding="utf-8") as f:
@@ -2242,6 +2249,11 @@ def load_abbreviations() -> Dict[str, str]:
             abbrevs = data["abbreviations"]
         else:
             abbrevs = data
+        if not isinstance(abbrevs, dict) or any(
+            not isinstance(key, str) or not isinstance(value, str)
+            for key, value in abbrevs.items()
+        ):
+            raise ValueError("abbreviation data must be a string-to-string object")
         # Issue #40 (F-091): warn once per load about keys that collide
         # under upper-casing; expand_abbreviations matches exact case only.
         by_upper: Dict[str, List[str]] = {}
@@ -2256,9 +2268,11 @@ def load_abbreviations() -> Dict[str, str]:
         _abbreviations_cache = abbrevs
         _abbreviations_mtime = current_mtime
         _abbreviations_size = current_size
+        _abbreviations_stage_state = "active"
         logger.debug(f"Loaded {len(abbrevs)} abbreviations")
         return abbrevs
     except Exception as e:
+        _abbreviations_stage_state = "failed"
         logger.warning(f"Failed to load abbreviations from {ABBREV_PATH}: {e}")
         return {}
 
@@ -2266,9 +2280,11 @@ def load_abbreviations() -> Dict[str, str]:
 def invalidate_abbreviations_cache() -> None:
     """Invalidate the abbreviations cache to force reload on next access."""
     global _abbreviations_cache, _abbreviations_mtime, _abbreviations_size
+    global _abbreviations_stage_state
     _abbreviations_cache = None
     _abbreviations_mtime = 0.0
     _abbreviations_size = -1
+    _abbreviations_stage_state = "unknown"
 
 
 def load_user_vocab(force_reload: bool = False) -> Dict[str, str]:
@@ -2338,26 +2354,145 @@ def invalidate_vocab_cache() -> None:
     logger.info("Vocabulary cache and regex cache invalidated")
 
 
-def expand_abbreviations(text: str, abbrevs: Dict[str, str]) -> str:
-    """Expand abbreviations by EXACT key match only (issue #72, D-12).
-    A standalone word is replaced only when it equals an abbreviation key
-    character for character: "pt" -> "patient" and "PT" -> "prothrombin
-    time" are independent keys, and "Pt" matches neither. There is no
-    case-insensitive fallback, so a lowercase ordinary word ("or", "post")
-    can never land on an uppercase key. The abbreviation key itself is NOT
-    expanded inline - only standalone words that match get replaced.
+_QUANTITY_EDGE_PUNCT = ".,;:!?()[]{}'\"\u2018\u2019\u201c\u201d"
+_NUMERIC_GROUP_SEPARATORS = ", '\u00a0\u2009\u2019\u202f\u2007"
+_NUMERIC_COMPONENT = (
+    r"(?:(?:\d{1,3}(?:["
+    + re.escape(_NUMERIC_GROUP_SEPARATORS)
+    + r"]\d{3})+|\d+)(?:\.\d+)?|\.\d+)"
+)
+_NUMERIC_VALUE_RE = re.compile(
+    r"[-+\u2013\u2212]?"
+    + _NUMERIC_COMPONENT
+    + r"(?:(?:\s*[xX×]\s*)"
+    + _NUMERIC_COMPONENT
+    + r"|\s*[-–−]\s*"
+    + _NUMERIC_COMPONENT
+    + r")?%?\Z"
+)
+_QUANTITY_UNIT_EQUIVALENTS = {
+    "cm": "centimeters",
+    "mm": "millimeters",
+    "hu": "Hounsfield units",
+}
+_ATTACHED_QUANTITY_UNIT_SUFFIXES = frozenset(
+    (
+        "cm mm hu m km in ft mg mcg g kg ml l mmhg meq mmol iu u lb lbs oz "
+        "sec s min hr h day days wk week weeks mo month months yr year years"
+    ).split()
+)
+_QUANTITY_UNIT_SEQUENCES = tuple(
+    (source.lower(),) for source in _QUANTITY_UNIT_EQUIVALENTS
+) + tuple(
+    tuple(expansion.lower().split())
+    for expansion in _QUANTITY_UNIT_EQUIVALENTS.values()
+)
 
-    Punctuation attached to the word is stripped for matching and reattached after.
+
+def _token_core(token: str) -> str:
+    """Return a token without surrounding sentence punctuation."""
+    return token.strip(_QUANTITY_EDGE_PUNCT)
+
+
+def _is_numeric_value_token(token: str) -> bool:
+    """Recognize a complete signed, grouped, decimal, percent, range, or dimension value."""
+    return bool(_NUMERIC_VALUE_RE.fullmatch(_token_core(token)))
+
+
+def _is_attached_quantity_token(token: str) -> bool:
+    """Recognize a bounded numeric value followed directly by a known unit."""
+    core = _token_core(token)
+    if not core or len(core) > MAX_TERM_LENGTH:
+        return False
+    folded = core.casefold()
+    for unit in _ATTACHED_QUANTITY_UNIT_SUFFIXES:
+        if len(core) > len(unit) and folded.endswith(unit):
+            prefix = core[: -len(unit)]
+            if _is_numeric_value_token(prefix):
+                return True
+    return False
+
+
+def _numeric_match_is_whole_value(text: str, match: re.Match) -> bool:
+    """Reject a numeric rule when its match is part of a larger value."""
+    # Only nearby syntax is needed. A bounded window avoids copying a whole
+    # prefix for every numeric match in a long dictated note.
+    left = text[max(0, match.start() - 32) : match.start()]
+    right = text[match.end() : match.end() + 32]
+    value = match.group(0)
+
+    def _wordish(char: str) -> bool:
+        return char.isalnum() or char == "_"
+
+    if (left and _wordish(left[-1])) or (right and _wordish(right[0])):
+        return False
+    if value.endswith("%") is False and right.startswith("%"):
+        return False
+    if value[:1] not in ("+", "-", "\u2013", "\u2212"):
+        if left and left[-1] in "+-.\u2013\u2212":
+            return False
+        if re.search(r"(?:^|\s)[-+\u2013\u2212]\s*$", left):
+            return False
+
+    grouped_separators = re.escape("'\u00a0\u2009\u2019\u202f\u2007")
+    value_digits = sum(char.isdigit() for char in value)
+    # A comma next to digits is ambiguous between grouping and decimal syntax;
+    # conservatively treat either side as part of the numeric value.
+    if re.search(r"\d[,]$", left) or re.match(r"^,\d", right):
+        return False
+    if re.search(r"\d{1,3}[" + grouped_separators + r"]$", left) and value_digits == 3:
+        return False
+    if re.match(
+        r"^[" + grouped_separators + r"]\d{3}(?:[" + grouped_separators + r"]\d{3})*(?!\d)",
+        right,
+    ) and value_digits <= 3:
+        return False
+    # Ordinary spaces are grouping separators only with a three-digit group,
+    # so adjacent standalone values such as "5 5" remain independently matchable.
+    if re.search(r"\d{1,3} $", left) and value_digits == 3:
+        return False
+    if re.match(r"^ \d{3}(?!\d)", right) and value_digits <= 3:
+        return False
+    if re.search(r"\d\s*[-–−xX×]\s*$", left):
+        return False
+    if re.match(r"\s*[-–−xX×]\s*[-+\u2013\u2212]?(?:\d|\.\d)", right):
+        return False
+    if left.endswith(".") or re.match(r"^\.\d", right):
+        return False
+    return True
+
+
+def expand_abbreviations(text: str, abbrevs: Dict[str, str]) -> str:
+    """Expand exact-case abbreviations while preserving values and their units.
+
+    Quantities are never abbreviation keys. Beside a quantity, only the three
+    audited bundled unit equivalents are permitted, and their replacement must
+    match the fixed application-owned table exactly.
     """
     if not text or not abbrevs:
         return text
+    words = text.split()
+    cores = [_token_core(word) for word in words]
     result = []
-    for w in text.split():
-        # Strip trailing punctuation for lookup
-        stripped = w.rstrip(".,;:!?)-")
-        trailing = w[len(stripped) :]
+    for index, word in enumerate(words):
+        stripped = word.rstrip(".,;:!?)-")
+        trailing = word[len(stripped) :]
         exact = abbrevs.get(stripped)
-        result.append(exact + trailing if exact is not None else w)
+        if exact is None or not isinstance(exact, str):
+            result.append(word)
+            continue
+        if _is_numeric_value_token(stripped) or _is_attached_quantity_token(stripped):
+            result.append(word)
+            continue
+        follows_quantity = index > 0 and _is_numeric_value_token(cores[index - 1])
+        safe_unit = _QUANTITY_UNIT_EQUIVALENTS.get(stripped)
+        if safe_unit is not None and exact != safe_unit:
+            result.append(word)
+            continue
+        if follows_quantity and safe_unit is None:
+            result.append(word)
+            continue
+        result.append(exact + trailing)
     return " ".join(result)
 
 
@@ -2459,20 +2594,12 @@ def apply_user_vocab(text: str, user_vocab: Dict[str, str]) -> str:
             # Compile and cache
             try:
                 escaped_wrong = re.escape(wrong)
-                # Signed, leading-decimal and percentage rules intentionally
-                # retain their affixes. A word boundary cannot enclose these
-                # at whitespace, and a partial match could change a value.
-                affixed_number = (
-                    (wrong[0] in "+-." or wrong.endswith("%"))
-                    and re.fullmatch(r"[+-]?(?:\d+(?:\.\d+)?|\.\d+)%?", wrong)
-                )
-                if affixed_number:
-                    pattern = re.compile(
-                        r"(?<![\w.+\u2013\u2212-])(?<!\d[,'\u00a0\u2009\u2019\u202f])"
-                        + escaped_wrong
-                        + r"(?![\w%]|[.,'\u00a0\u2009\u2019\u202f]\d)",
-                        re.IGNORECASE,
-                    )
+                # Numeric rules use the same whole-value validation whether
+                # the key is plain, signed, grouped, decimal, a range, or a
+                # percentage. The callback preserves measurements and prose
+                # punctuation while rejecting partial numeric syntax.
+                if _is_numeric_value_token(wrong):
+                    pattern = re.compile(escaped_wrong, re.IGNORECASE)
                 else:
                     pattern = re.compile(r"\b" + escaped_wrong + r"\b", re.IGNORECASE)
                 _vocab_regex_cache[cache_key] = pattern  # Update global cache
@@ -2491,8 +2618,15 @@ def apply_user_vocab(text: str, user_vocab: Dict[str, str]) -> str:
             try:
                 # A function replacement inserts `right` exactly as typed; a string
                 # replacement is a regex template that reads backslashes.
+                numeric_key = _is_numeric_value_token(wrong)
                 text = batch_compiled[wrong.lower()].sub(
-                    lambda _match, _right=right: _right, text
+                    lambda match, _right=right, _numeric=numeric_key: (
+                        _right
+                        if not _numeric
+                        or _numeric_match_is_whole_value(text, match)
+                        else match.group(0)
+                    ),
+                    text,
                 )
             except Exception as e:
                 if wrong not in batch_failures:
@@ -2681,11 +2815,12 @@ def run_inference(audio: np.ndarray) -> Dict[str, Any]:
 
 
 _clinical_lexicon: Optional[frozenset] = None
+_clinical_lexicon_state = "unknown"
 
 
 def _get_clinical_lexicon() -> frozenset:
     """Lowercase clinical words Stage 3 leaves alone. Empty set if the file is absent."""
-    global _clinical_lexicon
+    global _clinical_lexicon, _clinical_lexicon_state
     if _clinical_lexicon is None:
         words = set()
         try:
@@ -2693,26 +2828,55 @@ def _get_clinical_lexicon() -> frozenset:
                 word = line.strip().lower()
                 if word and not word.startswith("#"):
                     words.add(word)
+            if words:
+                _clinical_lexicon_state = "active"
+            else:
+                _clinical_lexicon_state = "failed"
+                logger.warning(
+                    f"Clinical lexicon is empty or unusable: {CLINICAL_LEXICON_PATH}"
+                )
+        except FileNotFoundError as e:
+            logger.warning(f"Clinical lexicon missing ({CLINICAL_LEXICON_PATH}): {e}")
+            _clinical_lexicon_state = "missing"
         except OSError as e:
-            logger.warning(f"Clinical lexicon unavailable ({CLINICAL_LEXICON_PATH}): {e}")
+            logger.warning(f"Clinical lexicon unreadable ({CLINICAL_LEXICON_PATH}): {e}")
+            _clinical_lexicon_state = "failed"
+        except UnicodeError as e:
+            logger.warning(f"Clinical lexicon decode failed ({CLINICAL_LEXICON_PATH}): {e}")
+            _clinical_lexicon_state = "failed"
         _clinical_lexicon = frozenset(words)
     return _clinical_lexicon
 
 
 def _get_symspell():
     """Lazy-init SymSpell. Returns None if unavailable."""
-    global _symspell
+    global _symspell, _spelling_stage_state, _clinical_lexicon_state
     if _symspell is not None:
+        if _symspell is not False:
+            _spelling_stage_state = "active"
+        elif _spelling_stage_state == "unknown":
+            _spelling_stage_state = "failed"
         return _symspell if _symspell is not False else None
     try:
         from symspellpy import SymSpell
         import importlib.resources
 
-        _symspell = SymSpell(max_dictionary_edit_distance=2, prefix_length=7)
+        checker = SymSpell(max_dictionary_edit_distance=2, prefix_length=7)
         # Load built-in English frequency dictionary
         symspell_dir = Path(importlib.import_module("symspellpy").__file__).parent
         dict_path = symspell_dir / "frequency_dictionary_en_82_765.txt"
-        _symspell.load_dictionary(str(dict_path), term_index=0, count_index=1)
+        if not dict_path.is_file():
+            _spelling_stage_state = "missing"
+            _symspell = False
+            logger.warning(f"SymSpell dictionary not found: {dict_path}")
+            return None
+        if not checker.load_dictionary(
+            str(dict_path), term_index=0, count_index=1
+        ):
+            _spelling_stage_state = "failed"
+            _symspell = False
+            logger.warning(f"SymSpell dictionary could not be loaded: {dict_path}")
+            return None
         # Load custom medical/clinical dictionary if present
         med_dict = (
             Path(__file__).parent.parent
@@ -2721,12 +2885,38 @@ def _get_symspell():
             / "medical_dictionary.txt"
         )
         if med_dict.exists():
-            _symspell.load_dictionary(str(med_dict), term_index=0, count_index=1)
+            if not checker.load_dictionary(
+                str(med_dict), term_index=0, count_index=1
+            ):
+                _spelling_stage_state = "failed"
+                _symspell = False
+                logger.warning(
+                    f"SymSpell medical dictionary could not be loaded: {med_dict}"
+                )
+                return None
             logger.info(f"SymSpell medical dictionary loaded from {med_dict}")
         # Clinical lexicon: add every word so near-miss typos resolve to it
         # (medical_spell_correct also never rewrites a word in the lexicon).
-        for term in _get_clinical_lexicon():
-            _symspell.create_dictionary_entry(term, 500000)
+        lexicon = _get_clinical_lexicon()
+        if _clinical_lexicon_state == "unknown":
+            _clinical_lexicon_state = (
+                "active" if isinstance(lexicon, (set, frozenset)) else "failed"
+            )
+        if _clinical_lexicon_state in ("missing", "failed"):
+            _spelling_stage_state = _clinical_lexicon_state
+            _symspell = False
+            logger.warning(
+                f"SymSpell disabled because the clinical lexicon is "
+                f"{_clinical_lexicon_state}"
+            )
+            return None
+        if not isinstance(lexicon, (set, frozenset)):
+            _spelling_stage_state = "failed"
+            _symspell = False
+            logger.warning("SymSpell disabled because the clinical lexicon is invalid")
+            return None
+        for term in lexicon:
+            checker.create_dictionary_entry(term, 500000)
         # Augment with single-word terms from hotwords file (high frequency biases corrections)
         if HOTWORDS_PATH.exists():
             hotword_count = 0
@@ -2735,12 +2925,19 @@ def _get_symspell():
                 if len(parts) >= 1:
                     term = parts[0].strip().lower()
                     if " " not in term and len(term) >= 3:
-                        _symspell.create_dictionary_entry(term, 500000)
+                        checker.create_dictionary_entry(term, 500000)
                         hotword_count += 1
             logger.info(f"SymSpell augmented with {hotword_count} single-word hotwords")
+        _symspell = checker
+        _spelling_stage_state = "active"
         logger.info("SymSpell spell checker initialized")
+    except (ModuleNotFoundError, FileNotFoundError) as e:
+        logger.warning(f"SymSpell dependency unavailable: {e}")
+        _spelling_stage_state = "missing"
+        _symspell = False
     except Exception as e:
         logger.warning(f"SymSpell unavailable: {e}")
+        _spelling_stage_state = "failed"
         _symspell = False
     return _symspell if _symspell is not False else None
 
@@ -2749,7 +2946,9 @@ _SPELL_LEADING_PUNCT = "(['\"\u2018\u201c"
 _SPELL_TRAILING_PUNCT = ".,;:!?)]'\"\u2019\u201d"
 
 
-def medical_spell_correct(text: str) -> str:
+def medical_spell_correct(
+    text: str, protected_terms: Optional[set] = None
+) -> str:
     """Apply clinical spell correction via SymSpell. Falls through unchanged on failure.
 
     Issue #15: when the phrase contains no digits, contiguous runs of eligible
@@ -2772,18 +2971,67 @@ def medical_spell_correct(text: str) -> str:
         # is ineligible, so it also breaks a batch run like any skipped word.
         lexicon = _get_clinical_lexicon()
 
+        protected_tokens = {
+            str(term).casefold()
+            for term in (protected_terms or ())
+            if isinstance(term, str) and term
+        }
+
         def _is_eligible(stripped: str) -> bool:
             """Invert the historical per-word skip rules."""
             return not (
                 len(stripped) <= 2
                 or stripped.lower() in lexicon
-                or stripped.isnumeric()
+                or any(char.isdigit() for char in stripped)
                 or (stripped.isupper() and len(stripped) >= 2)
                 or "-" in stripped
                 or "/" in stripped
+                or stripped.casefold() in protected_tokens
             )
 
+        def _unique_closest(suggestions):
+            """Choose a unique minimum-distance suggestion, independent of frequency order."""
+            if not suggestions:
+                return None
+            minimum = min(suggestion.distance for suggestion in suggestions)
+            closest = [
+                suggestion
+                for suggestion in suggestions
+                if suggestion.distance == minimum
+            ]
+            return closest[0] if len(closest) == 1 else None
+
         words = text.split()
+        word_cores = [_token_core(word) for word in words]
+        protected_indices = set()
+        for index, core in enumerate(word_cores):
+            if _is_numeric_value_token(core):
+                protected_indices.add(index)
+                if index + 1 < len(words):
+                    protected_indices.add(index + 1)
+
+        # An audited unit expansion can span multiple words. Protect the whole
+        # exact phrase when it touches a quantity on either side.
+        for unit_sequence in _QUANTITY_UNIT_SEQUENCES:
+            if not unit_sequence or len(unit_sequence) > len(words):
+                continue
+            for start in range(len(words) - len(unit_sequence) + 1):
+                observed = tuple(
+                    word_cores[start + offset].casefold()
+                    for offset in range(len(unit_sequence))
+                )
+                if observed != unit_sequence:
+                    continue
+                end = start + len(unit_sequence) - 1
+                follows_quantity = start > 0 and _is_numeric_value_token(
+                    word_cores[start - 1]
+                )
+                precedes_quantity = end + 1 < len(words) and _is_numeric_value_token(
+                    word_cores[end + 1]
+                )
+                if follows_quantity or precedes_quantity:
+                    protected_indices.update(range(start, end + 1))
+
         corrected = []
         # contiguous eligible (stripped, leading, trailing, original) tuples
         run = []
@@ -2793,8 +3041,14 @@ def medical_spell_correct(text: str) -> str:
                 suggestions = checker.lookup(
                     stripped.lower(), Verbosity.CLOSEST, max_edit_distance=2
                 )
-                if suggestions and suggestions[0].distance > 0:
-                    fix = suggestions[0].term
+                closest = _unique_closest(suggestions)
+                if (
+                    closest is not None
+                    and closest.distance > 0
+                    and isinstance(closest.term, str)
+                    and not any(char.isdigit() for char in closest.term)
+                ):
+                    fix = closest.term
                     # Preserve original capitalization pattern
                     if stripped[0].isupper() and not stripped.isupper():
                         fix = fix.capitalize()
@@ -2811,12 +3065,38 @@ def medical_spell_correct(text: str) -> str:
             except Exception:
                 _flush_run_per_word()
                 return
-            if compound and compound[0].distance > 0:
-                fixed_tokens = compound[0].term.split()
+            closest_compound = _unique_closest(compound)
+            if compound and closest_compound is None:
+                # A tied compound result is ambiguous as a whole. Do not
+                # convert that ambiguity into a per-word rewrite.
+                corrected.extend(item[3] for item in run)
+                return
+            if closest_compound is not None and closest_compound.distance > 0:
+                fixed_tokens = closest_compound.term.split()
                 if len(fixed_tokens) == len(run):
                     for (stripped, leading, trailing, _), fix in zip(
                         run, fixed_tokens
                     ):
+                        if fix.casefold() == stripped.casefold():
+                            corrected.append(leading + stripped + trailing)
+                            continue
+                        closest_token = _unique_closest(
+                            checker.lookup(
+                                stripped.lower(),
+                                Verbosity.CLOSEST,
+                                max_edit_distance=2,
+                            )
+                        )
+                        if (
+                            closest_token is None
+                            or closest_token.distance <= 0
+                            or not isinstance(closest_token.term, str)
+                            or any(char.isdigit() for char in closest_token.term)
+                            or closest_token.term.casefold() != fix.casefold()
+                        ):
+                            corrected.append(leading + stripped + trailing)
+                            continue
+                        fix = closest_token.term
                         # Preserve original capitalization pattern
                         if stripped[:1].isupper() and not stripped.isupper():
                             fix = fix.capitalize()
@@ -2825,7 +3105,7 @@ def medical_spell_correct(text: str) -> str:
                     # SymSpell resegmented the run differently — fall back.
                     _flush_run_per_word()
                 return
-            if compound and compound[0].distance == 0:
+            if closest_compound is not None and closest_compound.distance == 0:
                 # Exact hit — SymSpell returns the phrase unchanged.
                 corrected.extend(item[3] for item in run)
                 return
@@ -2841,7 +3121,7 @@ def medical_spell_correct(text: str) -> str:
                 _flush_run_compound()
             run.clear()
 
-        for word in words:
+        for word_index, word in enumerate(words):
             # Issue #72: strip leading and trailing punctuation/quotes for the
             # lexicon and SymSpell lookup, and reattach both to whatever word is
             # emitted so Stage 3 never drops punctuation.
@@ -2849,7 +3129,7 @@ def medical_spell_correct(text: str) -> str:
             trailing = word[len(core) :]
             stripped = core.lstrip(_SPELL_LEADING_PUNCT)
             leading = core[: len(core) - len(stripped)]
-            if not _is_eligible(stripped):
+            if word_index in protected_indices or not _is_eligible(stripped):
                 # Issue #15: an ineligible word breaks the batch run.
                 _flush_run()
                 corrected.append(word)
@@ -2867,10 +3147,15 @@ def medical_spell_correct(text: str) -> str:
 
 def _init_vad():
     """Lazy-init Silero VAD via sherpa-onnx. Returns None if unavailable."""
-    global _vad
+    global _vad, _vad_stage_state
     if _vad is not None:
+        if _vad is not False:
+            _vad_stage_state = "active"
+        elif _vad_stage_state == "unknown":
+            _vad_stage_state = "failed"
         return _vad if _vad is not False else None
     if not VAD_MODEL_PATH.exists():
+        _vad_stage_state = "missing"
         logger.info(f"Silero VAD model not found at {VAD_MODEL_PATH} — VAD disabled")
         _vad = False
         return None
@@ -2885,9 +3170,15 @@ def _init_vad():
         config.silero_vad.window_size = 512
         config.sample_rate = 16000
         _vad = sherpa_onnx.VoiceActivityDetector(config, buffer_size_in_seconds=60)
+        _vad_stage_state = "active"
         logger.info("Silero VAD initialized (sherpa-onnx built-in, threshold=0.3)")
+    except (ModuleNotFoundError, FileNotFoundError) as e:
+        logger.warning(f"VAD dependency unavailable (non-fatal): {e}")
+        _vad_stage_state = "missing"
+        _vad = False
     except Exception as e:
         logger.warning(f"VAD init failed (non-fatal): {e}")
+        _vad_stage_state = "failed"
         _vad = False
     return _vad if _vad is not False else None
 
@@ -3154,8 +3445,8 @@ def _vocab_key(word: str) -> str:
     rule as the renderer's splitEdgePunctuation (src/renderer/src/lib/vocabKey.ts).
     Any character that is not a letter, number or combining mark is stripped
     from both edges, except a sign or decimal point directly before a leading
-    digit ("-5", ".5", "-.5") and a percent sign directly after a trailing one
-    ("5%"). A word with no letter or digit is returned unchanged."""
+    digit ("-5", "−5", "–5", ".5", "-.5") and a percent sign directly after a
+    trailing one ("5%"). A word with no letter or digit is returned unchanged."""
     start = next((i for i, ch in enumerate(word) if _is_key_core(ch)), -1)
     if start < 0:
         return word
@@ -3165,7 +3456,7 @@ def _vocab_key(word: str) -> str:
     if unicodedata.category(word[start])[0] == "N":
         if start > 0 and word[start - 1] == ".":
             start -= 1
-        if start > 0 and word[start - 1] in "-+":
+        if start > 0 and word[start - 1] in "-+\u2013\u2212":
             start -= 1
     if unicodedata.category(word[end])[0] == "N" and word[end + 1 : end + 2] == "%":
         end += 1
@@ -3189,7 +3480,7 @@ def postprocess_results(text: str, capitalise_start: bool = True) -> str:
     entries = [
         (wrong, _vocab_key(wrong) or wrong, right)
         for wrong, right in load_user_vocab().items()
-        if isinstance(wrong, str)
+        if isinstance(wrong, str) and isinstance(right, str)
     ]
     user_vocab = {}
     seen_keys = set()
@@ -3199,6 +3490,19 @@ def postprocess_results(text: str, capitalise_start: bool = True) -> str:
             user_vocab[normalized] = right
             seen_keys.add(key)
     abbrevs = load_abbreviations() if ENABLE_ABBREVIATION_EXPANSION else {}
+    protected_target_tokens = {
+        _token_core(token).casefold()
+        for right in user_vocab.values()
+        if right and len(right) <= MAX_TERM_LENGTH
+        for token in right.split()
+        if _token_core(token)
+    }
+    if protected_target_tokens:
+        abbrevs = {
+            key: value
+            for key, value in abbrevs.items()
+            if key.casefold() not in protected_target_tokens
+        }
     lines = []
     for i, line in enumerate(text.split("\n")):
         # Stage 1 — User vocab (explicit corrections first)
@@ -3208,7 +3512,9 @@ def postprocess_results(text: str, capitalise_start: bool = True) -> str:
             line = expand_abbreviations(line, abbrevs)
         # Stage 3 — Spell correction
         if ENABLE_SPELL_CORRECTION:
-            line = medical_spell_correct(line)
+            line = medical_spell_correct(
+                line, protected_terms=protected_target_tokens
+            )
         # Stage 4 — Clean up ASR artifacts (orphan dashes, duplicate punctuation, formatting)
         lines.append(cleanup_asr_artifacts(line, capitalise_start or i > 0))
     return "\n".join(lines)
@@ -4207,13 +4513,56 @@ def handle_v2_request(request: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _preinit_optional_components() -> None:
-    """Warm VAD, and SymSpell only when Stage 3 can use it (issue #72)."""
+    """Warm optional components and publish their actual initialization state."""
+    global _vad_stage_state, _abbreviations_stage_state, _spelling_stage_state
     try:
-        _init_vad()
-        if ENABLE_SPELL_CORRECTION:
-            _get_symspell()
+        vad = _init_vad()
     except Exception as e:
-        logger.debug(f"Optional component pre-init note: {e}")
+        logger.debug(f"VAD pre-init note: {e}")
+        _vad_stage_state = "failed"
+        vad = None
+    if _vad_stage_state == "unknown":
+        _vad_stage_state = "active" if vad is not None else "missing"
+
+    if ENABLE_ABBREVIATION_EXPANSION:
+        try:
+            abbrevs = load_abbreviations()
+            if _abbreviations_stage_state == "unknown":
+                _abbreviations_stage_state = (
+                    "active" if isinstance(abbrevs, dict) else "failed"
+                )
+        except Exception as e:
+            logger.debug(f"Abbreviation pre-init note: {e}")
+            _abbreviations_stage_state = "failed"
+    else:
+        _abbreviations_stage_state = "disabled"
+
+    if ENABLE_SPELL_CORRECTION:
+        try:
+            checker = _get_symspell()
+            if _spelling_stage_state == "unknown":
+                _spelling_stage_state = "active" if checker is not None else "missing"
+        except Exception as e:
+            logger.debug(f"Spelling pre-init note: {e}")
+            _spelling_stage_state = "failed"
+    else:
+        _spelling_stage_state = "disabled"
+
+    valid_states = {"active", "disabled", "missing", "failed", "unknown"}
+    stages = {
+        "vad": _vad_stage_state if _vad_stage_state in valid_states else "unknown",
+        "abbreviations": (
+            _abbreviations_stage_state
+            if _abbreviations_stage_state in valid_states
+            else "unknown"
+        ),
+        "spelling": (
+            _spelling_stage_state
+            if _spelling_stage_state in valid_states
+            else "unknown"
+        ),
+    }
+    _emit_event("stages", backend=INFERENCE_BACKEND, stages=stages)
 
 
 def main() -> None:

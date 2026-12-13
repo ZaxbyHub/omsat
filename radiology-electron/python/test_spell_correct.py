@@ -119,7 +119,8 @@ class TestSpellBatching:
 
     def test_digit_free_phrase_batches_via_lookup_compound(self):
         checker = _make_checker(
-            compound_result=("chest pain elevated", 1)
+            compound_result=("chest pain elevated", 1),
+            lookup_map={"paain": [("pain", 1)]},
         )
         out = _run(checker, "chest paain elevated")
         assert checker._calls["compound"] == ["chest paain elevated"]
@@ -162,7 +163,10 @@ class TestSpellBatching:
         assert out == "chest pain", out
 
     def test_single_eligible_word_run_still_batches(self):
-        checker = _make_checker(compound_result=("pain", 1))
+        checker = _make_checker(
+            compound_result=("pain", 1),
+            lookup_map={"paain": [("pain", 1)]},
+        )
         # "MRI" is ineligible (all-caps) -> breaks the run; "paain" batches alone
         out = _run(checker, "MRI paain")
         assert checker._calls["compound"] == ["paain"], checker._calls

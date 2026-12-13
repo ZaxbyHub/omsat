@@ -28,7 +28,7 @@ const { join } = require('node:path');
 const VOCAB = join(__dirname, '..', 'data', 'vocabulary');
 
 const CENSUS_TERMS = `
-atraumatic atelectasis calcification cardiomegaly cholecystectomy cholecystitis
+atraumatic atelectasis bibasilar calcification cardiomegaly cholecystectomy cholecystitis
 cholelithiasis pyelonephritis
 choledocholithiasis cirrhosis consolidation degenerative diverticulosis
 diverticulitis echogenic emphysema enhancement extravasation fibroid fusiform

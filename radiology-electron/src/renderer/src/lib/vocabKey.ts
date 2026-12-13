@@ -21,7 +21,7 @@ export function splitEdgePunctuation(word: string): { lead: string; core: string
   while (end > start && !CORE.test(chars[end])) end -= 1;
   if (DIGIT.test(chars[start])) {
     if (start > 0 && chars[start - 1] === '.') start -= 1;
-    if (start > 0 && (chars[start - 1] === '-' || chars[start - 1] === '+')) start -= 1;
+    if (start > 0 && (chars[start - 1] === '-' || chars[start - 1] === '+' || chars[start - 1] === '−' || chars[start - 1] === '–')) start -= 1;
   }
   if (DIGIT.test(chars[end]) && chars[end + 1] === '%') end += 1;
   return {
