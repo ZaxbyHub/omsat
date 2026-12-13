@@ -8,6 +8,7 @@ interface BackendInfo {
   device: string;
   model: string;
   ready: boolean;
+  stages?: import("../../../shared/backend").BackendStages;
 }
 
 export type RecordingStatus = 'idle' | 'starting' | 'recording' | 'stopping';

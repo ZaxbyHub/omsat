@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- Protect dictated measurements, recognized clinical terms, and saved corrections in the optional spelling and abbreviation stages (#89).
+- Show optional-stage availability and specific recovery guidance from the current engine (#90).
+- Apply saved numeric corrections to whole values only (#106).
+
 ## [1.0.24] - 2026-12-13
 
 ### Added

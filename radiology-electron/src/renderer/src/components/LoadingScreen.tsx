@@ -84,6 +84,12 @@ export function LoadingScreen({ status, message, progress }: LoadingScreenProps)
           {message}
         </p>
 
+        {isError && /openvino_model\.bin/i.test(message) && !/unset INFERENCE_BACKEND/i.test(message) && (
+          <p className="text-xs text-text-secondary text-center mt-3">
+            Unset INFERENCE_BACKEND and relaunch OMSAT-C to use the bundled engine.
+          </p>
+        )}
+
         {/* Progress surface (issue #18, F-075): the percent must be visible as
             text AND exposed via aria-valuenow for assistive tech. */}
         {progress && typeof progress.percent === 'number' && (

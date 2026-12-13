@@ -129,12 +129,12 @@ OMSAT-C keeps the transcript for the current session only — there is no save o
 
 ### Built-in Post-Processing
 
-Every transcription passes through built-in post-processing automatically:
-- **VAD filtering** — silence and non-speech segments are removed
+The worker renders spoken formatting and applies your saved vocabulary during post-processing.
+- **VAD filtering** — the worker checks for speech when the optional Silero model loads. Otherwise that check is unavailable.
 - **Spoken formatting** — dictated commands become formatting: say "period", "comma", "colon", "semicolon", "slash", "open/close parenthesis", "new line" or "new paragraph", and section headers such as "Findings" or "Impression" are written as headings ("Findings:")
 - **Your vocabulary** — corrections taught in Training Mode are applied
 
-Abbreviation expansion and clinical spell correction are **off**. Measured on real dictation they changed far more correct words than they fixed (for example "or" became "operating room" and "atraumatic" became "traumatic"). They can be switched back on for testing only, by setting the environment variables `OMSAT_ABBREVIATIONS=1` and `OMSAT_SPELL_CORRECT=1` before starting OMSAT-C.
+Abbreviation expansion and clinical spell correction are **off**. Measured on real dictation they changed far more correct words than they fixed (for example "or" became "operating room" and "atraumatic" became "traumatic"). They can be switched back on for testing by setting `OMSAT_ABBREVIATIONS=1` or `OMSAT_SPELL_CORRECT=1` before starting OMSAT-C. The optional stages preserve measurement values and known clinical terms. The spelling stage leaves an ambiguous suggestion unchanged.
 
 ### Teaching OMSAT-C New Words (Training Mode)
 
@@ -175,7 +175,8 @@ Capture always runs at a fixed 16 kHz; there is no sample-rate setting.
 ### Decoding (read-only)
 
 - Decoding is greedy CTC, fixed for the MedASR model (the fastest option)
-- Post-processing includes VAD filtering, spoken-formatting rendering, and your Training Mode vocabulary (abbreviation expansion and spell correction are off by default)
+- In Settings → Decoding, see the initialization status for Silero VAD, abbreviation expansion, and clinical spelling. These statuses describe the current engine’s last initialization.
+- **Disabled** means the stage was turned off. **Missing** or **failed** describes an unavailable dependency. **Unknown** means the current engine has not reported evidence yet.
 
 ### Training & Vocabulary
 
@@ -199,7 +200,7 @@ Capture always runs at a fixed 16 kHz; there is no sample-rate setting.
 
 ### Backend Information (read-only)
 
-- Shows the runtime, device, and model in use (for example onnxruntime, CPU, MedASR)
+- Shows the runtime, device, and model reported for the current engine. The bundled engine runs MedASR on the CPU with sherpa-onnx.
 
 ## Troubleshooting
 
@@ -218,7 +219,7 @@ Capture always runs at a fixed 16 kHz; there is no sample-rate setting.
 **Solutions:**
 1. First launch requires 5-10 minutes - be patient
 2. Check Task Manager - python.exe should be using CPU
-3. If stuck >20 minutes, restart and try again (a failed start also offers a **Retry** button)
+3. If stuck for more than 20 minutes, restart the engine. If startup reports missing OpenVINO weights, unset `INFERENCE_BACKEND` before relaunching OMSAT-C to use the bundled sherpa-onnx engine.
 4. Check the logs for errors: `%APPDATA%\OMSAT-C\logs\main.log` and `%APPDATA%\OMSAT-C\worker.log`
 
 ### Poor Transcription Quality

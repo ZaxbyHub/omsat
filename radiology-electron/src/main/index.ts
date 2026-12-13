@@ -38,7 +38,8 @@ import {
 	systemPreferences,
 } from "electron";
 import { z } from "zod";
-import { resolveBackend } from "../shared/backend";
+import { resolveBackend, type BackendStages } from "../shared/backend";
+import { createWorkerStageSnapshot } from "./worker-stage-snapshot";
 import { isTranscriptionErrorCode } from "../shared/error-codes";
 import { isValidTranscriptionResponse, type TranscriptionResponse } from "../shared/types";
 import {
@@ -316,7 +317,7 @@ function withErrorBoundary<A extends unknown[], T>(
 // The stale placeholder constant that used to sit here is gone: the pin of
 // record is EXPECTED_PYTHON_WORKER_HASH below, rewritten by
 // scripts/inject-worker-hash.js (PIN_PATTERN matches this exact declaration).
-const EXPECTED_PYTHON_WORKER_HASH = "9dc9aff19ba328245469a72297fdf478ddf2812773119bc56174c7e6381158a0";
+const EXPECTED_PYTHON_WORKER_HASH = "bb65ffd09fe7bba901cc184867907f8c22e646f1d1a40c8092c4d310cb494343";
 
 // Helper function to verify Python worker script integrity
 async function verifyWorkerScriptIntegrity(
@@ -635,6 +636,7 @@ interface BackendInfoResponse {
 	ready: boolean;
 	status: string;
 	message: string;
+	stages?: BackendStages;
 }
 
 let mainWindow: BrowserWindow | null = null;
@@ -712,6 +714,10 @@ let lastBackendStatus: { status: string; message: string } = {
  * so the renderer can always retrieve the latest state via getBackendInfo.
  */
 function sendBackendStatus(payload: { status: string; message: string; error?: unknown; detail?: string }): void {
+	if (payload.status !== "ready") {
+		workerStageSnapshot.clear();
+		backendReady = false;
+	}
 	lastBackendStatus = { status: payload.status, message: payload.message };
 	mainWindow?.webContents.send("backend-status", payload);
 }
@@ -721,6 +727,8 @@ function sendBackendStatus(payload: { status: string; message: string; error?: u
 // reports), then overwritten by the worker's ready event (which carries its
 // active backend) and by backend-changed flips.
 let workerBackend = resolveBackend(process.env.INFERENCE_BACKEND);
+const workerStageSnapshot = createWorkerStageSnapshot();
+let workerStageRestarting = false;
 
 /**
  * Validated first-run detection aligned with Python-side expectations.
@@ -1381,6 +1389,8 @@ const DERIVED_THREADS = deriveThreadCount();
  * error/close handler registrations) are preserved verbatim in shape.
  */
 async function spawnWorkerRoutine(ctx: SpawnRoutineContext): Promise<void> {
+	workerStageRestarting = false;
+	workerStageSnapshot.clear();
 	shouldRestartWorker = true;
 	backendReady = false;
 	sendBackendStatus( {
@@ -1553,6 +1563,7 @@ async function spawnWorkerRoutine(ctx: SpawnRoutineContext): Promise<void> {
 				return;
 			}
 			if (payload.kind === "ready") {
+				if (workerStageRestarting) return;
 				console.log("[Main] Worker ready signal received on stdout (envelope)");
 				// Issue #39 (F-088): the ready event carries the worker's ACTIVE
 				// backend — capture it so getBackendInfo reports worker truth,
@@ -1580,6 +1591,13 @@ async function spawnWorkerRoutine(ctx: SpawnRoutineContext): Promise<void> {
 					status: "ready",
 					message: "Ready",
 				});
+			} else if (payload.kind === "stages") {
+				if (!workerStageRestarting && backendReady && workerStageSnapshot.update(
+					workerState.active()?.id, session?.id, workerBackend, payload
+				)) {
+					// Metadata refresh must not masquerade as a new readiness event.
+					mainWindow?.webContents.send("backend-status", { ...lastBackendStatus, stagesChanged: true });
+				}
 			} else if (payload.kind === "progress") {
 				mainWindow?.webContents.send("backend-progress", {
 					percent: typeof payload.percent === "number" ? payload.percent : null,
@@ -1589,6 +1607,7 @@ async function spawnWorkerRoutine(ctx: SpawnRoutineContext): Promise<void> {
 				const status = typeof payload.status === "string" ? payload.status : "loading";
 				const message = typeof payload.message === "string" ? payload.message : "";
 				if (status === "error") {
+					backendReady = false;
 					// Model failed to load — surface the error immediately instead of
 					// waiting up to 35 minutes for the first-run startup timeout.
 					console.error("[Main] Worker startup error:", payload.error ?? message);
@@ -1776,6 +1795,7 @@ async function spawnWorkerRoutine(ctx: SpawnRoutineContext): Promise<void> {
 		// Same guard as the close handler: a live replacement's readiness and
 		// backend truth are not this dead worker's to clear.
 		if (!workerState.hasActiveSession()) {
+			workerStageSnapshot.clear();
 			backendReady = false;
 			// PR-review PRR-003: the dead worker's last reported backend must not
 			// linger in getBackendInfo while ready:false — reseed from env until
@@ -1799,6 +1819,7 @@ async function spawnWorkerRoutine(ctx: SpawnRoutineContext): Promise<void> {
 		// stdio open past a manual restart's replacement) must not clear the
 		// readiness or backend truth of a replacement that is already live.
 		if (!workerState.hasActiveSession()) {
+			workerStageSnapshot.clear();
 			backendReady = false;
 			// PRR-003: same reseed as the error path — no dead worker's backend
 			// truth survives its own exit.
@@ -2165,6 +2186,10 @@ let restartBackendInFlight: Promise<{ success: true }> | null = null;
 const handleRestartBackendWithErrorBoundary = withErrorBoundary(() => {
 	if (restartBackendInFlight) return restartBackendInFlight;
 	const run = (async () => {
+		workerStageRestarting = true;
+		workerStageSnapshot.clear();
+		backendReady = false;
+		sendBackendStatus({ status: "loading", message: "Restarting engine..." });
 		console.log("[Main] Manual backend restart requested via IPC");
 		stopWorkerHealthCheck();
 		await killWorkerTree();
@@ -2413,6 +2438,7 @@ async function handleGetBackendInfo(): Promise<BackendInfoResponse> {
 		// Include cached status so renderer can recover state missed before listener registered
 		status: lastBackendStatus.status,
 		message: lastBackendStatus.message,
+		stages: workerStageSnapshot.get(workerState.active()?.id),
 	};
 	const parsed = BackendInfoResponseSchema.safeParse(response);
 	if (!parsed.success) {

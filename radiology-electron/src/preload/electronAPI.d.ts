@@ -22,6 +22,7 @@ export interface BackendInfo {
   ready: boolean
   status: string
   message: string
+  stages?: import("../shared/backend").BackendStages
 }
 
 /**

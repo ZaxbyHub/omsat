@@ -59,7 +59,7 @@ when it is absent and still verify its SHA-256 when it is present.
 | `abbreviations.json` | 0.01 MB | 6c111d914a530858ac446fd98c5f700bde17379b2ec67390cefb70a22c85edea |
 | `radlex-core.json` | 0.00 MB | abcc105c0e7995b9e4ba792488b0895198fb9e54faa05e2c787490633a7c9825 |
 | `hotwords.txt` | 0.81 KB | 23828792ae791b5e98efb793ba560ffc44bc411eb1cfebebc9af0329fc61dae8 |
-| `clinical_lexicon.txt` | 1.68 KB | f493dc756e6738a2e00839f1788412d0d0e6d4eec12714be3d64f03832721a59 |
+| `clinical_lexicon.txt` | 1.69 KB | e4d76683815ecd48f2f31396344b4052c542a8be9b6e0280a4189f426e8eaad2 |
 
 Text-asset golden rows are the sha256 of each file's canonical LF bytes —
 exactly what git stores (the committed blobs are LF-native) and what

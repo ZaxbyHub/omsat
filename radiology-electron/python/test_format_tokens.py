@@ -162,7 +162,11 @@ def test_flags_reenable_the_stages(monkeypatch):
     monkeypatch.setattr(
         w, "expand_abbreviations", lambda t, a: calls.append("s2") or t.replace("CT", "computed tomography")
     )
-    monkeypatch.setattr(w, "medical_spell_correct", lambda t: calls.append("s3") or t)
+    monkeypatch.setattr(
+        w,
+        "medical_spell_correct",
+        lambda t, protected_terms=None: calls.append("s3") or t,
+    )
     monkeypatch.setattr(w, "ENABLE_ABBREVIATION_EXPANSION", True)
     monkeypatch.setattr(w, "ENABLE_SPELL_CORRECTION", True)
     out = w.postprocess_results("CT head {period} {newline} normal {period}")

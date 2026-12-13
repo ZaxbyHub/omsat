@@ -13,6 +13,7 @@ ascending
 atelectasis
 atraumatic
 barium
+bibasilar
 bilateral
 bronchus
 calcification

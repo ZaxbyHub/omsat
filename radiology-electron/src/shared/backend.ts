@@ -17,3 +17,11 @@ export function resolveBackend(raw: string | null | undefined): InferenceBackend
 	const normalized = (raw ?? "").trim().toLowerCase();
 	return normalized === "" || normalized === "sherpa" ? "sherpa" : "openvino";
 }
+
+/** Status observed when the current worker initialized an optional stage. */
+export type StageState = "active" | "disabled" | "missing" | "failed" | "unknown";
+export interface BackendStages {
+  vad: StageState;
+  abbreviations: StageState;
+  spelling: StageState;
+}

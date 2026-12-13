@@ -46,11 +46,13 @@ export function installElectronApiStub(config: SmokeConfig): void {
   const pending: Array<(value: { text: string }) => void> = [];
   const listeners: Record<string, Array<(...args: unknown[]) => void>> = {};
   const ready = config.backend === 'ready';
+  const readyStages = { vad: 'missing', abbreviations: 'disabled', spelling: 'disabled' } as const;
   const info = {
     runtime: 'ONNX Runtime 1.20 (CPU)',
     device: 'CPU',
     model: 'MedASR CTC (smoke stub)',
     ready,
+    stages: ready ? readyStages : undefined,
     status: ready ? 'ready' : config.backend === 'error' ? 'error' : 'initializing',
     message: ready ? 'Ready' : config.backend === 'error' ? 'Model files failed verification (smoke stub)' : 'Starting engine',
   };
@@ -65,6 +67,7 @@ export function installElectronApiStub(config: SmokeConfig): void {
       if (channel === 'backend-status') {
         const p = payload as { status: string; message: string };
         info.ready = p.status === 'ready';
+        info.stages = info.ready ? readyStages : undefined;
         info.status = p.status;
         info.message = p.message;
       }
