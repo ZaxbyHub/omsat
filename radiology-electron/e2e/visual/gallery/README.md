@@ -46,9 +46,9 @@ Recording (frozen wave and timer) (passes the recording gate first).
 
 | shot | dark | light |
 | --- | --- | --- |
-| min | ![sweep/recording--dark--min.png](../__screenshots__/win32/sweep/recording--dark--min.png)<br>`ad23771d8695` | ![sweep/recording--light--min.png](../__screenshots__/win32/sweep/recording--light--min.png)<br>`ed53fa53323b` |
-| default | ![sweep/recording--dark--default.png](../__screenshots__/win32/sweep/recording--dark--default.png)<br>`82b52feb077d` | ![sweep/recording--light--default.png](../__screenshots__/win32/sweep/recording--light--default.png)<br>`e440245dbef6` |
-| wide | ![sweep/recording--dark--wide.png](../__screenshots__/win32/sweep/recording--dark--wide.png)<br>`4078af10a540` | ![sweep/recording--light--wide.png](../__screenshots__/win32/sweep/recording--light--wide.png)<br>`e54ffac8f7f8` |
+| min | ![sweep/recording--dark--min.png](../__screenshots__/win32/sweep/recording--dark--min.png)<br>`968d5581054f` | ![sweep/recording--light--min.png](../__screenshots__/win32/sweep/recording--light--min.png)<br>`662c24f41188` |
+| default | ![sweep/recording--dark--default.png](../__screenshots__/win32/sweep/recording--dark--default.png)<br>`0bfa1753f13a` | ![sweep/recording--light--default.png](../__screenshots__/win32/sweep/recording--light--default.png)<br>`4eb6c82953d3` |
+| wide | ![sweep/recording--dark--wide.png](../__screenshots__/win32/sweep/recording--dark--wide.png)<br>`813bd33453d1` | ![sweep/recording--light--wide.png](../__screenshots__/win32/sweep/recording--light--wide.png)<br>`59e21bd4ea66` |
 | element: record-button | ![sweep/recording--record-button--dark.png](../__screenshots__/win32/sweep/recording--record-button--dark.png)<br>`f45f085f3aa3` | ![sweep/recording--record-button--light.png](../__screenshots__/win32/sweep/recording--record-button--light.png)<br>`18c49aac6b15` |
 
 ## recording-draft
@@ -57,7 +57,7 @@ Recording with the live draft preview (passes the recording gate first).
 
 | shot | dark | light |
 | --- | --- | --- |
-| default | ![sweep/recording-draft--dark--default.png](../__screenshots__/win32/sweep/recording-draft--dark--default.png)<br>`377c3a077e9b` | ![sweep/recording-draft--light--default.png](../__screenshots__/win32/sweep/recording-draft--light--default.png)<br>`cc6f89ae5c20` |
+| default | ![sweep/recording-draft--dark--default.png](../__screenshots__/win32/sweep/recording-draft--dark--default.png)<br>`1e972db33568` | ![sweep/recording-draft--light--default.png](../__screenshots__/win32/sweep/recording-draft--light--default.png)<br>`45f24af95171` |
 
 ## processing
 
@@ -65,7 +65,7 @@ Stopping: the final window is being transcribed (passes the recording gate first
 
 | shot | dark | light |
 | --- | --- | --- |
-| default | ![sweep/processing--dark--default.png](../__screenshots__/win32/sweep/processing--dark--default.png)<br>`a12a9a381861` | ![sweep/processing--light--default.png](../__screenshots__/win32/sweep/processing--light--default.png)<br>`763ce9dd8fd0` |
+| default | ![sweep/processing--dark--default.png](../__screenshots__/win32/sweep/processing--dark--default.png)<br>`9c3d6bc3cc56` | ![sweep/processing--light--default.png](../__screenshots__/win32/sweep/processing--light--default.png)<br>`963d0d6a5fba` |
 
 ## dialog-over-recording
 
@@ -73,7 +73,7 @@ Settings waits while a recording is active (passes the recording gate first).
 
 | shot | dark | light |
 | --- | --- | --- |
-| default | ![sweep/dialog-over-recording--dark--default.png](../__screenshots__/win32/sweep/dialog-over-recording--dark--default.png)<br>`82b52feb077d` | ![sweep/dialog-over-recording--light--default.png](../__screenshots__/win32/sweep/dialog-over-recording--light--default.png)<br>`e440245dbef6` |
+| default | ![sweep/dialog-over-recording--dark--default.png](../__screenshots__/win32/sweep/dialog-over-recording--dark--default.png)<br>`0bfa1753f13a` | ![sweep/dialog-over-recording--light--default.png](../__screenshots__/win32/sweep/dialog-over-recording--light--default.png)<br>`4eb6c82953d3` |
 
 ## toast-error
 
@@ -81,7 +81,7 @@ Error toast: a failed transcription stays until dismissed (passes the recording 
 
 | shot | dark | light |
 | --- | --- | --- |
-| default | ![sweep/toast-error--dark--default.png](../__screenshots__/win32/sweep/toast-error--dark--default.png)<br>`933e2fe6dfb0` | ![sweep/toast-error--light--default.png](../__screenshots__/win32/sweep/toast-error--light--default.png)<br>`fbb81fd53190` |
+| default | ![sweep/toast-error--dark--default.png](../__screenshots__/win32/sweep/toast-error--dark--default.png)<br>`dd82393f477d` | ![sweep/toast-error--light--default.png](../__screenshots__/win32/sweep/toast-error--light--default.png)<br>`b36db82a3377` |
 
 ## toast-info
 

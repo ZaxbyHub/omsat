@@ -1,0 +1,170 @@
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { TranscriptionPanel } from '../src/components/TranscriptionPanel';
+import { ErrorBoundary } from '../src/components/common/ErrorBoundary';
+import { useAppStore } from '../src/stores/appStore';
+
+let writeText: ReturnType<typeof vi.fn>;
+let originalClipboard: PropertyDescriptor | undefined;
+let originalExecCommand: PropertyDescriptor | undefined;
+
+beforeEach(() => {
+  originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+  originalExecCommand = Object.getOwnPropertyDescriptor(document, 'execCommand');
+  useAppStore.getState().clearSession();
+  useAppStore.setState({ isRecording: false, recordingStatus: 'idle', isProcessingChunk: false });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  if (originalClipboard) Object.defineProperty(navigator, 'clipboard', originalClipboard);
+  else Reflect.deleteProperty(navigator, 'clipboard');
+  if (originalExecCommand) Object.defineProperty(document, 'execCommand', originalExecCommand);
+  else Reflect.deleteProperty(document, 'execCommand');
+  useAppStore.getState().clearSession();
+});
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: Error) => void;
+  const promise = new Promise<T>((yes, no) => {
+    resolve = yes;
+    reject = no;
+  });
+  return { promise, resolve, reject };
+}
+
+function installClipboard() {
+  writeText = vi.fn();
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: { writeText },
+  });
+}
+
+it('offers manual selection after a primary write stalls without starting a fallback write', async () => {
+  vi.useFakeTimers();
+  const pending = deferred<void>();
+  installClipboard();
+  writeText.mockReturnValueOnce(pending.promise).mockResolvedValue(undefined);
+  const fallback = vi.fn(() => true);
+  Object.defineProperty(document, 'execCommand', {
+    configurable: true,
+    value: fallback,
+  });
+  const note = '所見: 5 mm\n  No interval change. Ω';
+  act(() => useAppStore.getState().setTranscript(note));
+  render(<TranscriptionPanel />);
+
+  fireEvent.click(screen.getByRole('button', { name: /copy/i }));
+  expect(writeText).toHaveBeenCalledTimes(1);
+  expect(writeText).toHaveBeenCalledWith(note);
+  expect(screen.getByText(/copying/i)).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: /copy/i }));
+  expect(writeText).toHaveBeenCalledTimes(1);
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(5000);
+  });
+
+  const selectAll = screen.getByRole('button', { name: /select all/i });
+  expect(selectAll).toBeVisible();
+  expect(writeText).toHaveBeenCalledTimes(1);
+  expect(fallback).not.toHaveBeenCalled();
+
+  fireEvent.click(selectAll);
+  const editor = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Transcript' });
+  expect(editor.value).toBe(note);
+  expect(document.activeElement).toBe(editor);
+  expect(editor.selectionStart).toBe(0);
+  expect(editor.selectionEnd).toBe(note.length);
+  expect(writeText).toHaveBeenCalledTimes(1);
+
+  await act(async () => {
+    pending.resolve(undefined);
+    await pending.promise;
+  });
+});
+
+it('reports when the latest queued copy becomes stale within the same session', async () => {
+  const firstWrite = deferred<void>();
+  installClipboard();
+  writeText.mockImplementationOnce(() => firstWrite.promise).mockResolvedValue(undefined);
+  act(() => useAppStore.getState().setTranscript('Revision A'));
+  render(<TranscriptionPanel />);
+
+  fireEvent.click(screen.getByRole('button', { name: /copy/i }));
+  expect(writeText).toHaveBeenCalledTimes(1);
+  expect(writeText).toHaveBeenLastCalledWith('Revision A');
+
+  act(() => useAppStore.getState().setTranscript('Revision B'));
+  fireEvent.click(screen.getByRole('button', { name: /copy/i }));
+  expect(writeText).toHaveBeenCalledTimes(1);
+
+  const epoch = useAppStore.getState().sessionEpoch;
+  act(() => useAppStore.getState().appendTranscript(' edited'));
+  expect(useAppStore.getState().sessionEpoch).toBe(epoch);
+  expect(screen.getByText(/note changed. copy again/i)).toBeVisible();
+
+  await act(async () => {
+    firstWrite.resolve(undefined);
+    await firstWrite.promise;
+  });
+
+  expect(await screen.findByText(/note changed. copy again/i)).toBeVisible();
+  expect(writeText).toHaveBeenCalledTimes(1);
+  expect(screen.queryByText(/copied/i)).not.toBeInTheDocument();
+});
+
+it('blocks clipboard writes while an editor composition has an unresolved conflict', async () => {
+  installClipboard();
+  writeText.mockResolvedValue(undefined);
+  act(() => useAppStore.getState().setTranscript('Opening finding.'));
+  render(<TranscriptionPanel />);
+  const editor = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Transcript' });
+
+  fireEvent.compositionStart(editor);
+  fireEvent.input(editor, {
+    target: { value: 'Composed finding.' },
+    data: 'Composed finding.',
+    inputType: 'insertCompositionText',
+    isComposing: true,
+  });
+  act(() => useAppStore.getState().setTranscript('Concurrent note update.'));
+  await act(async () => {
+    fireEvent.compositionEnd(editor, { data: 'Composed finding.' });
+  });
+
+  expect(screen.getByText(/note changed while you were composing/i)).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: /copy/i }));
+  expect(screen.getByText(/resolve.*composition|choose which version/i)).toBeVisible();
+  expect(writeText).not.toHaveBeenCalled();
+});
+
+it('keeps a diagnostic copy behind a note write even after the note panel unmounts', async () => {
+  const firstWrite = deferred<void>();
+  let sink = '';
+  installClipboard();
+  writeText.mockImplementationOnce(async (text: string) => {
+    await firstWrite.promise;
+    sink = text;
+  }).mockImplementation(async (text: string) => { sink = text; });
+
+  const SyntheticFailure = () => { throw new Error('Synthetic diagnostic'); };
+  vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  act(() => useAppStore.getState().setTranscript('Earlier note'));
+  const page = render(<TranscriptionPanel />);
+  fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
+  expect(writeText).toHaveBeenCalledTimes(1);
+  expect(writeText).toHaveBeenCalledWith('Earlier note');
+
+  page.rerender(<ErrorBoundary><SyntheticFailure /></ErrorBoundary>);
+  fireEvent.click(screen.getByRole('button', { name: 'Copy Error' }));
+  expect(writeText).toHaveBeenCalledTimes(1);
+
+  await act(async () => { firstWrite.resolve(undefined); });
+  expect(writeText).toHaveBeenLastCalledWith('Error: Synthetic diagnostic');
+  expect(sink).toBe('Error: Synthetic diagnostic');
+});

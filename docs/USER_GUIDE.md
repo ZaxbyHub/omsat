@@ -115,7 +115,12 @@ Transcribed text appears in the main display area:
 
 ### Copying Transcripts
 
-**Method 1:** Click the **Copy** button (top-right of the transcript panel) to copy the full transcript to the clipboard  
+**Method 1:** Click **Copy** in the transcript panel to copy the committed note to the clipboard. During capture, **Copy finalized text** excludes the visibly labeled draft. The committed character count shows what is included.
+
+Use **Stop and review** to wait for the final transcription and see any missing audio before copying. Review happens in the editor and never copies automatically. If the review is incomplete, **Copy available text** copies the committed text you can see.
+
+If copying fails, choose **Retry** or **Select All** and copy the selection manually. Clipboard confirmation applies to the revision you requested and does not verify where the note was pasted.
+
 **Method 2:** Select text in the transcript field and copy with `Ctrl+C` (standard text-editing key)
 
 ### Transcript Persistence

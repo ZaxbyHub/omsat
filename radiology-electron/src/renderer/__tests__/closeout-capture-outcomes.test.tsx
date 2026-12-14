@@ -6,10 +6,11 @@
  * linked to the take and interval and never includes recognized clinical text.
  */
 import { describe, it, expect, vi } from 'vitest';
-import { act, screen, waitFor } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import { useAppStore } from '../src/stores/appStore';
 import {
   activate,
+  captureRegions,
   captureStatus,
   feedSamples,
   installCaptureHarness,
@@ -69,7 +70,7 @@ describe('AC2 (#86): each recording outcome has truthful, attempt-scoped status'
       feedSamples(processorForAttempt(2), 79, 0.5);
       await Promise.resolve();
     });
-    expect(await screen.findByText(/Audio from take 3, window 1 was lost/)).toBeVisible();
+    expect(await within(captureRegions().assertive).findByText(/Audio from take 3, window 1 was lost/)).toBeVisible();
     expect(transcribeCommit).toHaveBeenCalledTimes(1);
     await activate('Stop Recording');
     await screen.findByRole('button', { name: 'Start Recording' });
@@ -79,14 +80,14 @@ describe('AC2 (#86): each recording outcome has truthful, attempt-scoped status'
     // The previous loss remains associated with take 3 while the retry proceeds.
     await activate('Start Recording');
     expect(captureStatus()).toHaveTextContent(/Recording.*Synthetic microphone retry/);
-    expect(screen.getByText(/Audio from take 3, window 1 was lost/)).toBeVisible();
+    expect(within(captureRegions().assertive).getByText(/Audio from take 3, window 1 was lost/)).toBeVisible();
     await act(async () => {
       feedSamples(processorForAttempt(3), 79, 0.5);
       await Promise.resolve();
     });
     await waitFor(() => expect(useAppStore.getState().transcript).toContain('Synthetic retry transcript'));
     expect(captureStatus()).toHaveTextContent(/Recording.*Synthetic microphone retry/);
-    expect(screen.getByText(/Audio from take 3, window 1 was lost/)).toBeVisible();
+    expect(within(captureRegions().assertive).getByText(/Audio from take 3, window 1 was lost/)).toBeVisible();
     expect(useAppStore.getState().recordingStatus).toBe('recording');
 
     await activate('Stop Recording');

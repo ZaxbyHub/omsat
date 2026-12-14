@@ -83,6 +83,7 @@ export function installCaptureHarness(
 ): void {
   localStorage.clear();
   CaptureAudioContext.instances.length = 0;
+  useAppStore.getState().clearSession();
   useAppStore.setState({
     transcript: '',
     draftText: '',

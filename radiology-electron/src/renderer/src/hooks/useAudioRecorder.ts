@@ -17,6 +17,7 @@ interface UseAudioRecorderProps {
 
 interface CaptureAttempt {
   id: number;
+  reviewId: number;
   device?: string;
   sampleCount: number;
   hasSpeech: boolean;
@@ -41,6 +42,9 @@ const BUSY_RETRY_DELAY_MS = 1000;
 // Silence threshold for the renderer-side VAD prefilter (A-transcribe-013),
 // applied per 0.5 s frame of the owned span (see hasSpeech).
 const SILENCE_RMS_THRESHOLD = 0.01;
+
+// Review identities must survive recorder remounts while the note stays open.
+let nextReviewAttemptId = 0;
 
 export function useAudioRecorder({ onTranscription, onCaptureLoss }: UseAudioRecorderProps = {}) {
   const [audioLevel, setAudioLevel] = useState(0);
@@ -153,6 +157,7 @@ export function useAudioRecorder({ onTranscription, onCaptureLoss }: UseAudioRec
     stopInFlightRef.current = false;
     useAppStore.setState((state) => ({
       sessionEpoch: state.sessionEpoch + 1,
+      handoffReview: { sessionEpoch: state.sessionEpoch + 1, outcome: 'unreviewed', losses: {} },
       draftText: '',
     }));
     const context = releaseCapture();
@@ -172,6 +177,7 @@ export function useAudioRecorder({ onTranscription, onCaptureLoss }: UseAudioRec
         if (attemptRef.current) {
           attemptRef.current.sampleCount = 0;
           attemptRef.current.hasSpeech = false;
+          attemptRef.current.losses = [];
         }
         tailRef.current = null;
         draftIndexRef.current = null;
@@ -242,6 +248,16 @@ export function useAudioRecorder({ onTranscription, onCaptureLoss }: UseAudioRec
             : `windows ${range.first + 1}–${range.last + 1}`;
           return `${windows} (${interval(range)})`;
         }).join(', ')}`;
+      useAppStore.setState((state) => {
+        if (state.sessionEpoch !== epochAtSubmit || state.handoffReview.sessionEpoch !== epochAtSubmit) return state;
+        return {
+          handoffReview: {
+            ...state.handoffReview,
+            outcome: 'incomplete',
+            losses: { ...state.handoffReview.losses, [`capture-loss:${captureAttempt.reviewId}`]: message },
+          },
+        };
+      });
       if (onCaptureLossRef.current) onCaptureLossRef.current(message, `capture-loss:${captureAttempt.id}`);
       else setRecorderNotice({ kind: 'dropped', text: message });
     };
@@ -383,6 +399,8 @@ export function useAudioRecorder({ onTranscription, onCaptureLoss }: UseAudioRec
     }
     stopInFlightRef.current = true;
     const stoppedAttempt = attemptRef.current;
+    const stoppedEpoch = useAppStore.getState().sessionEpoch;
+    let cleanupFailed = false;
     if (stoppedAttempt) stoppedAttempt.acceptingAudio = false;
     const stopGeneration = ++startGenerationRef.current;
     try {
@@ -407,7 +425,13 @@ export function useAudioRecorder({ onTranscription, onCaptureLoss }: UseAudioRec
       if (startGenerationRef.current !== stopGeneration) return;
 
       const context = releaseCapture();
-      if (context) await context.close().catch(() => undefined);
+      if (context) {
+        try {
+          await context.close();
+        } catch {
+          cleanupFailed = true;
+        }
+      }
       if (startGenerationRef.current !== stopGeneration) return;
 
       await window.electronAPI.stopRecording();
@@ -415,6 +439,7 @@ export function useAudioRecorder({ onTranscription, onCaptureLoss }: UseAudioRec
       if (startGenerationRef.current !== stopGeneration) return;
       // Stop failures are surfaced, never thrown: the recorder must always
       // land idle (issue #18 plan, FSM transition stopping→idle incl. failure).
+      cleanupFailed = true;
       console.error('[useAudioRecorder] stopRecording failed:', err);
       setRecorderNotice({ kind: 'info', text: 'Recording stopped with cleanup errors' });
     } finally {
@@ -423,6 +448,20 @@ export function useAudioRecorder({ onTranscription, onCaptureLoss }: UseAudioRec
         // The final window has committed (or failed): no draft outlives stop.
         draftIndexRef.current = null;
         setDraftText('');
+        if (stoppedAttempt && attemptRef.current === stoppedAttempt) {
+          useAppStore.setState((state) => {
+            if (state.sessionEpoch !== stoppedEpoch || state.handoffReview.sessionEpoch !== stoppedEpoch) return state;
+            const losses = { ...state.handoffReview.losses };
+            if (cleanupFailed) {
+              losses[`capture-cleanup:${stoppedAttempt.reviewId}`] =
+                `Recording cleanup failed for take ${stoppedAttempt.id}`;
+            }
+            const outcome = Object.keys(losses).length > 0 ? 'incomplete'
+              : stoppedAttempt.sampleCount === 0 ? 'empty'
+                : stoppedAttempt.hasSpeech ? 'ready' : 'quiet';
+            return { handoffReview: { sessionEpoch: stoppedEpoch, outcome, losses } };
+          });
+        }
         setRecording(false);
         if (stoppedAttempt && attemptRef.current === stoppedAttempt) {
           setCaptureStatus({
@@ -456,6 +495,7 @@ export function useAudioRecorder({ onTranscription, onCaptureLoss }: UseAudioRec
     const myGeneration = ++startGenerationRef.current;
     const captureAttempt: CaptureAttempt = {
       id: ++attemptNumberRef.current,
+      reviewId: ++nextReviewAttemptId,
       sampleCount: 0,
       hasSpeech: false,
       disconnected: false,
@@ -463,6 +503,12 @@ export function useAudioRecorder({ onTranscription, onCaptureLoss }: UseAudioRec
       losses: [],
     };
     attemptRef.current = captureAttempt;
+    useAppStore.setState((state) => ({
+      handoffReview: {
+        ...state.handoffReview,
+        outcome: Object.keys(state.handoffReview.losses).length ? 'incomplete' : 'unreviewed',
+      },
+    }));
     setCaptureStatus({ phase: 'starting' });
     try {
       setError(null);
@@ -494,6 +540,16 @@ export function useAudioRecorder({ onTranscription, onCaptureLoss }: UseAudioRec
         captureAttempt.disconnected = true;
         setCaptureStatus({ phase: 'stopped', device: captureAttempt.device, message: 'Microphone disconnected', retryable: true });
         const message = 'Microphone disconnected — recording stopped';
+        useAppStore.setState((state) => ({
+          handoffReview: {
+            ...state.handoffReview,
+            outcome: 'incomplete',
+            losses: {
+              ...state.handoffReview.losses,
+              [`capture-disconnect:${captureAttempt.reviewId}`]: `${message} (take ${captureAttempt.id})`,
+            },
+          },
+        }));
         // Publish before flushing the final window, which may itself report silence.
         if (onCaptureLossRef.current) onCaptureLossRef.current(`${message} (take ${captureAttempt.id})`);
         else setRecorderNotice({ kind: 'disconnected', text: message });

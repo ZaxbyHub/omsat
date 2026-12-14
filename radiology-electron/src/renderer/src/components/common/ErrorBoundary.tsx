@@ -1,5 +1,6 @@
 import { Component, ErrorInfo, ReactNode } from 'react';
 import { Button } from '../../ui';
+import { discardStaleClipboardWrite, queueClipboardWrite } from '../../lib/clipboardWrites';
 
 interface Props {
   children: ReactNode;
@@ -16,6 +17,17 @@ export class ErrorBoundary extends Component<Props, State> {
     error: null
   };
 
+  private mounted = false;
+
+  public componentDidMount() {
+    this.mounted = true;
+  }
+
+  public componentWillUnmount() {
+    this.mounted = false;
+    discardStaleClipboardWrite();
+  }
+
   public static getDerivedStateFromError(error: Error): State {
     return { hasError: true, error };
   }
@@ -29,9 +41,12 @@ export class ErrorBoundary extends Component<Props, State> {
   };
 
   private handleCopyError = () => {
-    if (this.state.error) {
-      navigator.clipboard.writeText(this.state.error.toString());
-    }
+    const error = this.state.error;
+    if (!error) return;
+    queueClipboardWrite({
+      text: error.toString(),
+      isCurrent: () => this.mounted && this.state.error === error,
+    });
   };
 
   public render() {

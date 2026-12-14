@@ -156,17 +156,7 @@ function AppContent(): JSX.Element {
   const captureOwnsControls = isRecording || recordingStatus !== 'idle';
   const startUnavailable = !backendReady || trainingModeEnabled;
 
-  const handleRecordToggle = useCallback(async () => {
-    if (closingRef.current) return;
-    // #74: Space reaches here too, so apply the button's start rules (engine
-    // ready, Training Mode off) from fresh state. Stopping an active
-    // recording is always allowed.
-    const fresh = useAppStore.getState();
-    if (!fresh.isRecording && (!fresh.backendReady || fresh.trainingModeEnabled || fresh.settingsOpen || fresh.helpOpen)) return;
-    // The store owns the transition: re-entrant toggles are rejected here and
-    // the returned decision is the only branch selector (issue #18, F-056).
-    const decision = requestRecordToggle();
-    if (!decision) return;
+  const runRecordTransition = useCallback(async (decision: 'start' | 'stop') => {
     try {
       if (decision === 'stop') {
         await stopRecording();
@@ -186,7 +176,27 @@ function AppContent(): JSX.Element {
         replacementKey: decision === 'start' ? CAPTURE_START_FAILURE : undefined,
       });
     }
-  }, [selectedDevice, requestRecordToggle, startRecording, stopRecording, showToast, dismissToastByKey]);
+  }, [selectedDevice, startRecording, stopRecording, showToast, dismissToastByKey]);
+
+  const handleRecordToggle = useCallback(async () => {
+    if (closingRef.current) return;
+    // #74: Space reaches here too, so apply the button's start rules (engine
+    // ready, Training Mode off) from fresh state. Stopping an active
+    // recording is always allowed.
+    const fresh = useAppStore.getState();
+    if (!fresh.isRecording && (!fresh.backendReady || fresh.trainingModeEnabled || fresh.settingsOpen || fresh.helpOpen)) return;
+    // The store owns the transition: re-entrant toggles are rejected here and
+    // the returned decision is the only branch selector (issue #18, F-056).
+    const decision = requestRecordToggle();
+    if (!decision) return;
+    await runRecordTransition(decision);
+  }, [requestRecordToggle, runRecordTransition]);
+
+  const handleStopAndReview = useCallback((): boolean => {
+    if (closingRef.current || !useAppStore.getState().requestStopRecording()) return false;
+    void runRecordTransition('stop');
+    return true;
+  }, [runRecordTransition]);
 
   // Listen for keyboard shortcut event
   useEffect(() => {
@@ -279,7 +289,7 @@ function AppContent(): JSX.Element {
 
         {/* Main Content */}
         <main className="relative min-h-0 p-4 overflow-hidden">
-          <div className="h-full" ref={(element) => { if (element) element.inert = trainingModeEnabled; }} aria-hidden={trainingModeEnabled ? true : undefined}><TranscriptionPanel /></div>
+          <div className="h-full" ref={(element) => { if (element) element.inert = trainingModeEnabled; }} aria-hidden={trainingModeEnabled ? true : undefined}><TranscriptionPanel onStopAndReview={handleStopAndReview} /></div>
           <TrainingMode />
         </main>
 

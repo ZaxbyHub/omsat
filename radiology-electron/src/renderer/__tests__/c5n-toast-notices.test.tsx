@@ -9,7 +9,7 @@
  *  - info notices (silence, busy retry, window-pin and cleanup messages) go to
  *    the polite role=status region and auto-dismiss;
  *  - the live draft preview keeps its own polite role=status region and its
- *    screen-reader "not yet final" prefix (it is not a toast).
+ *    visible draft-exclusion prefix (it is not a toast).
  *
  * The full REAL App is mounted; only the browser/electron seams are stubbed.
  */
@@ -199,7 +199,7 @@ describe('AC4 (issue #64): notices and errors render through the Toast live regi
     expect(retryTrack.stop).toHaveBeenCalledTimes(1);
   });
 
-  it('the draft preview keeps its own polite status region and the sr-only "not yet final" prefix', () => {
+  it('the draft preview keeps its own polite status region and a visible draft-exclusion prefix', () => {
     useAppStore.setState({ draftText: 'pending words' });
     render(<App />);
     const draft = screen.getByTestId('draft-text');
@@ -208,10 +208,11 @@ describe('AC4 (issue #64): notices and errors render through the Toast live regi
     expect(region).toHaveAttribute('aria-live', 'polite');
     expect(region.closest('.ui-toast-viewport'), 'the draft is not a toast').toBeNull();
     const prefix = within(draft).getByText(/not yet final/i);
-    expect(prefix).toHaveClass('sr-only');
+    expect(prefix).not.toHaveClass('sr-only');
+    expect(prefix).toBeVisible();
     // Visually distinct from the committed transcript: muted (tertiary) italic text.
     expect(draft).toHaveClass('italic');
     expect(draft).toHaveClass('text-text-tertiary');
-    expect(region.textContent).toMatch(/Draft, not yet final:\s*pending words/);
+    expect(region.textContent).toMatch(/Draft, not yet final — excluded from copy:\s*pending words/);
   });
 });

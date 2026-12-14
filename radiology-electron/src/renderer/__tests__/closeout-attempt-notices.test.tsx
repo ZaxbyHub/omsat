@@ -8,7 +8,7 @@
  * delivered after a successful retry and must not alter its status or samples.
  */
 import { describe, it, expect, vi } from 'vitest';
-import { act, screen } from '@testing-library/react';
+import { act, screen, within } from '@testing-library/react';
 import { useAppStore } from '../src/stores/appStore';
 import {
   activate,
@@ -58,7 +58,7 @@ describe('AC1 (#86): microphone attempt notices and stale event ownership', () =
       feedSamples(firstProcessor, 79, 0.5);
       await Promise.resolve();
     });
-    expect(await screen.findByText(/Audio from take 2, window 1 was lost/)).toBeVisible();
+    expect(await within(captureRegions().assertive).findByText(/Audio from take 2, window 1 was lost/)).toBeVisible();
     await activate('Stop Recording');
     await screen.findByRole('button', { name: 'Start Recording' });
     expect(firstTrack.stop).toHaveBeenCalledTimes(1);
@@ -74,7 +74,7 @@ describe('AC1 (#86): microphone attempt notices and stale event ownership', () =
 
     expect(await screen.findByRole('status', { name: 'Microphone status' }))
       .toHaveTextContent(/Recording stopped.*Microphone disconnected/);
-    expect(screen.getByText(/Audio from take 2, window 1 was lost/)).toBeVisible();
+    expect(within(captureRegions().assertive).getByText(/Audio from take 2, window 1 was lost/)).toBeVisible();
     expect(screen.getAllByRole('button', { name: 'Retry microphone' })).toHaveLength(1);
     expect(quietTrack.stop).toHaveBeenCalledTimes(1);
 
@@ -97,7 +97,7 @@ describe('AC1 (#86): microphone attempt notices and stale event ownership', () =
     });
 
     expect(captureStatus()).toHaveTextContent(/Recording.*Synthetic microphone C/);
-    expect(screen.getByText(/Audio from take 2, window 1 was lost/)).toBeVisible();
+    expect(within(captureRegions().assertive).getByText(/Audio from take 2, window 1 was lost/)).toBeVisible();
     expect(transcribeAudio).toHaveBeenCalledTimes(requestsBeforeLateCallback);
     expect(useAppStore.getState().recordingStatus).toBe('recording');
     expect(retryTrack.stop).not.toHaveBeenCalled();

@@ -220,6 +220,34 @@ const enterTraining = async (page: Page): Promise<void> => {
 };
 
 /** One driver per manifest state; sweep.visual.ts asserts the two id sets are identical. */
+async function limitVisualCapture(page: Page, limit: number): Promise<void> {
+  await page.evaluate((blocks) => {
+    const target = window as Window & { __omsatVisualCapture?: { forwarded: number } };
+    const capture = { forwarded: 0 };
+    target.__omsatVisualCapture = capture;
+    const create = AudioContext.prototype.createScriptProcessor;
+    const process = Object.getOwnPropertyDescriptor(ScriptProcessorNode.prototype, 'onaudioprocess');
+    const setProcessor = process?.set;
+    if (!setProcessor) throw new Error('Visual capture requires a native audio callback setter');
+
+    AudioContext.prototype.createScriptProcessor = function (...args) {
+      const processor = create.apply(this, args);
+      Object.defineProperty(processor, 'onaudioprocess', {
+        configurable: true,
+        get: process?.get,
+        set(callback: ScriptProcessorNode['onaudioprocess']) {
+          setProcessor.call(processor, callback && function (event: AudioProcessingEvent) {
+            if (capture.forwarded >= blocks) return;
+            callback.call(processor, event);
+            capture.forwarded += 1;
+          });
+        },
+      });
+      return processor;
+    };
+  }, limit);
+}
+
 export const STATES: Record<string, StateDriver> = {
   idle: { drive: expectReady },
   'transcript-populated': {
@@ -273,11 +301,18 @@ export const STATES: Record<string, StateDriver> = {
   'toast-error': {
     config: { draftText: '' },
     drive: async (page) => {
+      // Six real 4096-sample blocks at 16 kHz round to 1.5 seconds.
+      const blocks = 6;
+      await limitVisualCapture(page, blocks);
       await startRecording(page);
-      await page.waitForTimeout(1_500);
+      await expect.poll(() => page.evaluate(() =>
+        (window as Window & { __omsatVisualCapture?: { forwarded: number } }).__omsatVisualCapture?.forwarded,
+      )).toBe(blocks);
       await setMode(page, 'error');
       await page.keyboard.press('Escape');
       await expect(toastAlert(page)).toContainText(CAPTURE_WINDOW_LOST);
+      await expect(toastAlert(page)).toContainText('seconds 0.0–1.5');
+      await expect(page.getByRole('list', { name: 'Missing audio' })).toContainText('seconds 0.0–1.5');
       await expect(page.getByRole('button', { name: 'Start Recording' })).toBeEnabled();
     },
   },
