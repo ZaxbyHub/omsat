@@ -68,6 +68,8 @@ Path(os.environ["OMSAT_CLOSEOUT_ARTIFACT_ROOT"], "qualification-summary.json").w
         throw 'Early build failure was not propagated'
     } catch {
         if ($_.Exception.Message -cne 'npm.cmd exited 23') { throw }
+        # The injected failure has been asserted and must not escape the test wrapper.
+        $global:LASTEXITCODE = 0
     }
     $after = @(Get-ChildItem -LiteralPath $results -Directory)
     $failed = @($after | Where-Object Name -CNE $before[0].Name)
