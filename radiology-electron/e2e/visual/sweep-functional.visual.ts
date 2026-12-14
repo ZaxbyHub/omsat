@@ -6,11 +6,12 @@
  *
  * Runbook: e2e/visual/README.md. Page setup: sweep-lib.ts.
  */
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { DEFAULT_SMOKE_CONFIG } from './electron-api-stub';
 import {
   PIN_FAILED,
   REPORT_TEXT,
+  STATES,
   CAPTURE_WINDOW_LOST,
   expectReady,
   fillTranscript,
@@ -28,6 +29,7 @@ test.describe.configure({ timeout: 180_000 });
 guardOrigin();
 
 const TAG = '@sweep-smoke-functional';
+const TRAINING_POINTER_TAG = '@training-pointer-regression';
 const transcript = (page: Page) => page.getByLabel('Transcript');
 const dataTheme = (page: Page) => page.locator('html').getAttribute('data-theme');
 const stored = (page: Page) => page.evaluate((key) => window.localStorage.getItem(key), THEME_STORAGE_KEY);
@@ -95,6 +97,66 @@ test.describe(`keyboard contract ${TAG}`, () => {
     await expect(dialog).toBeHidden();
     await expect(transcript(page)).toHaveValue(REPORT_TEXT + ' updated');
   });
+});
+
+test.describe(`Training controls with a compact notice ${TRAINING_POINTER_TAG}`, () => {
+  for (const { width, height } of [{ width: 450, height: 325 }, { width: 520, height: 420 }]) {
+    const prepareCompactTraining = async (page: Page): Promise<void> => {
+      await page.setViewportSize({ width: 900, height: 650 });
+      await open(page, { theme: 'dark', config: { pinFails: true } });
+      await STATES['training-on'].drive(page);
+      await page.setViewportSize({ width, height });
+      // Training covers the header's Pin control. Dispatch its normal handler to retain the
+      // actual portaled notice and its compact-layout gutter in this interaction test.
+      await page.getByRole('button', { name: 'Pin window on top' }).dispatchEvent('click');
+      await expect(toastStatus(page)).toContainText(PIN_FAILED);
+    };
+
+    async function clickAfterVerticalScroll(page: Page, target: Locator): Promise<void> {
+      // Locator.click can scroll a clipped ancestor horizontally, even when
+      // the workspace offers a user only vertical scrolling.
+      const point = await target.evaluate(element => {
+        const workspace = element.closest('main')!;
+        const before = element.getBoundingClientRect();
+        const area = workspace.getBoundingClientRect();
+        workspace.scrollTop += before.top + before.height / 2 - (area.top + area.height / 2);
+        const after = element.getBoundingClientRect();
+        const x = after.left + after.width / 2;
+        const y = after.top + after.height / 2;
+        return { x, y, reachesTarget: element.contains(document.elementFromPoint(x, y)) };
+      });
+      expect(point.reachesTarget, 'pointer can reach the target after vertical scrolling').toBe(true);
+      await page.mouse.click(point.x, point.y);
+    }
+
+    async function expectNoticeAndVerticalLayout(page: Page): Promise<void> {
+      await expect(toastStatus(page)).toContainText(PIN_FAILED, { timeout: 1_000 });
+      expect(await page.getByRole('main').evaluate(element => element.scrollLeft)).toBe(0);
+    }
+
+    test(`${width}x${height}: Manual Edit receives pointer input`, async ({ page }) => {
+      await prepareCompactTraining(page);
+      const manualEdit = page.getByLabel('Manual Edit (Full Transcript)');
+      await clickAfterVerticalScroll(page, manualEdit);
+      await expect(manualEdit).toBeFocused();
+      await expectNoticeAndVerticalLayout(page);
+    });
+
+    test(`${width}x${height}: Exit Training receives pointer input`, async ({ page }) => {
+      await prepareCompactTraining(page);
+      await clickAfterVerticalScroll(page, page.getByRole('button', { name: 'Exit Training Mode' }));
+      await expect(page.getByRole('heading', { name: 'Training Mode' })).toBeHidden();
+      await expectNoticeAndVerticalLayout(page);
+    });
+
+    test(`${width}x${height}: Delete correction receives pointer input`, async ({ page }) => {
+      await prepareCompactTraining(page);
+      const deleteCorrection = page.getByRole('button', { name: 'Delete correction for new monia' });
+      await clickAfterVerticalScroll(page, deleteCorrection);
+      await expect(deleteCorrection).toHaveCount(0);
+      await expectNoticeAndVerticalLayout(page);
+    });
+  }
 });
 
 test.describe(`dialogs ${TAG}`, () => {

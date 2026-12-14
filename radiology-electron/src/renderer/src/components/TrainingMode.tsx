@@ -238,23 +238,23 @@ function TrainingPane({ sessionEpoch }: { sessionEpoch: number }) {
   }
 
   return (
-    <div className="absolute inset-0 bg-background z-content flex h-full">
+    <div className="omsat-training absolute inset-0 bg-background z-content flex h-full">
       {/* Keep the correction form clear of the floating record button. */}
-      <div className="flex-1 flex flex-col min-h-0 bg-background pb-24">
-        <div className="flex items-center justify-between p-4 bg-surface border-b border-border-color">
+      <div className="omsat-training-main flex-1 flex flex-col min-h-0 bg-background pb-24">
+        <div className="omsat-training-header flex items-center justify-between p-4 bg-surface border-b border-border-color">
           <h2 className="text-lg font-semibold text-text-primary">Training Mode</h2>
           <Button variant="ghost" size="sm" onClick={() => exit(false)}>
             Exit Training Mode
           </Button>
         </div>
 
-        <div className="flex-1 overflow-auto p-6">
+        <div className="omsat-training-transcript flex-1 overflow-auto p-6">
           {wordCount > 0 && (
             <p id="training-word-instructions" className="mb-2 text-xs text-text-secondary">
               Select a term to correct. Use the arrow keys to move and Enter to select.
             </p>
           )}
-          <div className="w-full min-h-[400px] bg-transparent text-text-primary text-base leading-relaxed whitespace-pre-wrap">
+          <div className="omsat-training-words w-full min-h-[400px] bg-transparent text-text-primary text-base leading-relaxed whitespace-pre-wrap">
             {segments.map(word => {
               if (!word.text) return null;
               if (word.index === -1) return <span key={word.start}>{word.text}</span>;
@@ -332,7 +332,7 @@ function TrainingPane({ sessionEpoch }: { sessionEpoch: number }) {
         )}
       </div>
 
-      <div className="w-80 bg-surface border-l border-border-color overflow-y-auto flex flex-col">
+      <div className="omsat-training-corrections w-80 bg-surface border-l border-border-color overflow-y-auto flex flex-col">
         <div className="p-4 border-b border-border-color">
           <h3 ref={heading} tabIndex={-1} className="text-base font-semibold text-text-primary mb-2">Vocabulary Corrections</h3>
           {notice && <Banner tone="warning">{notice}</Banner>}
@@ -351,7 +351,7 @@ function TrainingPane({ sessionEpoch }: { sessionEpoch: number }) {
           )}
         </div>
 
-        <div className="p-2 flex-1 overflow-y-auto">
+        <div className="omsat-training-rule-list p-2 flex-1 overflow-y-auto">
           {!loading && !loadError && corrections.length === 0 && (
             <div className="pt-2 text-text-secondary text-sm">No corrections yet. Select a term to add one.</div>
           )}

@@ -110,6 +110,48 @@
     overscroll-behavior: contain;
   }
 
+  /* Training replaces the transcript while mounted. Let both Training panes
+   * flow vertically inside the workspace even when a notice reserves a column. */
+  [data-omsat-layout="workspace"] > [data-omsat-layout="transcript-host"][aria-hidden="true"] {
+    display: none;
+  }
+
+  [data-omsat-layout="workspace"] > .omsat-training {
+    position: static;
+    flex-direction: column;
+    height: auto;
+    overflow-wrap: anywhere;
+  }
+
+  .omsat-training .omsat-training-main,
+  .omsat-training .omsat-training-rule-list {
+    flex: none;
+  }
+
+  .omsat-training .omsat-training-main {
+    padding-bottom: 0;
+  }
+
+  .omsat-training .omsat-training-header {
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+
+  .omsat-training .omsat-training-transcript {
+    max-height: 40vh;
+  }
+
+  .omsat-training .omsat-training-words {
+    min-height: 0;
+  }
+
+  .omsat-training .omsat-training-corrections {
+    width: auto;
+    border-left: 0;
+    border-top: 1px solid var(--border-subtle);
+    overflow-y: visible;
+  }
+
   [data-omsat-layout="transcript-host"],
   [data-omsat-layout="shell"] .omsat-transcription {
     height: auto;

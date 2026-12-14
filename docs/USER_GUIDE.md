@@ -277,7 +277,7 @@ Capture always runs at a fixed 16 kHz; there is no sample-rate setting.
 
 ## Keyboard Shortcuts
 
-Text fields keep their native editing keys. When a button has focus, `Space` activates it. `F2`, `Ctrl + ,`, and `?` also work from ordinary buttons. An open dialog owns shortcuts. Use `Ctrl + ,` to close Settings or `?` to close Keyboard Help, and focus returns to the control that opened the dialog.
+Text fields keep their native editing keys. When a button has focus, `Space` activates it. `F2`, `Ctrl + ,`, and `?` work from ordinary buttons and yield to focused text fields. An open dialog owns shortcuts. Use `Ctrl + ,` to close Settings or `?` to close Keyboard Help, and focus returns to the control that opened the dialog.
 
 ### Application Shortcuts
 
