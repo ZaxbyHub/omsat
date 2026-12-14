@@ -167,7 +167,9 @@ def validate_split(splits):
     errors = []
     if not splits.get("evaluation"):
         errors.append({"code": "empty_evaluation", "split": "evaluation"})
-    ids, contents, audio, families = {}, {}, {}, {}
+    if not splits.get("tuning"):
+        errors.append({"code": "empty_tuning", "split": "tuning"})
+    ids, contents, audio, families, audio_provenance = {}, {}, {}, {}, {}
 
     def compare(table, token, split, case_id, code):
         if token is None:
@@ -178,6 +180,21 @@ def validate_split(splits):
                 errors.append(_diagnostic(code, [other_id, case_id],
                                           split=split, other_split=other_split))
         by_split.setdefault(split, case_id)
+
+    def compare_audio_provenance(token, split, case_id, kind):
+        if token is None:
+            return
+        by_split = audio_provenance.setdefault(token, {})
+        for other_split, prior in by_split.items():
+            if other_split == split:
+                continue
+            for other_kind, other_id in prior.items():
+                if other_kind != kind:
+                    errors.append(_diagnostic(
+                        "audio_family_overlap", sorted((other_id, case_id)),
+                        split=split, other_split=other_split,
+                    ))
+        by_split.setdefault(split, {}).setdefault(kind, case_id)
 
     for split, cases in splits.items():
         if not isinstance(split, str) or not split or not isinstance(cases, list) or len(cases) > MAX_CASES:
@@ -224,7 +241,13 @@ def validate_split(splits):
 
             compare(contents, normalized, split, case_id, "content_overlap")
             compare(audio, exact_hash.casefold() if exact_hash else None, split, case_id, "audio_overlap")
+            compare_audio_provenance(
+                exact_hash.casefold() if exact_hash else None, split, case_id, "exact"
+            )
             compare(families, root_hash.casefold() if root_hash else None, split, case_id, "audio_family_overlap")
+            compare_audio_provenance(
+                root_hash.casefold() if root_hash else None, split, case_id, "root"
+            )
             for token in family_tokens:
                 compare(families, token, split, case_id, "audio_family_overlap")
 
@@ -388,6 +411,33 @@ def _codes(row, key):
     return result
 
 
+def _seam_errors(status):
+    if status == "duplicate":
+        return {"seam_token_repeated"}
+    if status == "missing":
+        return {"missing_boundary_token"}
+    return set()
+
+
+def _seam_marker_statuses(value, key):
+    markers = _list(value, key, 1000)
+    result = {}
+    for raw in markers:
+        marker = _dict(raw, key)
+        source_sample = marker.get("source_sample")
+        if isinstance(source_sample, bool) or not isinstance(source_sample, int) or source_sample < 0:
+            raise ValueError("invalid seam marker source sample")
+        word = _string(marker.get("word"), "seam marker word", 256).casefold()
+        status = marker.get("status")
+        if status not in ("retained", "missing", "duplicate"):
+            raise ValueError("invalid seam marker status")
+        identity = (source_sample, word)
+        if identity in result:
+            raise ValueError("duplicate seam marker identity")
+        result[identity] = status
+    return result
+
+
 def _timestamp(value):
     if not isinstance(value, str) or len(value) > 64:
         return None
@@ -423,6 +473,45 @@ def _exception_errors(package, evaluation_ids):
         if item.get("baseline_artifact_sha256") not in (None, package.get("baseline_artifact_sha256")):
             result.add("stale_baseline_exception")
     return result
+
+
+def captured_promotion_rows(grid, case_ids, candidate_arm):
+    """Build promotion rows from the worker's real per-case endpoint comparisons."""
+    if not isinstance(grid, dict) or len(grid) > MAX_CASES:
+        raise ValueError("invalid captured comparison grid")
+    case_ids = _list(case_ids, "case_ids")
+    candidate_arm = _string(candidate_arm, "candidate_arm", MAX_ID)
+    rows = []
+    for raw_case_id in case_ids:
+        case_id = _string(raw_case_id, "case_id", MAX_ID)
+        captured = _dict(grid.get(case_id), "captured case")
+        baseline = _dict(captured.get("baseline"), "baseline capture")
+        candidate = _dict(captured.get(candidate_arm), "candidate capture")
+        endpoint = candidate.get("endpoint_comparison")
+        if not isinstance(endpoint, dict):
+            raise ValueError("captured candidate is missing its endpoint comparison")
+        baseline_endpoint_errors = _list(
+            endpoint.get("baseline_endpoint_errors"), "baseline_endpoint_errors", 100
+        )
+        candidate_endpoint_errors = _list(
+            endpoint.get("candidate_endpoint_errors"), "candidate_endpoint_errors", 100
+        )
+        rows.append({
+            "case_id": case_id, "split": "evaluation",
+            "baseline_exact": baseline.get("exact"),
+            "candidate_exact": candidate.get("exact"),
+            "baseline_errors": baseline.get("errors"),
+            "candidate_errors": candidate.get("errors"),
+            "baseline_endpoint_errors": baseline_endpoint_errors,
+            "candidate_endpoint_errors": candidate_endpoint_errors,
+            "baseline_seam_markers": _list(
+                baseline.get("seam_markers", []), "baseline_seam_markers", 1000
+            ),
+            "candidate_seam_markers": _list(
+                candidate.get("seam_markers", []), "candidate_seam_markers", 1000
+            ),
+        })
+    return rows
 
 
 def promotion_decision(package):
@@ -462,6 +551,8 @@ def promotion_decision(package):
         affected.update(missing)
     if not evaluation_ids:
         reasons.add("empty_evaluation")
+    if not tuning_ids:
+        reasons.add("empty_tuning")
 
     rows = package.get("rows")
     if not isinstance(rows, list) or len(rows) > MAX_CASES:
@@ -506,6 +597,12 @@ def promotion_decision(package):
             candidate_errors = _codes(row, "candidate_errors")
             old_endpoint = _codes(row, "baseline_endpoint_errors")
             new_endpoint = _codes(row, "candidate_endpoint_errors")
+            old_seam_markers = _seam_marker_statuses(
+                row.get("baseline_seam_markers", []), "baseline_seam_markers"
+            )
+            new_seam_markers = _seam_marker_statuses(
+                row.get("candidate_seam_markers", []), "candidate_seam_markers"
+            )
         except ValueError:
             reasons.add("invalid_error_observation")
             affected.add(case_id)
@@ -514,18 +611,32 @@ def promotion_decision(package):
             new_endpoint.add("leading_marker_missing")
         if row.get("candidate_trailing_error") is True and row.get("baseline_trailing_error") is not True:
             new_endpoint.add("trailing_marker_missing")
-        if row.get("seam_marker_status") == "duplicate":
-            new_endpoint.add("seam_token_repeated")
-        elif row.get("seam_marker_status") == "missing":
-            new_endpoint.add("missing_boundary_token")
+        new_endpoint.update(_seam_errors(row.get("seam_marker_status")))
+        baseline_seam_status = row.get("baseline_seam_marker_status")
+        if baseline_seam_status not in (None, "unknown", "not_applicable"):
+            old_endpoint.update(_seam_errors(baseline_seam_status))
         delta = new_endpoint - old_endpoint
+        seam_markers_paired = (
+            ("baseline_seam_markers" in row) == ("candidate_seam_markers" in row)
+        )
+        if not seam_markers_paired or old_seam_markers.keys() != new_seam_markers.keys():
+            reasons.add("invalid_seam_marker_observation")
+            affected.add(case_id)
+        marker_regressions = {
+            "seam_marker_" + status
+            for marker_id, status in new_seam_markers.items()
+            if status in ("missing", "duplicate") and old_seam_markers.get(marker_id) != status
+        }
         new_errors = candidate_errors - base_errors
         if delta:
             reasons.update(delta)
             reasons.add("endpoint_regression")
+        if marker_regressions:
+            reasons.update(marker_regressions)
+            reasons.add("endpoint_regression")
         if new_errors:
             reasons.update(new_errors)
-        if delta or new_errors or (base and not candidate_match):
+        if delta or marker_regressions or new_errors or (base and not candidate_match):
             affected.add(case_id)
         if base and not candidate_match:
             reasons.add("exact_match_regression")
@@ -573,4 +684,4 @@ def promotion_decision(package):
     return result
 
 
-__all__ = ["endpoint_rows", "promotion_decision", "qualify", "score_text", "validate_split"]
+__all__ = ["captured_promotion_rows", "endpoint_rows", "promotion_decision", "qualify", "score_text", "validate_split"]

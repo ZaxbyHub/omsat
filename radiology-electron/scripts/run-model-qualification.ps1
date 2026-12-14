@@ -1,14 +1,32 @@
 param([Parameter(Mandatory=$true)][string]$ReferenceAudio)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+function Normalize-DirectoryPath([string]$Path) {
+    $full = [IO.Path]::GetFullPath($Path)
+    $root = [IO.Path]::GetPathRoot($full)
+    if ($full.Length -gt $root.Length) {
+        $full = $full.TrimEnd([char[]]@([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar))
+    }
+    return $full
+}
 $app = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).ProviderPath
 $reference = (Resolve-Path -LiteralPath $ReferenceAudio).ProviderPath
-$python = (Get-Command python -CommandType Application).Source
+$pythonCommand = Get-Command python -CommandType Application -TotalCount 1 -ErrorAction Stop
+$pythonCandidate = (Resolve-Path -LiteralPath $pythonCommand.Source -ErrorAction Stop).ProviderPath
+$pythonOutput = @(& $pythonCandidate -I -c 'import sys; print(sys.executable)')
+if ($LASTEXITCODE -ne 0 -or $pythonOutput.Count -ne 1 -or [string]::IsNullOrWhiteSpace([string]$pythonOutput[0])) {
+    throw 'Could not resolve one Python interpreter executable'
+}
+$pythonReported = [string]$pythonOutput[0]
+if ([IO.Path]::GetFullPath($pythonReported) -ne $pythonReported -or -not (Test-Path -LiteralPath $pythonReported -PathType Leaf)) {
+    throw 'Python reported an invalid interpreter path'
+}
+$python = (Resolve-Path -LiteralPath $pythonReported -ErrorAction Stop).ProviderPath
 $run = [Guid]::NewGuid().ToString('N')
-$tempParent = (Resolve-Path -LiteralPath ([IO.Path]::GetTempPath())).ProviderPath
+$tempParent = Normalize-DirectoryPath (Resolve-Path -LiteralPath ([IO.Path]::GetTempPath())).ProviderPath
 $private = Join-Path $tempParent "omsat-model-qualification-$run"
 New-Item -ItemType Directory -Path $private | Out-Null
-$private = (Resolve-Path -LiteralPath $private).ProviderPath
+$private = Normalize-DirectoryPath (Resolve-Path -LiteralPath $private).ProviderPath
 $artifacts = Join-Path $private 'artifacts'
 New-Item -ItemType Directory -Path $artifacts | Out-Null
 $previousLocation = Get-Location
@@ -55,14 +73,18 @@ try {
         [Environment]::SetEnvironmentVariable($key, $saved[$key], 'Process')
     }
     $resolvedPrivate = (Resolve-Path -LiteralPath $private).ProviderPath
-    if ($resolvedPrivate -ne $private -or (Split-Path -Parent $resolvedPrivate) -ne $tempParent -or
-        (Split-Path -Leaf $resolvedPrivate) -ne "omsat-model-qualification-$run" -or
+    $resolvedPrivate = Normalize-DirectoryPath $resolvedPrivate
+    $expectedPrivate = Normalize-DirectoryPath (Join-Path $tempParent "omsat-model-qualification-$run")
+    $actualParent = Normalize-DirectoryPath (Split-Path -Parent $resolvedPrivate)
+    if ($resolvedPrivate -cne $expectedPrivate -or $actualParent -cne $tempParent -or
+        (Split-Path -Leaf $resolvedPrivate) -cne "omsat-model-qualification-$run" -or
         (Get-Item -LiteralPath $resolvedPrivate).Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) {
         throw 'Unexpected qualification scratch identity'
     }
     try {
-        $result = Join-Path $app 'test-results/model-qualification'
+        $result = Join-Path (Join-Path $app 'test-results/model-qualification') $run
         New-Item -ItemType Directory -Path $result -Force | Out-Null
+        Write-Output "Qualification results: $result"
         foreach ($name in @('worker.receipt.json','electron.receipt.json','worker.endpoint.json','qualification-summary.json')) {
             $path = Join-Path $artifacts $name
             if (Test-Path -LiteralPath $path -PathType Leaf) {

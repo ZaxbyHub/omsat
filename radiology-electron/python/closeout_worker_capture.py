@@ -11,7 +11,7 @@ import time
 
 import test_real_model_smoke as smoke
 from closeout_capture_evidence import config_sha256, effective_qualification_config, qualification_config
-from closeout_model_gate import endpoint_rows, promotion_decision, score_text, validate_split
+from closeout_model_gate import captured_promotion_rows, endpoint_rows, promotion_decision, score_text, validate_split
 
 HERE = Path(__file__).resolve().parent
 FIXTURES = HERE / "closeout_fixtures"
@@ -127,7 +127,10 @@ def seam_status(case, windows, shift):
             raise ValueError("boundary anchor does not have exactly one kept window")
         counts = [normalized(w["text"]).split().count(marker["word"]) for w in windows]
         status = "missing" if counts[owned[0]] == 0 else "duplicate" if sum(counts) > 1 else "retained"
-        rows.append({**marker, "sample": sample, "window": owned[0], "counts": counts, "status": status})
+        rows.append({
+            **marker, "source_sample": marker["sample"], "sample": sample,
+            "window": owned[0], "counts": counts, "status": status,
+        })
     return rows
 
 
@@ -272,10 +275,7 @@ def run(args):
     comparisons = {}
     for arm in ("leading", "trailing") if not args.reference_only else ():
         ids = [case["case_id"] for case in corpus["evaluation_cases"]]
-        rows = [{"case_id": key, "split": "evaluation",
-                 "baseline_exact": grid[key]["baseline"]["exact"], "candidate_exact": grid[key][arm]["exact"],
-                 "baseline_errors": grid[key]["baseline"]["errors"], "candidate_errors": grid[key][arm]["errors"]}
-                for key in ids]
+        rows = captured_promotion_rows(grid, ids, arm)
         comparisons[arm] = promotion_decision({"rows": rows, "evaluation_case_ids": ids,
             "candidate_evaluation_case_ids": ids, "tuning_case_ids": [c["case_id"] for c in corpus["tuning_cases"]],
             "baseline_artifact_sha256": baseline_identity})

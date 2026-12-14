@@ -8,6 +8,16 @@ HASH_B = "b" * 64
 HASH_C = "c" * 64
 
 
+def test_validate_split_rejects_empty_tuning():
+    result = validate_split({
+        "tuning": [],
+        "evaluation": [{"case_id": "eval-only", "case_sha256": HASH_A}],
+    })
+
+    assert result["valid"] is False
+    assert {error["code"] for error in result["errors"]} == {"empty_tuning"}
+
+
 def test_audio_family_reuse_across_different_ids_and_bytes_is_rejected():
     result = validate_split(
         {
@@ -59,6 +69,26 @@ def test_case_id_byte_reuse_and_byte_reuse_under_new_ids_name_affected_cases():
     assert mismatch["case_ids"] == ["reused-id", "reused-id"]
     overlaps = [item for item in result["errors"] if item["code"] == "audio_overlap"]
     assert any(set(item["case_ids"]) == {"train-copy", "eval-copy"} for item in overlaps)
+
+
+def test_exact_audio_and_root_reuse_is_rejected_in_either_input_order():
+    exact_audio = {"case_id": "original", "case_sha256": HASH_A}
+    derived_root = {
+        "case_id": "derived", "case_sha256": HASH_B, "root_audio_sha256": HASH_A,
+    }
+
+    for tuning_case, evaluation_case in ((exact_audio, derived_root), (derived_root, exact_audio)):
+        result = validate_split({
+            "tuning": [tuning_case],
+            "evaluation": [evaluation_case],
+        })
+
+        assert result["valid"] is False
+        overlaps = [
+            error for error in result["errors"]
+            if error["code"] == "audio_family_overlap"
+        ]
+        assert any(set(error["case_ids"]) == {"original", "derived"} for error in overlaps)
 
 
 def _endpoint_case(case_id, candidate, *, controls=None, supported=None):
@@ -126,6 +156,42 @@ def _promotion_package(rows, *, exceptions=None, select=None, baseline_result=No
     if baseline_result is not None:
         package["baseline_result"] = baseline_result
     return package
+
+
+def test_seam_status_delta_uses_baseline_and_keeps_one_sided_guard():
+    unchanged = promotion_decision(
+        _promotion_package([
+            {
+                "case_id": "improved-with-unchanged-missing-seam",
+                "split": "evaluation",
+                "baseline_exact": False,
+                "candidate_exact": True,
+                "baseline_seam_marker_status": "missing",
+                "seam_marker_status": "missing",
+            }
+        ])
+    )
+    assert unchanged["decision"] == "eligible_for_review"
+    assert unchanged["reason_codes"] == []
+
+    for baseline_status, candidate_status, code in (
+        ("present", "missing", "missing_boundary_token"),
+        ("present", "duplicate", "seam_token_repeated"),
+        (None, "missing", "missing_boundary_token"),
+    ):
+        row = {
+            "case_id": "seam-regression",
+            "split": "evaluation",
+            "baseline_exact": False,
+            "candidate_exact": True,
+            "seam_marker_status": candidate_status,
+        }
+        if baseline_status is not None:
+            row["baseline_seam_marker_status"] = baseline_status
+        result = promotion_decision(_promotion_package([row]))
+        assert result["decision"] == "reject"
+        assert code in result["reason_codes"]
+        assert "endpoint_regression" in result["reason_codes"]
 
 
 def test_each_new_meaning_or_boundary_fault_rejects_with_case_identity():

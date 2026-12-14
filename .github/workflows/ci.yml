@@ -277,6 +277,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node node_modules/electron/install.js
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Check qualification runner binding and cleanup
+        timeout-minutes: 2
+        run: ./scripts/test-run-model-qualification.ps1
       - name: Qualify synthetic clinical meaning and endpoint comparisons
         timeout-minutes: 35
         run: ./scripts/run-model-qualification.ps1 -ReferenceAudio "$env:SMOKE_DIR/audio/0.wav"

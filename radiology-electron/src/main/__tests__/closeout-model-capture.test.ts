@@ -6,6 +6,7 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { tmpdir } from 'node:os';
 import { launchSession, type Session } from './closeout-electron-helper';
+import { cleanupModelCapture } from './closeout-model-cleanup';
 
 const execFileAsync = promisify(execFile);
 const MODEL_SHA256 = '2c20f03265ee6144c566fd18b0f7bbb4f0d005d11ce9440dd641920210f4c33a';
@@ -57,7 +58,7 @@ function wavDuration(path: string, samples: number): number {
 
 // Read-only, bounded observer: inspect only the owned Electron process tree.
 const observer = [
-  'import json, os, sys, psutil',
+  'import importlib.util, json, sys, psutil',
   'from pathlib import Path',
   'owner = psutil.Process(int(sys.argv[1]))',
   'root = Path(sys.argv[2]).resolve()',
@@ -77,22 +78,20 @@ const observer = [
   'assert worker.is_running() and any(p.pid == owner.pid for p in worker.parents())',
   'env = worker.environ()',
   'keys = ("INFERENCE_BACKEND", "OMSAT_NUM_THREADS", "SHERPA_NUM_THREADS", "OMSAT_ABBREVIATIONS", "OMSAT_SPELL_CORRECT")',
-  'print(json.dumps({"pid": worker.pid, "created": worker.create_time(), "env": {k: env.get(k) for k in keys}}))',
-].join('\n');
-const exitObserver = [
-  'import sys, psutil',
-  'try:',
-  ' p = psutil.Process(int(sys.argv[1]))',
-  ' assert p.create_time() != float(sys.argv[2]) or not p.is_running(), "owned worker still running"',
-  'except psutil.NoSuchProcess: pass',
+  'spec = importlib.util.spec_from_file_location("cleanup", sys.argv[4])',
+  'cleanup = importlib.util.module_from_spec(spec)',
+  'spec.loader.exec_module(cleanup)',
+  'ticks = cleanup.observe(worker.pid)',
+  'assert worker.is_running() and worker.create_time() in ((ticks - 116444736000000000) / 10000000.0, ticks / 10000000.0 - 11644473600.0)',
+  'print(json.dumps({"pid": worker.pid, "created": worker.create_time(), "ticks": str(ticks), "env": {k: env.get(k) for k in keys}}))',
 ].join('\n');
 async function inspect(session: Session, appDir: string, python: string) {
   const appIdentity = await session.app.evaluate(({ app }) => ({ pid: process.pid, profile: app.getPath('userData') }));
   const launchedPid = session.app.process().pid;
   if (!Number.isSafeInteger(launchedPid) || realpathSync(appIdentity.profile).toLowerCase() !== realpathSync(session.profile).toLowerCase()) throw new Error('Electron process/profile mismatch');
-  const { stdout } = await execFileAsync(python, ['-I', '-c', observer, String(appIdentity.pid), appDir, String(launchedPid)], { timeout: 5000, maxBuffer: 4096, windowsHide: true });
-  const worker = JSON.parse(stdout) as { pid: number; created: number; env: Record<string, string | null> };
-  if (!Number.isSafeInteger(worker.pid) || worker.pid <= 0 || !Number.isFinite(worker.created)) throw new Error('Invalid worker identity');
+  const { stdout } = await execFileAsync(python, ['-I', '-B', '-c', observer, String(appIdentity.pid), appDir, String(launchedPid), join(appDir, 'python', 'closeout_model_cleanup.py')], { timeout: 5000, maxBuffer: 4096, windowsHide: true });
+  const worker = JSON.parse(stdout) as { pid: number; created: number; ticks: string; env: Record<string, string | null> };
+  if (!Number.isSafeInteger(worker.pid) || worker.pid <= 0 || !Number.isFinite(worker.created) || !/^[0-9]{1,20}$/.test(worker.ticks)) throw new Error('Invalid worker identity');
   return { appPid: appIdentity.pid, worker };
 }
 
@@ -129,6 +128,7 @@ test.skipIf(process.env.OMSAT_REQUIRE_CLOSEOUT_REAL_CAPTURE !== '1')('capture re
       let session: Session | undefined;
       let identity: Awaited<ReturnType<typeof inspect>> | undefined;
       let editor = '', finalizeMs = 0;
+      const errors: unknown[] = [];
       try {
         session = await launchSession();
         identity = await inspect(session, appDir, python);
@@ -151,17 +151,30 @@ test.skipIf(process.env.OMSAT_REQUIRE_CLOSEOUT_REAL_CAPTURE !== '1')('capture re
         editor = await note.inputValue();
         finalizeMs = performance.now() - started;
         const again = await inspect(session, appDir, python);
-        if (again.appPid !== identity.appPid || again.worker.pid !== identity.worker.pid || again.worker.created !== identity.worker.created) throw new Error('Worker changed during case');
+        if (again.appPid !== identity.appPid || again.worker.pid !== identity.worker.pid || again.worker.created !== identity.worker.created || again.worker.ticks !== identity.worker.ticks) throw new Error('Worker changed during case');
         const finalBackend = await session.page.evaluate(() => window.electronAPI.getBackendInfo());
         if (!finalBackend.ready || finalBackend.device !== backend.device || finalBackend.model !== backend.model) throw new Error('Backend changed during case');
+      } catch (error) {
+        errors.push(error);
       } finally {
         if (session) {
-          await session.close();
-          if (identity) await execFileAsync(python, ['-I', '-c', exitObserver, String(identity.worker.pid), String(identity.worker.created)], { timeout: 5000, maxBuffer: 4096, windowsHide: true });
-          const profile = realpathSync(session.profile);
-          const rel = relative(realpathSync(tmpdir()), profile);
-          if (!rel || rel.startsWith('..') || isAbsolute(rel) || !rel.startsWith('omsat-discard-')) throw new Error('Refusing to remove unexpected profile');
-          rmSync(profile, { recursive: true, maxRetries: 3, retryDelay: 150 });
+          const ownedSession = session;
+          await cleanupModelCapture({
+            close: () => ownedSession.close(),
+            verifyWorker: async () => {
+              // Before worker observation, cleanup depends on the verified outer job.
+              if (identity) await execFileAsync(python, ['-I', '-B', join(appDir, 'python', 'closeout_model_cleanup.py'), String(identity.worker.pid), identity.worker.ticks], { timeout: 16000, maxBuffer: 4096, windowsHide: true });
+            },
+            removeProfile: () => {
+              const profile = realpathSync(ownedSession.profile);
+              const rel = relative(realpathSync(tmpdir()), profile);
+              if (!rel || rel.startsWith('..') || isAbsolute(rel) || !rel.startsWith('omsat-discard-')) throw new Error('Refusing to remove unexpected profile');
+              rmSync(profile, { recursive: true, maxRetries: 3, retryDelay: 150 });
+            },
+          }, errors);
+        } else if (errors.length) {
+          // Launch failed before ownership was returned; the outer job owns descendants.
+          throw new AggregateError(errors, 'Model capture launch failed');
         }
       }
       if (!identity) throw new Error('Missing worker identity');
