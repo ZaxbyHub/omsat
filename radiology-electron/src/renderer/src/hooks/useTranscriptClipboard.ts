@@ -92,8 +92,7 @@ export function useTranscriptClipboard(revision: CopyRevision) {
     discardStaleClipboardWrite();
   };
   const noticeManualCopy = () => {
-    if (getClipboardActivity() === 'idle') return;
-    setManualCopyStarted(true);
+    if (getClipboardActivity() !== 'idle') setManualCopyStarted(true);
     invalidateCopy();
   };
   const copyDelayed = clipboardActivity === 'delayed';

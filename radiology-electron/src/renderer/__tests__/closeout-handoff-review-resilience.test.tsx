@@ -1,5 +1,6 @@
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
+import { useAudioRecorder } from '../src/hooks/useAudioRecorder';
 import { useAppStore } from '../src/stores/appStore';
 import {
   activate, captureRegions, feedSamples, installCaptureHarness, makeCaptureTrack,
@@ -23,6 +24,39 @@ function prepareNote() {
     useAppStore.getState().setTranscript('Synthetic prior note.');
   });
 }
+
+it('keeps capture loss keys distinct across recorder remounts', async () => {
+  const notifications: { message: string; replacementKey?: string }[] = [];
+  const reviewKeys: string[] = [];
+
+  for (const label of ['First recorder', 'Remounted recorder']) {
+    const track = makeCaptureTrack(label);
+    const transcribe = vi.fn(async () => { throw new Error(`${label} transcription failed`); });
+    installCaptureHarness(vi.fn(async () => mediaStream(track)), transcribe);
+
+    const recorder = renderHook(() => useAudioRecorder({
+      onCaptureLoss: (message, replacementKey) => notifications.push({ message, replacementKey }),
+    }));
+
+    await act(async () => { await recorder.result.current.startRecording(); });
+    await act(async () => { feedSamples(processorForAttempt(0), 8, 0.5); });
+    await act(async () => { await recorder.result.current.stopRecording(); });
+
+    expect(useAppStore.getState().handoffReview.outcome).toBe('incomplete');
+    const lossKey = Object.keys(useAppStore.getState().handoffReview.losses)
+      .find((key) => key.startsWith('capture-loss:'));
+    expect(lossKey).toMatch(/^capture-loss:\d+$/);
+    if (!lossKey) throw new Error('capture loss was not recorded in the handoff review');
+    reviewKeys.push(lossKey);
+    recorder.unmount();
+  }
+
+  expect(notifications).toHaveLength(2);
+  expect(notifications[0].message).toMatch(/take 1/);
+  expect(notifications[1].message).toMatch(/take 1/);
+  expect(notifications.map(({ replacementKey }) => replacementKey)).toEqual(reviewKeys);
+  expect(new Set(reviewKeys).size).toBe(2);
+});
 
 it('retains the earlier missing interval after its toast is dismissed and a later take succeeds', async () => {
   const first = makeCaptureTrack('Synthetic first take');

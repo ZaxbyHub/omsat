@@ -143,6 +143,23 @@ it('blocks clipboard writes while an editor composition has an unresolved confli
   expect(writeText).not.toHaveBeenCalled();
 });
 
+it('clears success after native copy following a settled app copy', async () => {
+  installClipboard();
+  writeText.mockResolvedValue(undefined);
+  act(() => useAppStore.getState().setTranscript('Synthetic note with selected text.'));
+  render(<TranscriptionPanel />);
+  fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
+  expect(await screen.findByText(/copied to clipboard/i)).toBeVisible();
+
+  const editor = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Transcript' });
+  editor.setSelectionRange(0, 9);
+  expect(fireEvent.copy(editor)).toBe(true);
+  expect(screen.queryByText(/copied to clipboard/i)).not.toBeInTheDocument();
+  expect(screen.queryByText(/pending.*replace/i)).not.toBeInTheDocument();
+  expect(writeText).toHaveBeenCalledTimes(1);
+  expect(writeText).toHaveBeenCalledWith('Synthetic note with selected text.');
+});
+
 it('keeps a diagnostic copy behind a note write even after the note panel unmounts', async () => {
   const firstWrite = deferred<void>();
   let sink = '';
@@ -161,12 +178,78 @@ it('keeps a diagnostic copy behind a note write even after the note panel unmoun
   expect(writeText).toHaveBeenCalledWith('Earlier note');
 
   page.rerender(<ErrorBoundary><SyntheticFailure /></ErrorBoundary>);
-  fireEvent.click(screen.getByRole('button', { name: 'Copy Error' }));
-  expect(writeText).toHaveBeenCalledTimes(1);
+  const initialStatus = screen.queryByRole('status')?.textContent;
+  const copyError = screen.getByRole('button', { name: 'Copy Error' });
+  fireEvent.click(copyError);
+  fireEvent.click(copyError);
+  const pendingStatus = screen.queryByRole('status')?.textContent;
+  const writesWhilePending = writeText.mock.calls.length;
+  const sinkWhilePending = sink;
 
   await act(async () => { firstWrite.resolve(undefined); });
+  expect(initialStatus).toMatch(/pending app write can replace/i);
+  expect(pendingStatus).toMatch(/copying error/i);
+  expect(writesWhilePending).toBe(1);
+  expect(sinkWhilePending).toBe('');
+  expect(writeText).toHaveBeenCalledTimes(2);
   expect(writeText).toHaveBeenLastCalledWith('Error: Synthetic diagnostic');
   expect(sink).toBe('Error: Synthetic diagnostic');
+  expect(screen.getByRole('status')).toHaveTextContent(/error copied/i);
+  expect(screen.getByRole('status')).not.toHaveTextContent(/pending app write|copying error/i);
+});
+
+it('reports when a diagnostic copy rejects and supports retry', async () => {
+  installClipboard();
+  writeText.mockRejectedValueOnce(new Error('Synthetic clipboard denial')).mockResolvedValue(undefined);
+  const SyntheticFailure = () => { throw new Error('Synthetic diagnostic'); };
+  vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  render(<ErrorBoundary><SyntheticFailure /></ErrorBoundary>);
+  expect(screen.getByRole('status')).toBeEmptyDOMElement();
+  const copyError = screen.getByRole('button', { name: 'Copy Error' });
+  fireEvent.click(copyError);
+  expect(await screen.findByText(/could not copy the error/i)).toBeVisible();
+  expect(screen.getByText('Error: Synthetic diagnostic')).toBeVisible();
+  expect(screen.getByRole('status')).not.toHaveTextContent(/error copied|pending app write/i);
+  fireEvent.click(copyError);
+  expect(await screen.findByText('Error copied.')).toBeVisible();
+  expect(writeText).toHaveBeenCalledTimes(2);
+});
+
+it('invalidates diagnostic confirmation on native copy', async () => {
+  installClipboard();
+  writeText.mockResolvedValue(undefined);
+  const SyntheticFailure = () => { throw new Error('Synthetic diagnostic'); };
+  vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  render(<ErrorBoundary><SyntheticFailure /></ErrorBoundary>);
+  fireEvent.click(screen.getByRole('button', { name: 'Copy Error' }));
+  expect(await screen.findByText('Error copied.')).toBeVisible();
+
+  // Static diagnostic text can route the native Copy event through the body.
+  expect(fireEvent.copy(document.body)).toBe(true);
+  expect(screen.getByRole('status')).toBeEmptyDOMElement();
+  expect(writeText).toHaveBeenCalledTimes(1);
+});
+
+it('discards a queued diagnostic on native copy while keeping the pending warning', async () => {
+  const noteWrite = deferred<void>();
+  installClipboard();
+  writeText.mockReturnValueOnce(noteWrite.promise).mockResolvedValue(undefined);
+  act(() => useAppStore.getState().setTranscript('Synthetic note'));
+  const page = render(<TranscriptionPanel />);
+  fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
+  vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  const SyntheticFailure = () => { throw new Error('Synthetic diagnostic'); };
+  page.rerender(<ErrorBoundary><SyntheticFailure /></ErrorBoundary>);
+  fireEvent.click(screen.getByRole('button', { name: 'Copy Error' }));
+  const wasAllowed = fireEvent.copy(document.body);
+  const pendingStatus = screen.getByRole('status').textContent;
+
+  await act(async () => { noteWrite.resolve(undefined); });
+  expect(wasAllowed).toBe(true);
+  expect(pendingStatus).toMatch(/pending app write can replace/i);
+  expect(pendingStatus).not.toMatch(/copying error/i);
+  expect(writeText).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole('status')).toBeEmptyDOMElement();
 });
 
 it.each(['edit', 'same-text new session'] as const)('warns that a delayed app write can replace manual text after %s', async (kind) => {

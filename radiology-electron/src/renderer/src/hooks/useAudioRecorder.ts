@@ -258,7 +258,7 @@ export function useAudioRecorder({ onTranscription, onCaptureLoss }: UseAudioRec
           },
         };
       });
-      if (onCaptureLossRef.current) onCaptureLossRef.current(message, `capture-loss:${captureAttempt.id}`);
+      if (onCaptureLossRef.current) onCaptureLossRef.current(message, `capture-loss:${captureAttempt.reviewId}`);
       else setRecorderNotice({ kind: 'dropped', text: message });
     };
     if (!hasSpeech(request.samples, request.keep, SILENCE_RMS_THRESHOLD)) {
