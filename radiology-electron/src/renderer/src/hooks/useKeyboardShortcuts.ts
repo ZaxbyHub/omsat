@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { useAppStore } from '../stores/appStore';
-import { routeAppShortcut } from '../ui/overlayStack';
+import { routeAppShortcut } from '../ui';
 
 function isEditableTarget(target: EventTarget | null): boolean {
   if (target instanceof Element &&

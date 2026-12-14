@@ -179,8 +179,9 @@ describe('lumen vendor inventory', () => {
     });
 
     // Component-local custom properties that app code both sets and reads itself (not Lumen
-    // tokens). None exist today; add a name here with a reason if a component introduces one.
-    const LOCAL_VARS: ReadonlySet<string> = new Set<string>();
+    // tokens). The notice column is shared geometry within its component, so it is intentionally
+    // local rather than a design token.
+    const LOCAL_VARS: ReadonlySet<string> = new Set<string>(['--omsat-notice-column']);
 
     const blank = (m: string): string => m.replace(/[^\n]/g, ' ');
     /** Real comment ranges of a .ts/.tsx source, from the TypeScript parser itself: it knows that JSX

@@ -71,6 +71,29 @@ describe('keyboard shortcut ownership follow-up', () => {
     expect(screen.queryByRole('dialog', { name: 'Keyboard Shortcuts' })).toBeNull();
   });
 
+  it('does not treat the default body opener as owning page shortcuts', () => {
+    render(<KeyboardHarness />);
+    expect(document.activeElement).toBe(document.body);
+
+    const openingChord = dispatchKeyDown(window, {
+      code: 'Slash', key: '?', shiftKey: true,
+    });
+    expect(openingChord.defaultPrevented).toBe(true);
+    expect(screen.getByRole('dialog', { name: 'Keyboard Shortcuts' })).toBeInTheDocument();
+
+    const outsideChord = dispatchKeyDown(screen.getByRole('button', { name: 'Open Help' }), {
+      code: 'Slash', key: '?', shiftKey: true,
+    });
+    expect(outsideChord.defaultPrevented).toBe(true);
+    expect(screen.getByRole('dialog', { name: 'Keyboard Shortcuts' })).toBeInTheDocument();
+
+    const dialogChord = dispatchKeyDown(screen.getByRole('button', { name: 'Close Help' }), {
+      code: 'Slash', key: '?', shiftKey: true,
+    });
+    expect(dialogChord.defaultPrevented).toBe(true);
+    expect(screen.queryByRole('dialog', { name: 'Keyboard Shortcuts' })).toBeNull();
+  });
+
   it('lets Escape cancel IME composition and leaves native default unprevented', () => {
     render(<KeyboardHarness />);
     const opener = screen.getByRole('button', { name: 'Open Help' });

@@ -160,8 +160,13 @@ export function routeAppShortcut(shortcut: AppShortcut, e: KeyboardEvent): boole
   const entry = live.find((candidate) => candidate.panel === panel);
   const target = e.target instanceof Node ? e.target : null;
   const opener = entry?.shortcutOpener?.() ?? null;
-  const belongsToTopDialog =
-    target !== null && (panel.contains(target) || (opener !== null && opener.contains(target)));
+  const openerOwnsTarget =
+    opener !== null &&
+    opener !== document.body &&
+    opener !== document.documentElement &&
+    target !== null &&
+    opener.contains(target);
+  const belongsToTopDialog = target !== null && (panel.contains(target) || openerOwnsTarget);
   e.preventDefault();
   e.stopImmediatePropagation();
   if (!e.repeat && belongsToTopDialog && entry &&
