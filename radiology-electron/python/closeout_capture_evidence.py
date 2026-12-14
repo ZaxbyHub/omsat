@@ -245,7 +245,7 @@ def _artifact_pairs(manifest: Mapping[str, Any], root: Any, real: bool):
                 raise ValueError(f"{route} row {index} status is invalid")
             if not real:
                 continue
-            if row.get("status") == "unrun":
+            if row.get("status") != "passed":
                 raise ValueError(f"{route} row {index} has no completed capture")
             row_app = _pid(row.get("app_pid"), f"{route} row app_pid")
             row_worker = _pid(row.get("worker_pid"), f"{route} row worker_pid")
@@ -264,6 +264,9 @@ def _artifact_pairs(manifest: Mapping[str, Any], root: Any, real: bool):
                 if any(not isinstance(text, str) or len(text) > MAX_TEXT_CHARS
                        for text in raw_windows + processed_windows):
                     raise ValueError("worker window text arrays contain invalid text")
+                if (" ".join(raw_windows).strip() != row["raw_text"]
+                        or " ".join(processed_windows).strip() != row["processed_text"]):
+                    raise ValueError("worker aggregate text differs from captured windows")
             else:
                 if index == 0 and (row_app, row_worker) != (app_pid, worker_pid):
                     raise ValueError("electron top-level PIDs must identify the first case")

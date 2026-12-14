@@ -3,7 +3,8 @@ import argparse
 import json
 from pathlib import Path
 
-from closeout_worker_capture import CORPUS, FIXTURES, digest, text_errors, write_json
+from closeout_model_gate import qualify
+from closeout_worker_capture import CORPUS, FIXTURES, digest, report_case, smoke, text_errors, write_json
 
 LIMIT = 512 * 1024
 BASELINE = FIXTURES / "observed-baseline.json"
@@ -31,14 +32,47 @@ def compare(expected, observed):
     return changes
 
 
+def bound_worker_baseline(case, reported, captured):
+    windows = reported["windows"]
+    expected = smoke.schedule_windows(case["samples"])
+    actual = [(row["first"], row["end"], row["keep_from_s"], row["keep_to_s"]) for row in windows]
+    if (actual != expected
+            or [row["text"] for row in windows] != captured["processed_window_texts"]
+            or [row["raw_text"] for row in windows] != captured["raw_window_texts"]):
+        raise ValueError("endpoint baseline differs from verified worker capture")
+    computed = report_case(case, windows, 0, "baseline")
+    if computed["errors"] != reported["errors"]:
+        raise ValueError("endpoint baseline error classifications differ from captured text")
+    return computed["errors"]
+
+
 def assess(artifacts, *, inventory=False):
     corpus = read_json(CORPUS)
     cases = {case["case_id"]: case for case in corpus["evaluation_cases"]}
-    direct = read_json(artifacts / "worker.endpoint.json")
+    worker_receipt = read_json(artifacts / "worker.receipt.json", 65_536)
+    endpoint_path = artifacts / "worker.endpoint.json"
+    direct = read_json(endpoint_path)
+    if worker_receipt.get("endpoint_sha256") != digest(endpoint_path):
+        raise ValueError("endpoint report does not match the worker receipt")
     electron = read_json(artifacts / "electron.receipt.json")
-    if direct["run_id"] != electron["run_id"]:
+    qualification = qualify({
+        "evidence_kind": "real_runtime", "asset_sha256": smoke.MODEL_SHA256,
+        "corpus_sha256": digest(CORPUS), "expected_backend": "sherpa",
+        "expected_model_sha256": smoke.MODEL_SHA256, "expected_case_rows": corpus["evaluation_cases"],
+        "default_config_sha256": corpus["default_config_sha256"],
+        "expected_effective_config_sha256": corpus["effective_config_sha256"],
+        "worker_reference": {"model_sha256": smoke.MODEL_SHA256, "audio_sha256": smoke.AUDIO_SHA256,
+                             "window_texts": smoke.EXPECTED_WINDOW_TEXTS},
+        "worker_receipt": worker_receipt, "electron_receipt": electron,
+    }, artifact_root=artifacts)
+    if not qualification["runtime_qualified"]:
+        raise ValueError("paired runtime evidence is incomplete")
+    if not direct["run_id"] == electron["run_id"] == worker_receipt["run_id"]:
         raise ValueError("cross-run qualification evidence")
     workers = direct["rows"]
+    worker_rows = {row["case_id"]: row for row in worker_receipt["case_rows"]}
+    if set(worker_rows) != set(cases) or len(worker_rows) != len(worker_receipt["case_rows"]):
+        raise ValueError("worker qualification corpus is incomplete")
     native_rows = {row["case_id"]: row for row in electron["case_rows"]}
     if set(native_rows) != set(cases) or len(native_rows) != len(electron["case_rows"]):
         raise ValueError("native qualify corpus is incomplete")
@@ -46,9 +80,10 @@ def assess(artifacts, *, inventory=False):
     for key, case in cases.items():
         worker = workers[key]["baseline"]
         native = native_rows[key]
-        if worker["case_sha256"] != case["case_sha256"] or native["case_sha256"] != case["case_sha256"]:
+        captured = worker_rows[key]
+        if any(row["case_sha256"] != case["case_sha256"] for row in (worker, native, captured)):
             raise ValueError(f"qualification case identity mismatch: {key}")
-        observed[f"worker/{key}"] = {"case_sha256": case["case_sha256"], "errors": worker["errors"]}
+        observed[f"worker/{key}"] = {"case_sha256": case["case_sha256"], "errors": bound_worker_baseline(case, worker, captured)}
         observed[f"electron/{key}"] = {"case_sha256": case["case_sha256"],
                                       "errors": text_errors(case, native["editor_text"])}
     result = {"schema": 1, "corpus_sha256": digest(CORPUS), "case_errors": observed}

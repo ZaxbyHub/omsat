@@ -11,7 +11,7 @@ from closeout_capture_evidence import qualify
 
 MAX_CASES, MAX_TEXT, MAX_ID = 10_000, 200_000, 256
 HASH_RE = re.compile(r"[0-9a-fA-F]{64}\Z")
-WORD_RE = re.compile(r"[^\W_]+(?:['’][^\W_]*)*", re.UNICODE)
+WORD_RE = re.compile(r"\d+(?:[.,]\d+)+|[^\W_]+(?:['’][^\W_]*)*", re.UNICODE)
 HEADING_RE = re.compile(r"^\s*([^:\n]{1,80}?)\s*:", re.MULTILINE)
 TAIL_LABEL_RE = re.compile(r"(?:^|[\n.])\s*([A-Za-z][A-Za-z0-9 /_-]{0,50})\s*:\s*$")
 ERROR_ALIASES = {
@@ -47,6 +47,10 @@ def _normal(text):
 
 def _words(text):
     return WORD_RE.findall(text.casefold())
+
+
+def _matches_words(text_words, witnesses):
+    return any(f" {' '.join(_words(value))} " in text_words for value in witnesses if _words(value))
 
 
 def _number(value, name, minimum=None, positive=False):
@@ -96,7 +100,7 @@ def score_text(records):
             raise ValueError(f"duplicate case_id: {case_id}")
         seen.add(case_id)
         text = _string(case.get("text"), "text", empty=True)
-        normalized = _normal(text)
+        normalized = " " + " ".join(_words(text)) + " "
         expected = _dict(case.get("expected"), "expected")
 
         for name, raw_spec in _dict(expected.get("labels", {}), "labels").items():
@@ -105,8 +109,8 @@ def score_text(records):
             if wanted not in ("present", "absent"):
                 raise ValueError(f"invalid expected label: {name}")
             witness = _witnesses(spec, name, ("present", "absent"))
-            present = any(x in normalized for x in witness["present"])
-            absent = any(x in normalized for x in witness["absent"])
+            present = _matches_words(normalized, witness["present"])
+            absent = _matches_words(normalized, witness["absent"])
             outcome, observed = (
                 ("ambiguous", "both") if present and absent else
                 ("missing", None) if not present and not absent else
@@ -119,8 +123,8 @@ def score_text(records):
             spec = _dict(raw_spec, "measurement")
             unit = _string(spec.get("unit"), "unit", 64)
             witness = _witnesses(spec, name, ("exact", "wrong_unit"))
-            exact = any(x in normalized for x in witness["exact"])
-            wrong = any(x in normalized for x in witness["wrong_unit"])
+            exact = _matches_words(normalized, witness["exact"])
+            wrong = _matches_words(normalized, witness["wrong_unit"])
             outcome, observed = (
                 ("ambiguous", "both") if exact and wrong else
                 ("exact", "exact") if exact else
@@ -133,8 +137,8 @@ def score_text(records):
             spec = _dict(raw_spec, "date")
             wanted = _string(spec.get("value"), "date value", 128)
             witness = _witnesses(spec, name, ("exact", "wrong"))
-            exact = any(x in normalized for x in witness["exact"])
-            wrong = any(x in normalized for x in witness["wrong"])
+            exact = _matches_words(normalized, witness["exact"])
+            wrong = _matches_words(normalized, witness["wrong"])
             outcome, observed = (
                 ("ambiguous", "both") if exact and wrong else
                 ("exact", "exact") if exact else

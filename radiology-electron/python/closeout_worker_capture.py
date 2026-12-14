@@ -11,7 +11,7 @@ import time
 
 import test_real_model_smoke as smoke
 from closeout_capture_evidence import config_sha256, effective_qualification_config, qualification_config
-from closeout_model_gate import promotion_decision, score_text, validate_split
+from closeout_model_gate import endpoint_rows, promotion_decision, score_text, validate_split
 
 HERE = Path(__file__).resolve().parent
 FIXTURES = HERE / "closeout_fixtures"
@@ -154,6 +154,21 @@ def report_case(case, windows, shift, arm):
     }
 
 
+def compare_endpoints(case, baseline, candidate):
+    expected = case["expected_text"].split()
+    return endpoint_rows([{
+        "case_id": case["case_id"], "split_id": case["split"], "voice": case["voice"],
+        "rate_wpm": len(expected) * 60 * smoke.SAMPLE_RATE / case["samples"],
+        "preceding_silence_ms": case["preceding_silence_ms"], "window_start_s": 0.0,
+        "window_end_s": candidate["windows"][-1]["end"] / smoke.SAMPLE_RATE,
+        "expected_first_token": expected[0], "expected_last_token": expected[-1],
+        "supported_labels": HEADER.findall(case["expected_text"]),
+        "baseline_text": baseline["actual_text"], "candidate_text": candidate["actual_text"],
+        "baseline_finalize_ms": baseline["finalize_ms"], "candidate_finalize_ms": candidate["finalize_ms"],
+        "baseline_config_sha256": baseline["config_sha256"], "candidate_config_sha256": candidate["config_sha256"],
+    }])[0]
+
+
 def load_corpus():
     if not 0 < CORPUS.stat().st_size <= 65_536:
         raise ValueError("invalid committed manifest size")
@@ -226,6 +241,8 @@ def run(args):
                         continue
                     windows = capture_windows(worker, bytes(lead * 2) + pcm + bytes(end * 2), case["case_id"] + "-" + arm + "-")
                     reports[arm] = report_case(case, windows, lead, arm)
+                    if arm != "baseline":
+                        reports[arm]["endpoint_comparison"] = compare_endpoints(case, reports["baseline"], reports[arm])
                 grid[case["case_id"]] = reports
                 baseline = reports["baseline"]
                 if case["split"] == "evaluation":
@@ -250,8 +267,7 @@ def run(args):
         "corpus_sha256": digest(CORPUS), "capture_path": "worker.capture.json", "capture_sha256": capture_hash,
         "reference_sha256": config_sha256({"audio_sha256": smoke.AUDIO_SHA256, "window_texts": reference}),
         "audio_sha256": smoke.AUDIO_SHA256, "window_texts": reference, "case_rows": evidence_rows}
-    write_json(root, "worker.receipt.json", receipt, 65_536)
-    baseline = {key: value["baseline"]["errors"] for key, value in grid.items()}
+    baseline = {key: value["baseline"] for key, value in grid.items()}
     baseline_identity = config_sha256(baseline)
     comparisons = {}
     for arm in ("leading", "trailing") if not args.reference_only else ():
@@ -263,8 +279,10 @@ def run(args):
         comparisons[arm] = promotion_decision({"rows": rows, "evaluation_case_ids": ids,
             "candidate_evaluation_case_ids": ids, "tuning_case_ids": [c["case_id"] for c in corpus["tuning_cases"]],
             "baseline_artifact_sha256": baseline_identity})
-    write_json(root, "worker.endpoint.json", {"run_id": args.run_id, "baseline_sha256": baseline_identity,
+    endpoint_digest = write_json(root, "worker.endpoint.json", {"run_id": args.run_id, "baseline_sha256": baseline_identity,
         "default_arm": "baseline", "rows": grid, "comparisons": comparisons})
+    receipt["endpoint_sha256"] = endpoint_digest
+    write_json(root, "worker.receipt.json", receipt, 65_536)
     print(f"Verified exact reference and {len(evidence_rows)} scoped cases on the worker path.")
 
 
