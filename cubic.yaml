@@ -1,0 +1,18 @@
+# yaml-language-server: $schema=https://cubic.dev/schema/cubic-repository-config.schema.json
+
+# Cubic AI review config. Files matching reviews.ignore.files are skipped by
+# cubic during PR review, so they do not spend reviewed-line quota.
+# All other settings are left at their defaults.
+version: 1
+
+reviews:
+  ignore:
+    files:
+      # Lockfile
+      - '**/package-lock.json'
+      # Bundled third-party license texts
+      - 'radiology-electron/licenses/**'
+      # Model data (tokenizer/config/graph dumps)
+      - 'radiology-electron/data/models/**'
+      # Visual-regression screenshot baselines
+      - 'radiology-electron/e2e/visual/__screenshots__/**'
