@@ -190,10 +190,28 @@ function checkAuthenticodeAvailability() {
 }
 
 function isMicrosoftPublisher(subject) {
-  // Retain quoted and escaped values as one token so that a comma inside a
-  // different attribute cannot introduce an apparent organization attribute.
-  const tokens = subject.match(/(?:[^,+"\\]|\\.|"(?:[^"\\]|\\.|"")*")+|[,+]/g);
-  return tokens?.join('') === subject && tokens.some((token) => /^O=(?:"Microsoft Corporation"|Microsoft Corporation)$/.test(token.trim()));
+  // Windows X.500 display strings quote whole values and double embedded
+  // quotes. Parse every attribute so malformed trailing data fails closed.
+  const attribute = /\s*([A-Za-z][A-Za-z0-9.]*)\s*=\s*("(?:[^"]|"")*"|[^,+"\s][^,+"]*?)\s*(?:([,+])|$)/gy;
+  let offset = 0;
+  let organizations = 0;
+  let microsoft = false;
+  while (offset < subject.length) {
+    attribute.lastIndex = offset;
+    const match = attribute.exec(subject);
+    if (!match) return false;
+    offset = attribute.lastIndex;
+    if (match[1].toUpperCase() === 'O') {
+      organizations++;
+      const value = match[2].startsWith('"')
+        ? match[2].slice(1, -1).replace(/""/g, '"')
+        : match[2].trim();
+      microsoft = value === 'Microsoft Corporation';
+    }
+    if (!match[3]) break;
+    if (offset === subject.length) return false;
+  }
+  return offset === subject.length && organizations === 1 && microsoft;
 }
 
 function signatureReason(result) {

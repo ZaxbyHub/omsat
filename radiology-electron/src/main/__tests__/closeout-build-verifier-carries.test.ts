@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 
 type Fault = 'timeout' | 'nonzero-marker' | 'embedded-marker' | 'enobufs' | 'eacces' | 'numeric' | 'hash-mismatch' | 'unknown-error' | 'spoof-o' | 'spoof-ou' | 'spoof-quoted';
 
-function exercise(fault: Fault, inherited = '', platform = 'win32') {
+function exercise(fault: Fault, inherited = '', platform = 'win32', subjectOverride?: string) {
   const script = path.resolve(process.cwd(), 'scripts', 'bundle-python.js');
   const source = readFileSync(script, 'utf8');
   const calls: Array<{ executable: string; options: {env: Record<string, string>} }> = [];
@@ -40,7 +40,7 @@ function exercise(fault: Fault, inherited = '', platform = 'win32') {
         fault === 'spoof-ou' ? 'OU=O=Microsoft Corporation, O=Example' :
         fault === 'spoof-quoted' ? 'CN="name, O=Microsoft Corporation, test", O=Example' :
           'CN=Microsoft Corporation, O=Microsoft Corporation';
-      return JSON.stringify({ status, subject });
+      return JSON.stringify({ status, subject: subjectOverride ?? subject });
     },
   };
   const fakeModule = { exports: {} };
@@ -96,6 +96,26 @@ describe('Windows verifier fail-closed carries', () => {
     expect(result.otherCommands[0]).toBe('python3 --version');
     expect(result.otherCommands[1]).toContain('-m venv');
     expect(result.calls).toEqual([]);
+  });
+
+  it.each([
+    'CN=Microsoft Corporation, O=Microsoft Corporation, C=US',
+    'CN="Microsoft Corporation, Software", O=Microsoft Corporation, C=US',
+    'CN="Software ""Publisher""", O="Microsoft Corporation", C=US',
+  ])('accepts a well-formed Microsoft subject: %s', (subject) => {
+    const result = exercise('spoof-o', '', 'win32', subject);
+    expect(result.fileError).toBe('');
+    expect(result.receipt.reason).toBe('verified');
+  });
+
+  it.each([
+    'CN="Unclosed, O=Microsoft Corporation',
+    'CN=Publisher, O=Microsoft Corporation,',
+    'CN=Publisher, O=Microsoft Corporation, O=Other',
+    'CN=Publisher, O=Microsoft Corporation, invalid',
+  ])('rejects a malformed or ambiguous subject: %s', (subject) => {
+    const result = exercise('spoof-o', '', 'win32', subject);
+    expect(result.fileError).toContain('publisher_rejected');
   });
 
   it.each([

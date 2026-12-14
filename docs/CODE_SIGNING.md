@@ -44,7 +44,8 @@ Python packages. Check the Windows PowerShell installation and its
 
 For each copied Visual C++ runtime DLL it checks, the bundler prints an
 `OMSAT_SIGNATURE_RECEIPT` JSON line with the file name, SHA-256, verification
-tool and result. Keep these lines with the build log. `verified` means the
+tool and result. The standard installer wrapper forwards successful receipts
+to its console so they can be kept with the build log. `verified` means the
 signature and Microsoft publisher checks passed for the recorded file.
 `signature_rejected` and `publisher_rejected` indicate completed checks that
 failed. `no_result` indicates that the verifier did not complete a usable

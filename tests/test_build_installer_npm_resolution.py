@@ -7,6 +7,7 @@ which/subprocess - no real npm spawn happens here.
 """
 
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
@@ -127,3 +128,37 @@ def test_resolve_npm_fallback_literal_when_path_lookup_fails(monkeypatch):
     mod = load_module()
     monkeypatch.setattr(mod.shutil, "which", lambda name: None)
     assert mod.resolve_npm() == "npm.cmd"
+
+
+def test_installer_wrapper_preserves_verified_receipts(monkeypatch, tmp_path, capsys):
+    mod = load_module()
+    prefix = "OMSAT_SIGNATURE_RECEIPT "
+    first = {"file": "msvcp140.dll", "sha256": "a" * 64,
+             "tool": "Get-AuthenticodeSignature", "reason": "verified"}
+    second = dict(first, file="msvcp140_1.dll", sha256="b" * 64)
+    first_line = prefix + json.dumps(first)
+    second_line = prefix + json.dumps(second)
+    stdout = "\r\n".join([
+        "raw npm progress",
+        first_line,
+        prefix + "{",
+        prefix + json.dumps(dict(first, file="C:/temp/msvcp140.dll")),
+        prefix + json.dumps(dict(first, reason="no_result")),
+        "unexpected " + first_line,
+        second_line,
+    ])
+    recorder = _Recorder(type("R", (), {"returncode": 0, "stdout": stdout, "stderr": ""})())
+    monkeypatch.setattr(mod.subprocess, "run", recorder.run)
+    monkeypatch.setattr(mod, "resolve_npm", lambda: "fixture-npm")
+    monkeypatch.setattr(mod, "OUTPUT_MANIFEST", tmp_path / "INSTALLER_MANIFEST.md")
+    monkeypatch.setattr(mod, "verify_installer", lambda: (True, "c" * 64, 100, 1, "fixture"))
+    monkeypatch.setattr(mod, "save_manifests", lambda *args: True)
+    monkeypatch.setattr(sys, "argv", [str(SCRIPT)])
+
+    assert mod.main() == 0
+    assert recorder.calls == [["fixture-npm", "run", "build:installer"]]
+    output = capsys.readouterr()
+    assert [line for line in output.out.splitlines() if line.startswith(prefix)] == [first_line, second_line]
+    assert "raw npm progress" not in output.out
+    assert "unexpected" not in output.out
+    assert output.err == ""
