@@ -13,6 +13,12 @@ interface BackendInfo {
 
 export type RecordingStatus = 'idle' | 'starting' | 'recording' | 'stopping';
 
+export interface HandoffReview {
+  sessionEpoch: number;
+  outcome: 'unreviewed' | 'ready' | 'quiet' | 'empty' | 'incomplete';
+  losses: Record<string, string>;
+}
+
 export interface RecorderNotice {
   // 'dropped': a window's audio was given up (backend stayed busy), so dictated
   // speech is missing from the transcript (issue #64: shown as an error).
@@ -64,6 +70,7 @@ interface AppState {
   // drops chunk results whose IPC resolved after the bump.
   sessionEpoch: number;
   transcriptRevision: number;
+  handoffReview: HandoffReview;
   discardRequest: DiscardRequest | null;
   clearArmed: boolean;
 
@@ -78,6 +85,7 @@ interface AppState {
    * drive, or null when the request is rejected. The in-flight latch is
    * released by the recorder's terminal writers (setRecording). */
   requestRecordToggle: () => 'start' | 'stop' | null;
+  requestStopRecording: () => boolean;
   setProcessingChunk: (processing: boolean) => void;
   setSettingsOpen: (open: boolean) => void;
   setHelpOpen: (open: boolean) => void;
@@ -150,6 +158,7 @@ export const useAppStore = create<AppState>()(
       recorderNotice: null,
       sessionEpoch: 0,
       transcriptRevision: 0,
+      handoffReview: { sessionEpoch: 0, outcome: 'unreviewed', losses: {} },
       discardRequest: null,
       clearArmed: false,
 
@@ -165,6 +174,9 @@ export const useAppStore = create<AppState>()(
           draftText: text === '' && state.transcript !== '' ? '' : state.draftText,
           sessionEpoch:
             text === '' && state.transcript !== '' ? state.sessionEpoch + 1 : state.sessionEpoch,
+          handoffReview: text === '' && state.transcript !== ''
+            ? { sessionEpoch: state.sessionEpoch + 1, outcome: 'unreviewed', losses: {} }
+            : state.handoffReview,
         })),
       // One space between word chunks; none before a chunk that opens with
       // punctuation or a line break rendered from a spoken command.
@@ -203,6 +215,11 @@ export const useAppStore = create<AppState>()(
         set({ ...invalidateDiscard(), recordingStatus: recording ? 'stopping' : 'starting' });
         return recording ? 'stop' : 'start';
       },
+      requestStopRecording: () => {
+        const state = get();
+        if (!state.isRecording || state.recordingStatus !== 'recording' || toggleInFlight) return false;
+        return get().requestRecordToggle() === 'stop';
+      },
       setProcessingChunk: (processing) =>
         set((state) => state.isProcessingChunk === processing ? state : ({ ...invalidateDiscard(), isProcessingChunk: processing })),
       setSettingsOpen: (open) =>
@@ -234,6 +251,7 @@ export const useAppStore = create<AppState>()(
           draftText: '',
           transcriptRevision: state.transcriptRevision + 1,
           sessionEpoch: state.sessionEpoch + 1,
+          handoffReview: { sessionEpoch: state.sessionEpoch + 1, outcome: 'unreviewed', losses: {} },
         })),
       requestClear: () => { get().requestDiscard(); },
       requestDiscard: (closeRequestId) => {

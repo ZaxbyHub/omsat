@@ -8,6 +8,7 @@ const nativeAcceptanceSpecs = [
   'src/main/__tests__/closeout-stop-ownership.test.ts',
   'src/main/__tests__/closeout-retake-hit.test.ts',
   'src/main/__tests__/closeout-append-selection.test.ts',
+  'src/main/__tests__/closeout-handoff-native.test.ts',
 ]
 
 export default defineConfig({
