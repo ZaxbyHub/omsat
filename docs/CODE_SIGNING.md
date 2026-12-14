@@ -34,6 +34,27 @@ This document outlines: why signing was deferred, the protections that hold
 without it, the env-driven flow to activate signing, and the certificate
 requirements.
 
+## Windows runtime build verification
+
+The Windows Python bundler checks that Windows PowerShell can run
+`Get-AuthenticodeSignature` before it replaces the staged runtime or installs
+Python packages. Check the Windows PowerShell installation and its
+`Microsoft.PowerShell.Security` module if the build reports
+`verifier_unavailable`.
+
+For each copied Visual C++ runtime DLL it checks, the bundler prints an
+`OMSAT_SIGNATURE_RECEIPT` JSON line with the file name, SHA-256, verification
+tool and result. Keep these lines with the build log. `verified` means the
+signature and Microsoft publisher checks passed for the recorded file.
+`signature_rejected` and `publisher_rejected` indicate completed checks that
+failed. `no_result` indicates that the verifier did not complete a usable
+check. `payload_changed` means the bundler could not confirm stable bytes
+across the check. All failures stop the build.
+
+The December 12 audit recorded a pip warning that `transformers==4.46.0`
+was yanked for a Python 3.8 compatibility problem. The bundler supports
+Python 3.10 through 3.13. The audit warning is recorded for dependency review.
+
 ## Why Signing Was Deferred
 
 ### Reasoning

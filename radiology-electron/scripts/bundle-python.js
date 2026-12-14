@@ -5,6 +5,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { createHash } = require('node:crypto');
 const { execSync, execFileSync, spawnSync } = require('child_process');
 const os = require('os');
 
@@ -131,6 +132,107 @@ function buildValidationEnv(windows, env = process.env) {
   };
 }
 
+const AUTHENTICODE_STATUSES = new Set([
+  'Valid', 'UnknownError', 'NotSigned', 'HashMismatch',
+  'NotTrusted', 'NotSupportedFileFormat', 'Incompatible',
+]);
+const VERIFIER_READY = 'OMSAT_VERIFIER_READY';
+const VERIFIER_UNAVAILABLE_EXIT = 78;
+const VERIFIER_UNAVAILABLE_CODES = new Set(['ENOENT', 'EACCES', 'EPERM']);
+const MAX_CRT_BYTES = 16 * 1024 * 1024;
+
+const AUTHENTICODE_SCRIPT = [
+  "$ErrorActionPreference = 'Stop'",
+  "$env:PSModulePath = Join-Path $PSHOME 'Modules'",
+  "try {",
+  "  Import-Module Microsoft.PowerShell.Security -ErrorAction Stop",
+  "  $verifier = Get-Command 'Microsoft.PowerShell.Security\\Get-AuthenticodeSignature' -CommandType Cmdlet -ErrorAction Stop",
+  `} catch { exit ${VERIFIER_UNAVAILABLE_EXIT} }`,
+  "$probe = -not $env:OMSAT_SIGCHECK",
+  "$target = if ($probe) { Join-Path $PSHOME 'powershell.exe' } else { $env:OMSAT_SIGCHECK }",
+  "$s = & $verifier -LiteralPath $target -ErrorAction Stop",
+  "if ($s -isnot [System.Management.Automation.Signature]) { exit 1 }",
+  "$status = [string]$s.Status",
+  "if ($probe) {",
+  `  if ($status -cnotin @(${[...AUTHENTICODE_STATUSES].map((status) => `'${status}'`).join(',')})) { exit 1 }`,
+  `  '${VERIFIER_READY}'`,
+  "} else {",
+  "  @{ status = $status; subject = [string]$s.SignerCertificate.Subject } | ConvertTo-Json -Compress",
+  "}",
+].join('\n');
+
+function runAuthenticode(file) {
+  const env = buildValidationEnv(true);
+  if (file) env.OMSAT_SIGCHECK = file;
+  const executable = path.join(env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  try {
+    const output = execFileSync(executable, [
+      '-NoProfile', '-NonInteractive', '-Command', AUTHENTICODE_SCRIPT,
+    ], {
+      encoding: 'utf8',
+      windowsHide: true,
+      env,
+      timeout: 30000,
+      maxBuffer: 8192,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    return { output: output.trim() };
+  } catch (error) {
+    const unavailable = error.status === VERIFIER_UNAVAILABLE_EXIT || VERIFIER_UNAVAILABLE_CODES.has(error.code);
+    return { reason: unavailable ? 'verifier_unavailable' : 'no_result' };
+  }
+}
+
+function checkAuthenticodeAvailability() {
+  if (runAuthenticode().output !== VERIFIER_READY) {
+    throw new Error('verifier_unavailable: Windows PowerShell could not complete Get-AuthenticodeSignature. Check that Windows PowerShell and its Microsoft.PowerShell.Security module are available.');
+  }
+}
+
+function isMicrosoftPublisher(subject) {
+  // Retain quoted and escaped values as one token so that a comma inside a
+  // different attribute cannot introduce an apparent organization attribute.
+  const tokens = subject.match(/(?:[^,+"\\]|\\.|"(?:[^"\\]|\\.|"")*")+|[,+]/g);
+  return tokens?.join('') === subject && tokens.some((token) => /^O=(?:"Microsoft Corporation"|Microsoft Corporation)$/.test(token.trim()));
+}
+
+function signatureReason(result) {
+  if (result.reason) return result.reason;
+  let parsed;
+  try {
+    parsed = JSON.parse(result.output);
+  } catch {
+    return 'no_result';
+  }
+  if (!AUTHENTICODE_STATUSES.has(parsed?.status)) return 'no_result';
+  if (parsed.status === 'UnknownError') return 'no_result';
+  if (parsed.status !== 'Valid') return 'signature_rejected';
+  if (typeof parsed.subject !== 'string' || !parsed.subject.trim()) return 'no_result';
+  return isMicrosoftPublisher(parsed.subject) ? 'verified' : 'publisher_rejected';
+}
+
+function hashCrt(file) {
+  if (fs.statSync(file).size > MAX_CRT_BYTES) {
+    throw new Error('CRT file exceeds the verification size limit');
+  }
+  return createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+}
+
+function verifyMicrosoftSignature(file) {
+  const name = path.basename(file);
+  const sha256 = hashCrt(file);
+  let reason = signatureReason(runAuthenticode(file));
+  try {
+    if (hashCrt(file) !== sha256) reason = 'payload_changed';
+  } catch {
+    reason = 'payload_changed';
+  }
+  console.log(`OMSAT_SIGNATURE_RECEIPT ${JSON.stringify({ file: name, sha256, tool: 'Get-AuthenticodeSignature', reason })}`);
+  if (reason !== 'verified') {
+    throw new Error(`${reason}: ${name} did not pass Microsoft Authenticode verification`);
+  }
+}
+
 /** Modules the "before" census imported that the "after" census did not. */
 function compareCensus(before, after) {
   const afterOk = new Set(after.ok);
@@ -227,6 +329,7 @@ try {
 
   const projectRoot = path.resolve(__dirname, '..');
   const venvDir = path.join(projectRoot, 'python-runtime');
+  if (isWindows) checkAuthenticodeAvailability();
   const pythonExecutable = getPythonExecutable();
 
   // Pre-flight: load and validate the DLL manifest BEFORE destroying anything.
@@ -407,13 +510,7 @@ try {
       const dst = path.join(scriptsDir, name);
       fs.copyFileSync(path.join(crtDir, name), dst);
       vcRuntime.assertX64Pe(dst);
-      const signer = execFileSync('powershell.exe', [
-        '-NoProfile', '-NonInteractive', '-Command',
-        '$s = Get-AuthenticodeSignature -LiteralPath $env:OMSAT_SIGCHECK; if ($s.Status -eq "Valid") { $s.SignerCertificate.Subject } else { "INVALID:" + $s.Status }',
-      ], { encoding: 'utf8', windowsHide: true, env: { ...process.env, OMSAT_SIGCHECK: dst } }).trim();
-      if (!/O=Microsoft Corporation/.test(signer)) {
-        throw new Error(`${name} from ${crtDir} is not validly signed by Microsoft (${signer})`);
-      }
+      verifyMicrosoftSignature(dst);
       logSuccess(`Copied ${name} (Microsoft-signed) from ${crtDir}`);
     }
     const unbundled = vcRuntime.findUnbundledVcRuntimeImports(venvDir);
