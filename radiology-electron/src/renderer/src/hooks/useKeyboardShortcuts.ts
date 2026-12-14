@@ -1,5 +1,22 @@
 import { useEffect } from 'react';
 import { useAppStore } from '../stores/appStore';
+import { routeAppShortcut } from '../ui';
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (target instanceof Element &&
+      !!target.closest('input, textarea, select, [role="textbox"]')) return true;
+  if (!(target instanceof Element)) return false;
+  const editingHost = target.closest('[contenteditable]');
+  const declaredEditable = editingHost?.getAttribute('contenteditable')?.toLowerCase();
+  return declaredEditable === '' || declaredEditable === 'true' || declaredEditable === 'plaintext-only' ||
+    (target instanceof HTMLElement && target.isContentEditable);
+}
+
+function preservesSpaceActivation(target: EventTarget | null): boolean {
+  return target instanceof Element && !!target.closest(
+    'button, [role="button"], a[href]'
+  );
+}
 
 export function useKeyboardShortcuts() {
   const {
@@ -13,54 +30,50 @@ export function useKeyboardShortcuts() {
   } = useAppStore();
 
   useEffect(() => {
-    // A shortcut whose target is (or sits inside) a button belongs to that
-    // button: Space must activate the focused control, not toggle recording,
-    // and the same confusion applies to the other activator keys
-    // (issue #18, F-065).
-    const targetIsButton = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      return !!target && typeof target.closest === 'function' && !!target.closest('button');
-    };
-
     const handleKeyDown = (e: KeyboardEvent) => {
-      // Ignore if in an input field
-      if (e.target instanceof HTMLInputElement ||
-          e.target instanceof HTMLTextAreaElement ||
-          e.target instanceof HTMLSelectElement) {
+      // Composition and widgets that already own the event keep their native behavior.
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || isEditableTarget(e.target)) return;
+
+      if (e.code === 'Escape') {
+        // Escape stops active recording; idle Escape never discards a session.
+        if (isRecording) {
+          e.preventDefault();
+          if (!e.repeat) window.dispatchEvent(new CustomEvent('toggle-recording'));
+        }
         return;
       }
 
-      // Space: Toggle recording
-      if (e.code === 'Space' && !e.repeat) {
-        if (targetIsButton(e)) return;
+      if (e.code === 'Space') {
+        // Modified Space belongs to the platform or the focused control.
+        if (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+        // Keep native activation, link scrolling, and form behavior. Outside those
+        // controls Space retains its app meaning, but never reaches through a modal.
+        if (preservesSpaceActivation(e.target)) return;
+        if (routeAppShortcut('recording', e)) return;
         e.preventDefault();
-        window.dispatchEvent(new CustomEvent('toggle-recording'));
+        if (!e.repeat) window.dispatchEvent(new CustomEvent('toggle-recording'));
+        return;
       }
 
-      // Escape stops active recording; idle Escape never discards a session.
-      if (e.code === 'Escape') {
-        if (isRecording) { e.preventDefault(); if (!e.repeat) window.dispatchEvent(new CustomEvent('toggle-recording')); }
+      if (e.code === 'F2') {
+        if (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+        if (routeAppShortcut('training', e)) return;
+        e.preventDefault();
+        if (!e.repeat) setTrainingModeEnabled(!trainingModeEnabled);
+        return;
       }
 
-      // F2: Toggle training mode
-      if (e.code === 'F2' && !e.repeat) {
-        if (targetIsButton(e)) return;
+      if (e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && e.code === 'Comma') {
+        if (routeAppShortcut('settings', e)) return;
         e.preventDefault();
-        setTrainingModeEnabled(!trainingModeEnabled);
+        if (!e.repeat) setSettingsOpen(!settingsOpen);
+        return;
       }
 
-      // Ctrl+,: Toggle settings panel
-      if (e.ctrlKey && e.code === 'Comma' && !e.repeat) {
-        if (targetIsButton(e)) return;
+      if (e.code === 'Slash' && e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        if (routeAppShortcut('help', e)) return;
         e.preventDefault();
-        setSettingsOpen(!settingsOpen);
-      }
-
-      // ?: Toggle keyboard help overlay
-      if (e.code === 'Slash' && e.shiftKey && !e.repeat) {
-        if (targetIsButton(e)) return;
-        e.preventDefault();
-        setHelpOpen(!helpOpen);
+        if (!e.repeat) setHelpOpen(!helpOpen);
       }
     };
 

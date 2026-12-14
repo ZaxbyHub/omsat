@@ -36,9 +36,14 @@ Upstream may want these fixes too; when re-vendoring, re-apply or drop an entry 
 - Review: C20.
 
 ### `src/ui/overlayStack.ts`
-- What: a non-dismissible overlay no longer calls `preventDefault()` on an Escape that has `isComposing` set. Tooltips join the stack (`registerTooltip`): while an overlay is registered, an Escape (not ending an IME composition) with a shown tooltip inside the TOPMOST live overlay panel (the first panel in stack order that is modal, dismissible or holds the target, the routing loop's own predicate) dismisses that tooltip and is consumed; a tooltip inside a covered lower dialog does not swallow the Escape, so the top dialog closes in one press; the next Escape reaches the overlay as before. Registering a tooltip does not install the listener, so with no overlay open the Tooltip's own document listener still handles Escape.
-- Why: the Escape that cancels an IME composition must keep its default action; propagation is still stopped. The stack's capture-phase listener consumed Escape before a hover-only tooltip inside a dialog could see it, so closing the dialog was the only way to dismiss the tooltip (WCAG 1.4.13 dismiss-first).
-- Review: C5; #64 P3.
+- What: a non-dismissible overlay no longer calls `preventDefault()` on an Escape that has `isComposing` set. Tooltips join the stack (`registerTooltip`): while an overlay is registered, an Escape (not ending an IME composition) with a shown tooltip inside the TOPMOST live overlay panel (the first panel in stack order that is modal, dismissible or holds the target, the routing loop's own predicate) dismisses that tooltip and is consumed; a tooltip inside a covered lower dialog does not swallow the Escape, so the top dialog closes in one press; the next Escape reaches the overlay as before. Registering a tooltip does not install the listener, so with no overlay open the Tooltip's own document listener still handles Escape. The stack also exports `routeAppShortcut`, which lets app shortcuts run only when no live overlay owns the keyboard event.
+- Why: the Escape that cancels an IME composition must keep its default action; propagation is still stopped. The stack's capture-phase listener consumed Escape before a hover-only tooltip inside a dialog could see it, so closing the dialog was the only way to dismiss the tooltip (WCAG 1.4.13 dismiss-first). App shortcuts must not trigger through an open overlay.
+- Review: C5, #64 P3, #96.
+
+### `src/ui/index.ts`
+- What: exports `routeAppShortcut` from the Lumen UI barrel.
+- Why: app keyboard shortcuts must use the barrel-only UI import path while respecting overlay ownership.
+- Review: #95, #96, PR #111.
 
 ### `src/ui/Forms.tsx`
 - What: Field treats a 0 help/error as present (text, `aria-describedby`, `aria-invalid`); PasswordInput passes `disabled` to its reveal toggle.
@@ -51,9 +56,9 @@ Upstream may want these fixes too; when re-vendoring, re-apply or drop an entry 
 - Review: C16, C17.
 
 ### `src/ui/Overlays.tsx`
-- What: `FOCUSABLE` excludes `input[type=hidden]` in every arm, including one carrying a `tabindex`; the focus fallback after a dialog closes without a live opener picks `stackOrder(remaining)[0]`; a shown Tooltip also dismisses on Escape pressed anywhere in the document (when not already default-prevented and not ending an IME composition). A shown Tooltip registers with the overlay stack (`registerTooltip`), so inside an open dialog its Escape dismisses it before the dialog. The `end` placement flips to the trigger's start side when the bubble would overflow the viewport's right edge and the start side overflows less (`computeTooltipSide`, class `ui-tooltip--start`); while shown, a window `resize` re-measures the flip / shift (listener removed on hide / unmount). In the overlay stack only tooltips inside the topmost live panel are dismissed first, so a tooltip in a covered lower dialog does not swallow the Escape that closes the dialog above it.
-- Why: a hidden input broke the Tab trap edge; the last dialog in DOM order is not the topmost (the boot layer outranks it); a hover-only tooltip could not be dismissed with focus outside it, or at all inside a dialog (WCAG 1.4.13); an `end` tooltip on a control near the right edge was clipped off-screen.
-- Review: C12, C13, C14; #64 P1, P3.
+- What: `FOCUSABLE` excludes `input[type=hidden]` in every arm, including one carrying a `tabindex`; the focus fallback after a dialog closes without a live opener picks `stackOrder(remaining)[0]`; a shown Tooltip also dismisses on Escape pressed anywhere in the document (when not already default-prevented and not ending an IME composition). A shown Tooltip registers with the overlay stack (`registerTooltip`), so inside an open dialog its Escape dismisses it before the dialog. The `end` placement flips to the trigger's start side when the bubble would overflow the viewport's right edge and the start side overflows less (`computeTooltipSide`, class `ui-tooltip--start`); while shown, a window `resize` re-measures the flip / shift (listener removed on hide / unmount). In the overlay stack only tooltips inside the topmost live panel are dismissed first, so a tooltip in a covered lower dialog does not swallow the Escape that closes the dialog above it. Dialog registers its optional `closeShortcut` and `shortcutOpener` with the overlay stack.
+- Why: a hidden input broke the Tab trap edge; the last dialog in DOM order is not the topmost (the boot layer outranks it); a hover-only tooltip could not be dismissed with focus outside it, or at all inside a dialog (WCAG 1.4.13); an `end` tooltip on a control near the right edge was clipped off-screen. The top dialog can close on its matching shortcut and return focus to the saved opener.
+- Review: C12, C13, C14; #64 P1, P3; #96.
 
 ### `src/ui/tooltip-position.ts`
 - What: added `computeTooltipSide(tip, trigger, side, viewportWidth, margin)`, which keeps `end` when the bubble fits and returns `start` only when the start side overflows strictly less.

@@ -64,6 +64,8 @@
 - **Audio visualizer:** Live input-level strip just above the record button
 - **Status bar:** Runtime and model names on the left, Ready/Initializing indicator on the right
 
+In a small or magnified window, scroll the working area to reach transcript actions. The recording control stays within reach, and the draft preview scrolls separately when it grows.
+
 ### Status Indicators
 
 | What you see | Meaning | Action |
@@ -275,7 +277,7 @@ Capture always runs at a fixed 16 kHz; there is no sample-rate setting.
 
 ## Keyboard Shortcuts
 
-OMSAT-C defines five application shortcuts. They are disabled while you are typing in a text field (such as the transcript), and when a button has focus, `Space` activates that button instead of toggling recording.
+Text fields keep their native editing keys. When a button has focus, `Space` activates it. `F2`, `Ctrl + ,`, and `?` work from ordinary buttons and yield to focused text fields. An open dialog owns shortcuts. Use `Ctrl + ,` to close Settings or `?` to close Keyboard Help, and focus returns to the control that opened the dialog.
 
 ### Application Shortcuts
 

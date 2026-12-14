@@ -14,7 +14,13 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { cx, mergeIds } from './cx';
-import { registerOverlay, registerTooltip, settleEscape, stackOrder } from './overlayStack';
+import {
+  registerOverlay,
+  registerTooltip,
+  settleEscape,
+  stackOrder,
+  type OverlayCloseShortcut,
+} from './overlayStack';
 import { computeTooltipShift, computeTooltipSide } from './tooltip-position';
 
 const FOCUSABLE =
@@ -63,6 +69,8 @@ interface DialogBaseProps {
    * outside must not skip setup).
    */
   closeOnBackdrop?: boolean;
+  /** App shortcut that closes this dialog through its normal onClose path. */
+  closeShortcut?: OverlayCloseShortcut;
 }
 
 /**
@@ -168,6 +176,7 @@ export function Dialog<D extends boolean = true>(props: DialogProps<D>) {
     testId,
     describedBy,
     closeOnBackdrop = true,
+    closeShortcut,
   } = props;
   const dismissible: boolean = props.dismissible ?? true;
   const titleId = useId();
@@ -183,6 +192,8 @@ export function Dialog<D extends boolean = true>(props: DialogProps<D>) {
   dismissibleRef.current = dismissible;
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const closeShortcutRef = useRef(closeShortcut);
+  closeShortcutRef.current = closeShortcut;
 
   useEffect(() => {
     if (!open) return undefined;
@@ -284,6 +295,8 @@ export function Dialog<D extends boolean = true>(props: DialogProps<D>) {
       isModal: () => modalRef.current,
       isDismissible: () => dismissibleRef.current,
       close: () => onCloseRef.current?.(),
+      closeShortcut: () => closeShortcutRef.current,
+      shortcutOpener: () => returnRef.current,
     });
   }, [open]);
 

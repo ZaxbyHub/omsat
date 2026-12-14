@@ -1,0 +1,251 @@
+/* Allow a long draft to make the working area scroll even at the native
+ * minimum window, while retaining the full-width desktop controls. */
+@media (max-height: 550px) {
+  [data-omsat-layout="shell"] [data-omsat-layout="workspace"] {
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
+
+  [data-omsat-layout="workspace"] .omsat-transcription-card {
+    min-height: min-content;
+  }
+
+  .omsat-transcription-card .omsat-transcript-editor {
+    min-height: 7rem;
+  }
+}
+
+.omsat-transcription-card .omsat-draft {
+  max-height: 5rem;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.omsat-draft .omsat-draft-text {
+  overflow-wrap: anywhere;
+}
+
+/*
+ * At high browser zoom the CSS viewport can be smaller than the native window.
+ * Reserve a separate row for the record control and let the working area scroll.
+ */
+@media (max-width: 520px), (max-height: 420px) {
+  [data-omsat-layout="shell"].grid {
+    grid-template-rows: auto minmax(0, 1fr) auto auto;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* Portaled notices keep their own scrollable column while present. A toast
+   * at 200% can otherwise cover the editor despite its full layout height. */
+  body:has([data-omsat-layout="shell"]) {
+    --omsat-notice-column: clamp(7.5rem, 35vw, 10rem);
+  }
+
+  body:has(.ui-toast-viewport .ui-toast) [data-omsat-layout="shell"].grid {
+    grid-template-columns: minmax(0, 1fr) var(--omsat-notice-column);
+  }
+
+  [data-omsat-layout="shell"] > :is([data-omsat-layout="header"], [data-omsat-layout="recording-control"], [data-omsat-layout="footer"]) {
+    grid-column: 1 / -1;
+  }
+
+  [data-omsat-layout="shell"] > [data-omsat-layout="workspace"] {
+    grid-column: 1;
+  }
+
+  body:has([data-omsat-layout="shell"]) .ui-toast-viewport {
+    inset-block: 2.625rem 5.75rem;
+    inset-inline-end: 0.25rem;
+    width: calc(var(--omsat-notice-column) - 0.5rem);
+    max-block-size: none;
+  }
+
+
+  /* Keep the same gutter for portaled dialogs while notifications are visible.
+   * The backdrop still covers the window and visible notices stay interactive. */
+  body:has([data-omsat-layout="shell"]):has(.ui-toast-viewport .ui-toast) > .ui-dialog__backdrop {
+    padding-inline-end: var(--omsat-notice-column);
+  }
+
+  body:has([data-omsat-layout="shell"]) .ui-toast .ui-banner {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: var(--space-1);
+    padding: var(--space-1) var(--space-2);
+  }
+
+  body:has([data-omsat-layout="shell"]) .ui-toast .ui-banner__body {
+    grid-row: 2;
+    grid-column: 1 / -1;
+  }
+
+  body:has([data-omsat-layout="shell"]) .ui-toast .ui-banner__action {
+    grid-row: 1;
+    grid-column: 2;
+  }
+
+  [data-omsat-layout="shell"] [data-omsat-layout="header"] {
+    padding: 2px 4px;
+  }
+
+  [data-omsat-layout="header"] > div {
+    min-width: 0;
+    padding: 2px 6px;
+  }
+
+  [data-omsat-layout="header"] > div > div:first-child {
+    min-width: 0;
+  }
+
+  [data-omsat-layout="header"] > div > div:first-child > div {
+    width: 24px;
+    height: 24px;
+  }
+
+  [data-omsat-layout="shell"] [data-omsat-layout="workspace"] {
+    overflow-x: hidden;
+    overflow-y: auto;
+    padding: 4px;
+    overscroll-behavior: contain;
+  }
+
+  /* Training replaces the transcript while mounted. Let both Training panes
+   * flow vertically inside the workspace even when a notice reserves a column. */
+  [data-omsat-layout="workspace"] > [data-omsat-layout="transcript-host"][aria-hidden="true"] {
+    display: none;
+  }
+
+  [data-omsat-layout="workspace"] > .omsat-training {
+    position: static;
+    flex-direction: column;
+    height: auto;
+    overflow-wrap: anywhere;
+  }
+
+  .omsat-training .omsat-training-main,
+  .omsat-training .omsat-training-rule-list {
+    flex: none;
+  }
+
+  .omsat-training .omsat-training-main {
+    padding-bottom: 0;
+  }
+
+  .omsat-training .omsat-training-header {
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+
+  .omsat-training .omsat-training-transcript {
+    max-height: 40vh;
+  }
+
+  .omsat-training .omsat-training-words {
+    min-height: 0;
+  }
+
+  .omsat-training .omsat-training-corrections {
+    width: auto;
+    border-left: 0;
+    border-top: 1px solid var(--border-subtle);
+    overflow-y: visible;
+  }
+
+  [data-omsat-layout="transcript-host"],
+  [data-omsat-layout="shell"] .omsat-transcription {
+    height: auto;
+    min-width: 0;
+  }
+
+  [data-omsat-layout="shell"] .omsat-transcription {
+    padding: 0;
+  }
+
+  [data-omsat-layout="shell"] .omsat-transcription-card {
+    flex: none;
+    min-width: 0;
+    padding: 4px;
+  }
+
+  [data-omsat-layout="shell"] .omsat-transcript-actions {
+    position: static;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+  }
+
+  .omsat-transcription-card .omsat-transcript-editor {
+    flex: none;
+    height: 7rem;
+    min-height: 7rem;
+    margin-top: 4px;
+    overflow: hidden;
+  }
+
+  .omsat-transcript-meta,
+  .omsat-transcript-meta > div {
+    flex-wrap: wrap;
+  }
+
+  .omsat-transcript-meta {
+    gap: 4px;
+    margin-top: 4px;
+    padding-top: 4px;
+  }
+
+  .omsat-new-session {
+    margin-top: 4px;
+  }
+
+  [data-omsat-layout="shell"] [data-omsat-layout="visualizer"] {
+    display: none;
+  }
+
+  [data-omsat-layout="shell"] [data-omsat-layout="recording-control"] {
+    position: relative;
+    grid-row: 3;
+    bottom: auto;
+    left: auto;
+    transform: none;
+    min-height: 48px;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    background: var(--bg-canvas);
+  }
+
+  [data-omsat-layout="recording-control"] .omsat-record-button {
+    width: 44px;
+    height: 44px;
+  }
+
+  [data-omsat-layout="recording-control"] .omsat-record-button svg {
+    width: 24px;
+    height: 24px;
+  }
+
+  [data-omsat-layout="shell"] [data-omsat-layout="footer"] {
+    grid-row: 4;
+    min-width: 0;
+  }
+
+  [data-omsat-layout="footer"] > div {
+    height: auto;
+    min-height: 24px;
+    padding: 2px 6px;
+  }
+
+  [data-omsat-layout="footer"] [role="status"] > div {
+    min-width: 0;
+    flex-shrink: 1;
+    gap: 6px;
+    overflow: hidden;
+  }
+
+  [data-omsat-layout="footer"] [role="status"] > div > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}

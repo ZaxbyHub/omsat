@@ -1,4 +1,4 @@
-/* VENDORED-FROM trainingapp@ce6b7c6 */
+/* VENDORED-FROM trainingapp@ce6b7c6 (patched: see PATCHES.md) */
 /**
  * Lumen UI primitives, vendored from trainingapp. Importing this module also loads the
  * component stylesheet; the design tokens themselves come from styles/lumen-tokens.css.
@@ -51,3 +51,4 @@ export {
 export { ToastProvider, useToast, type ToastContextValue, type ToastTone } from './Toast';
 export { Dialog, Tooltip, type DialogProps, type TooltipProps } from './Overlays';
 export { Tabs, type TabItem, type TabsProps } from './Tabs';
+export { routeAppShortcut } from './overlayStack';

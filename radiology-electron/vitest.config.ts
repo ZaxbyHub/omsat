@@ -9,6 +9,10 @@ const nativeAcceptanceSpecs = [
   'src/main/__tests__/closeout-retake-hit.test.ts',
   'src/main/__tests__/closeout-append-selection.test.ts',
   'src/main/__tests__/closeout-handoff-native.test.ts',
+  'src/main/__tests__/closeout-zoom-reflow.test.ts',
+  'src/main/__tests__/closeout-preview-reflow.test.ts',
+  'src/main/__tests__/closeout-discard-contrast.test.ts',
+  'src/main/__tests__/closeout-reflow-viewport.test.ts',
 ]
 
 export default defineConfig({
