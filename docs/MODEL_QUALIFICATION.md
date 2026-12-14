@@ -1,0 +1,17 @@
+# Bundled MedASR qualification
+
+The Windows real-model CI job verifies the shipped INT8 model and its exact public smoke recording, then invokes `radiology-electron/scripts/run-model-qualification.ps1`. The latter captures the same finite synthetic evaluation audio through the worker protocol and the Electron recording workflow. Electron uses a file-backed device and a fresh profile per case. It records editor output after Stop. The direct worker records both sides of its formatting boundary. Each path verifies the started backend, effective settings, model bytes, input hashes and output artifact identity.
+
+## Fixtures and comparisons
+
+`radiology-electron/python/closeout_fixtures/manifest.json` describes four tuning fixtures and 15 evaluation fixtures. These are invented snippets synthesized with Microsoft David and Zira using System.Speech at 16 kHz mono PCM. The manifest records each wave digest, source family, contrast reference, voice, pace and condition. Clean and noisy siblings remain in the same split. The noise generator adds deterministic bounded integer noise. Quiet endings lower the volume of the last third of a second. The boundary fixture places the labeled onsets of *diaphragm* and *contour* before and after the 19-second keep boundary. The direct report assigns those markers to the output of the kept windows. Measurements on the frozen corpus apply to these fixtures, voices, settings and routes.
+
+The runner compares unchanged input with 200 ms leading and 300 ms trailing context. It logs the scheduled windows and keep ranges, onset and ending text, separately classified meaning and structure errors, absolute overlap marker positions, timings and configuration hashes. A candidate can be eligible for further review only with an exact-match gain and no new classified regression. Ties, missing results, invalid splits and semantic regressions preserve the unchanged baseline. The runner never applies a candidate setting to the app.
+
+## Running the gates
+
+- Run the four published offline pytest acceptance commands from `radiology-electron/python`. The default test run exercises the oracle, evidence validation, endpoints and promotion rules with controlled fixtures. Named runtime qualification requires `OMSAT_REQUIRE_CLOSEOUT_REAL_CAPTURE=1` and verified live receipts.
+- On an isolated Windows validation runner, install the locked app and runtime dependencies, provision the model according to [the model manifest](../models/MODEL_MANIFEST.md), and set the public reference WAV from the same revision as the CI cache. The hosted command uses the renderer capture fixture from this checkout and the exact WAV and model used in the existing smoke.
+- The hosted workflow records the exact smoke independently and enables the whole fixed case matrix. Run the real qualification locally only under the host's bounded test runner. The local command accepts `-ReferenceAudio`, keeps its capture scratch in one owned directory, and preserves a bounded summary in `radiology-electron/test-results/model-qualification`.
+
+The reviewed observation baseline is a per-case error ledger. When an existing baseline error changes, review the affected native and worker capture before refreshing that ledger. A first inventory from an unchanged configuration cannot qualify a candidate. New errors relative to the reviewed ledger fail CI and name the affected cases. Qualification fixtures and helpers are excluded from installed Python resources.
