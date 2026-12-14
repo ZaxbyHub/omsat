@@ -122,3 +122,83 @@ def test_capture_path_outside_artifact_root_is_rejected(tmp_path):
 
     with pytest.raises(ValueError, match="artifact_root"):
         qualify(manifest, artifact_root=root)
+
+
+def _real_pair_fixture(root):
+    from closeout_capture_evidence import _artifact_pairs
+
+    manifest = _artifact_fixture(root)
+    manifest["expected_case_rows"] = manifest["expected_case_rows"][:2]
+    for route, app, worker in (("worker", 31000, 31001), ("electron", 41000, 41001)):
+        receipt = manifest[route + "_receipt"]
+        receipt.update(app_ticks="100", worker_ticks="101")
+        rows = []
+        for i, case in enumerate(manifest["expected_case_rows"]):
+            row = {"case_id": case["case_id"], "case_sha256": case["case_sha256"],
+                   "app_pid": app if route == "worker" else app + i * 2,
+                   "worker_pid": worker if route == "worker" else worker + i * 2,
+                   "app_ticks": str(100 + (0 if route == "worker" else i * 2)),
+                   "worker_ticks": str(101 + (0 if route == "worker" else i * 2))}
+            if route == "worker":
+                row.update(raw_text="text", processed_text="text", raw_window_texts=["text"], processed_window_texts=["text"])
+            else:
+                row.update(expected_text="text", editor_text="text")
+                data = json.dumps(row).encode()
+                name = f"case-{i}.json"
+                (root / name).write_bytes(data)
+                row.update(capture_path=name, capture_sha256=hashlib.sha256(data).hexdigest())
+            row["status"] = "passed"
+            rows.append(row)
+        receipt["case_rows"] = rows
+        _bind_route(root, receipt)
+    return manifest, _artifact_pairs
+
+
+def _bind_route(root, receipt):
+    data = json.dumps({"run_id": receipt["run_id"], "path": receipt["path"], "case_rows": receipt["case_rows"]}).encode()
+    (root / receipt["capture_path"]).write_bytes(data)
+    receipt["capture_sha256"] = hashlib.sha256(data).hexdigest()
+
+
+def _bind_case(root, receipt, row):
+    data = json.dumps({k: v for k, v in row.items() if k not in {"status", "capture_path", "capture_sha256"}}).encode()
+    (root / row["capture_path"]).write_bytes(data)
+    row["capture_sha256"] = hashlib.sha256(data).hexdigest()
+    _bind_route(root, receipt)
+
+
+def test_real_process_identity_allows_reused_pid_but_rejects_same_lifetime(tmp_path):
+    manifest, verify = _real_pair_fixture(tmp_path)
+    electron = manifest["electron_receipt"]
+    first, second = electron["case_rows"]
+    second["app_pid"] = first["app_pid"]
+    _bind_case(tmp_path, electron, second)
+    verify(manifest, tmp_path, real=True)
+    second["app_ticks"] = first["app_ticks"]
+    _bind_case(tmp_path, electron, second)
+    with pytest.raises(ValueError, match="identities must be distinct"):
+        verify(manifest, tmp_path, real=True)
+
+
+@pytest.mark.parametrize("mutation", ["cross_route", "missing", "invalid", "first_link", "tampered"])
+def test_real_process_identity_rejects_invalid_evidence(tmp_path, mutation):
+    manifest, verify = _real_pair_fixture(tmp_path)
+    electron, worker = manifest["electron_receipt"], manifest["worker_receipt"]
+    row = electron["case_rows"][1]
+    if mutation == "cross_route":
+        row["app_pid"], row["app_ticks"] = worker["app_pid"], worker["app_ticks"]
+    elif mutation == "missing":
+        del row["app_ticks"]
+    elif mutation == "invalid":
+        row["app_ticks"] = "0001"
+    elif mutation == "first_link":
+        electron["app_ticks"] = "999"
+    else:
+        row["app_ticks"] = "999"
+        _bind_route(tmp_path, electron)
+        with pytest.raises(ValueError, match="bound to its capture bytes"):
+            verify(manifest, tmp_path, real=True)
+        return
+    _bind_case(tmp_path, electron, row)
+    with pytest.raises(ValueError):
+        verify(manifest, tmp_path, real=True)

@@ -81,18 +81,19 @@ const observer = [
   'spec = importlib.util.spec_from_file_location("cleanup", sys.argv[4])',
   'cleanup = importlib.util.module_from_spec(spec)',
   'spec.loader.exec_module(cleanup)',
+  'app_ticks = cleanup.observe(owner.pid)',
   'ticks = cleanup.observe(worker.pid)',
   'assert worker.is_running() and worker.create_time() in ((ticks - 116444736000000000) / 10000000.0, ticks / 10000000.0 - 11644473600.0)',
-  'print(json.dumps({"pid": worker.pid, "created": worker.create_time(), "ticks": str(ticks), "env": {k: env.get(k) for k in keys}}))',
+  'print(json.dumps({"app_ticks": str(app_ticks), "pid": worker.pid, "created": worker.create_time(), "ticks": str(ticks), "env": {k: env.get(k) for k in keys}}))',
 ].join('\n');
 async function inspect(session: Session, appDir: string, python: string) {
   const appIdentity = await session.app.evaluate(({ app }) => ({ pid: process.pid, profile: app.getPath('userData') }));
   const launchedPid = session.app.process().pid;
   if (!Number.isSafeInteger(launchedPid) || realpathSync(appIdentity.profile).toLowerCase() !== realpathSync(session.profile).toLowerCase()) throw new Error('Electron process/profile mismatch');
   const { stdout } = await execFileAsync(python, ['-I', '-B', '-c', observer, String(appIdentity.pid), appDir, String(launchedPid), join(appDir, 'python', 'closeout_model_cleanup.py')], { timeout: 5000, maxBuffer: 4096, windowsHide: true });
-  const worker = JSON.parse(stdout) as { pid: number; created: number; ticks: string; env: Record<string, string | null> };
-  if (!Number.isSafeInteger(worker.pid) || worker.pid <= 0 || !Number.isFinite(worker.created) || !/^[0-9]{1,20}$/.test(worker.ticks)) throw new Error('Invalid worker identity');
-  return { appPid: appIdentity.pid, worker };
+  const worker = JSON.parse(stdout) as { app_ticks: string; pid: number; created: number; ticks: string; env: Record<string, string | null> };
+  if (!/^[1-9][0-9]{0,19}$/.test(worker.app_ticks) || !Number.isSafeInteger(worker.pid) || worker.pid <= 0 || !Number.isFinite(worker.created) || !/^[0-9]{1,20}$/.test(worker.ticks)) throw new Error('Invalid worker identity');
+  return { appPid: appIdentity.pid, appTicks: worker.app_ticks, worker };
 }
 
 test.skipIf(process.env.OMSAT_REQUIRE_CLOSEOUT_REAL_CAPTURE !== '1')('capture real file-backed Electron cases', async () => {
@@ -117,7 +118,7 @@ test.skipIf(process.env.OMSAT_REQUIRE_CLOSEOUT_REAL_CAPTURE !== '1')('capture re
   const model = join(appDir, 'data', 'models', 'medasr-onnx', 'model.int8.onnx');
   const rows: Array<Record<string, unknown>> = [];
   const originalWav = process.env.OMSAT_TEST_MIC_WAV;
-  let firstApp = 0, firstWorker = 0;
+  let firstApp = 0, firstWorker = 0, firstAppTicks = '', firstWorkerTicks = '';
   try {
     for (const [index, item] of cases.entries()) {
       const audioBefore = await fileDigest(item.audio);
@@ -151,7 +152,7 @@ test.skipIf(process.env.OMSAT_REQUIRE_CLOSEOUT_REAL_CAPTURE !== '1')('capture re
         editor = await note.inputValue();
         finalizeMs = performance.now() - started;
         const again = await inspect(session, appDir, python);
-        if (again.appPid !== identity.appPid || again.worker.pid !== identity.worker.pid || again.worker.created !== identity.worker.created || again.worker.ticks !== identity.worker.ticks) throw new Error('Worker changed during case');
+        if (again.appPid !== identity.appPid || again.appTicks !== identity.appTicks || again.worker.pid !== identity.worker.pid || again.worker.created !== identity.worker.created || again.worker.ticks !== identity.worker.ticks) throw new Error('Worker changed during case');
         const finalBackend = await session.page.evaluate(() => window.electronAPI.getBackendInfo());
         if (!finalBackend.ready || finalBackend.device !== backend.device || finalBackend.model !== backend.model) throw new Error('Backend changed during case');
       } catch (error) {
@@ -180,9 +181,9 @@ test.skipIf(process.env.OMSAT_REQUIRE_CLOSEOUT_REAL_CAPTURE !== '1')('capture re
       if (!identity) throw new Error('Missing worker identity');
       const after = await fileDigest(model);
       if (after !== before) throw new Error('Model asset changed during session');
-      if (!firstApp) { firstApp = identity.appPid; firstWorker = identity.worker.pid; }
+      if (!firstApp) { firstApp = identity.appPid; firstWorker = identity.worker.pid; firstAppTicks = identity.appTicks; firstWorkerTicks = identity.worker.ticks; }
       if (await fileDigest(item.audio) !== audioBefore) throw new Error('Audio fixture changed during session');
-      const record = { run_id: runId, path: 'electron', case_id: item.case_id, case_sha256: item.case_sha256, audio_sha256: audioBefore, expected_text: item.expected_text, editor_text: editor, app_pid: identity.appPid, worker_pid: identity.worker.pid, finalize_ms: finalizeMs };
+      const record = { run_id: runId, path: 'electron', case_id: item.case_id, case_sha256: item.case_sha256, audio_sha256: audioBefore, expected_text: item.expected_text, editor_text: editor, app_pid: identity.appPid, app_ticks: identity.appTicks, worker_pid: identity.worker.pid, worker_ticks: identity.worker.ticks, finalize_ms: finalizeMs };
       const recordBytes = Buffer.from(JSON.stringify(record) + '\n');
       const recordPath = 'electron.case-' + index + '.capture.json';
       writeFileSync(join(artifactRoot, recordPath), recordBytes, { flag: 'wx' });
@@ -194,6 +195,6 @@ test.skipIf(process.env.OMSAT_REQUIRE_CLOSEOUT_REAL_CAPTURE !== '1')('capture re
   const capture = Buffer.from(JSON.stringify({ run_id: runId, path: 'electron', case_rows: rows }) + '\n');
   const capturePath = 'electron.capture.json';
   writeFileSync(join(artifactRoot, capturePath), capture, { flag: 'wx' });
-  const receipt = { run_id: runId, path: 'electron', backend: 'sherpa', app_pid: firstApp, worker_pid: firstWorker, model_sha256: MODEL_SHA256, asset_sha256: MODEL_SHA256, asset_sha256_before_spawn: MODEL_SHA256, asset_sha256_after_exit: MODEL_SHA256, effective_config_sha256: corpus.effective_config_sha256, default_config_sha256: corpus.default_config_sha256, corpus_sha256: digest(corpusBytes), capture_path: capturePath, capture_sha256: digest(capture), case_rows: rows };
+  const receipt = { run_id: runId, path: 'electron', backend: 'sherpa', app_pid: firstApp, app_ticks: firstAppTicks, worker_pid: firstWorker, worker_ticks: firstWorkerTicks, model_sha256: MODEL_SHA256, asset_sha256: MODEL_SHA256, asset_sha256_before_spawn: MODEL_SHA256, asset_sha256_after_exit: MODEL_SHA256, effective_config_sha256: corpus.effective_config_sha256, default_config_sha256: corpus.default_config_sha256, corpus_sha256: digest(corpusBytes), capture_path: capturePath, capture_sha256: digest(capture), case_rows: rows };
   writeFileSync(join(artifactRoot, 'electron.receipt.json'), JSON.stringify(receipt) + '\n', { flag: 'wx' });
 }, 16 * 120000);

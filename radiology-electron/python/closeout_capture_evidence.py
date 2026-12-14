@@ -187,6 +187,15 @@ def _pid(value: Any, label: str) -> int:
     return value
 
 
+def _process_identity(row: Mapping[str, Any], prefix: str, label: str) -> tuple[int, str]:
+    pid = _pid(row.get(prefix + "_pid"), label + " PID")
+    ticks = row.get(prefix + "_ticks")
+    if (not isinstance(ticks, str) or re.fullmatch(r"[1-9][0-9]{0,19}", ticks) is None
+            or int(ticks) > 0xffffffffffffffff):
+        raise ValueError(f"{label} creation ticks are invalid")
+    return pid, ticks
+
+
 def _artifact_pairs(manifest: Mapping[str, Any], root: Any, real: bool):
     backend = manifest.get("expected_backend")
     if not isinstance(backend, str) or not backend:
@@ -199,7 +208,7 @@ def _artifact_pairs(manifest: Mapping[str, Any], root: Any, real: bool):
     expected = _cases(manifest.get("expected_case_rows"), "expected_case_rows")
     receipts = {route: _map(manifest.get(f"{route}_receipt"), f"{route}_receipt")
                 for route in ("worker", "electron")}
-    used_pids, files, result_rows, case_files = set(), {}, {}, set()
+    used_pids, used_identities, files, result_rows, case_files = set(), set(), {}, {}, set()
     run_id = None
 
     for route, receipt in receipts.items():
@@ -233,6 +242,12 @@ def _artifact_pairs(manifest: Mapping[str, Any], root: Any, real: bool):
                 raise ValueError("direct worker PIDs must be distinct")
             used_pids.update((app_pid, worker_pid))
 
+        if real:
+            app_identity = _process_identity(receipt, "app", f"{route} app")
+            worker_identity = _process_identity(receipt, "worker", f"{route} worker")
+            if route == "worker":
+                used_identities.update((app_identity, worker_identity))
+
         observed = receipt.get("case_rows")
         if not isinstance(observed, list) or len(observed) != len(expected):
             raise ValueError(f"{route} receipt is missing case rows")
@@ -251,8 +266,10 @@ def _artifact_pairs(manifest: Mapping[str, Any], root: Any, real: bool):
             row_worker = _pid(row.get("worker_pid"), f"{route} row worker_pid")
             if row_app == row_worker:
                 raise ValueError(f"{route} row app and worker PIDs must be distinct")
+            row_app_identity = _process_identity(row, "app", f"{route} row app")
+            row_worker_identity = _process_identity(row, "worker", f"{route} row worker")
             if route == "worker":
-                if (row_app, row_worker) != (app_pid, worker_pid):
+                if (row_app_identity, row_worker_identity) != (app_identity, worker_identity):
                     raise ValueError("direct worker rows must use the observed route PIDs")
                 _text(row.get("raw_text"), f"worker row {index} raw_text", empty=True)
                 _text(row.get("processed_text"), f"worker row {index} processed_text", empty=True)
@@ -268,11 +285,11 @@ def _artifact_pairs(manifest: Mapping[str, Any], root: Any, real: bool):
                         or " ".join(processed_windows).strip() != row["processed_text"]):
                     raise ValueError("worker aggregate text differs from captured windows")
             else:
-                if index == 0 and (row_app, row_worker) != (app_pid, worker_pid):
+                if index == 0 and (row_app_identity, row_worker_identity) != (app_identity, worker_identity):
                     raise ValueError("electron top-level PIDs must identify the first case")
-                if row_app in used_pids or row_worker in used_pids:
-                    raise ValueError("electron case PIDs must be distinct from all prior processes")
-                used_pids.update((row_app, row_worker))
+                if row_app_identity in used_identities or row_worker_identity in used_identities:
+                    raise ValueError("electron case identities must be distinct from all prior processes")
+                used_identities.update((row_app_identity, row_worker_identity))
                 _text(row.get("expected_text"), f"electron row {index} expected_text", empty=True)
                 _text(row.get("editor_text"), f"electron row {index} editor_text", empty=True)
                 case_path, case_bytes, case_hash = _capture_path(

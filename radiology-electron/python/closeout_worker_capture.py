@@ -10,6 +10,7 @@ import time
 
 
 import test_real_model_smoke as smoke
+from closeout_model_cleanup import observe
 from closeout_capture_evidence import config_sha256, effective_qualification_config, qualification_config
 from closeout_model_gate import captured_promotion_rows, endpoint_rows, promotion_decision, score_text, validate_split
 
@@ -232,6 +233,7 @@ def run(args):
         worker = QualificationWorker(Path(owned), HERE / "closeout_worker_observer.py")
         try:
             pid = worker.proc.pid
+            app_ticks, worker_ticks = str(observe(os.getpid())), str(observe(pid))
             require_worker_defaults(worker, worker.wait_ready())
             reference = [w["text"] for w in capture_windows(worker, smoke._read_pcm16(args.reference), "reference-")]
             if reference != smoke.EXPECTED_WINDOW_TEXTS:
@@ -251,10 +253,12 @@ def run(args):
                 if case["split"] == "evaluation":
                     evidence_rows.append({"case_id": case["case_id"], "case_sha256": case["case_sha256"],
                         "status": "passed", "raw_text": " ".join(w["raw_text"] for w in baseline["windows"]).strip(),
-                        "processed_text": baseline["actual_text"], "app_pid": os.getpid(), "worker_pid": pid,
+                        "processed_text": baseline["actual_text"], "app_pid": os.getpid(), "app_ticks": app_ticks, "worker_pid": pid, "worker_ticks": worker_ticks,
                         "raw_window_texts": [w["raw_text"] for w in baseline["windows"]],
                         "processed_window_texts": [w["text"] for w in baseline["windows"]]})
                 print("WORKER_CASE", case["case_id"], flush=True)
+            if str(observe(os.getpid())) != app_ticks or str(observe(pid)) != worker_ticks:
+                raise ValueError("direct worker identity changed during capture")
         finally:
             worker.close()
         if worker.proc.returncode != 0:
@@ -263,7 +267,7 @@ def run(args):
     if after != before:
         raise ValueError("model bytes changed during capture")
     capture_hash = write_json(root, "worker.capture.json", {"run_id": args.run_id, "path": "worker", "case_rows": evidence_rows})
-    receipt = {"run_id": args.run_id, "path": "worker", "backend": "sherpa", "app_pid": os.getpid(), "worker_pid": pid,
+    receipt = {"run_id": args.run_id, "path": "worker", "backend": "sherpa", "app_pid": os.getpid(), "app_ticks": app_ticks, "worker_pid": pid, "worker_ticks": worker_ticks,
         "model_sha256": before, "asset_sha256": before,
         "asset_sha256_before_spawn": before, "asset_sha256_after_exit": after,
         "effective_config_sha256": corpus["effective_config_sha256"], "default_config_sha256": corpus["default_config_sha256"],
