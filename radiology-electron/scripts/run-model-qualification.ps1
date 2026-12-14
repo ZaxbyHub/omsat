@@ -58,8 +58,13 @@ function Invoke-Checked([string]$Command, [string[]]$Arguments) {
 try {
     Set-Location -LiteralPath $app
     foreach ($key in $bindings.Keys) {
-        $saved[$key] = [Environment]::GetEnvironmentVariable($key, 'Process')
-        [Environment]::SetEnvironmentVariable($key, $bindings[$key], 'Process')
+        $present = Test-Path -LiteralPath "Env:$key"
+        $saved[$key] = [pscustomobject]@{ Present = $present; Value = [Environment]::GetEnvironmentVariable($key, 'Process') }
+        if ($null -eq $bindings[$key]) {
+            if ($present) { Remove-Item -LiteralPath "Env:$key" }
+        } else {
+            [Environment]::SetEnvironmentVariable($key, [string]$bindings[$key], 'Process')
+        }
     }
     Invoke-Checked 'npm.cmd' @('run', 'build')
     Invoke-Checked 'node' @('node_modules/vitest/vitest.mjs', 'run', '--maxWorkers', '1', 'src/main/__tests__/closeout-model-capture.test.ts')
@@ -70,7 +75,11 @@ try {
 } finally {
     Set-Location -LiteralPath $previousLocation
     foreach ($key in $saved.Keys) {
-        [Environment]::SetEnvironmentVariable($key, $saved[$key], 'Process')
+        if ($saved[$key].Present) {
+            [Environment]::SetEnvironmentVariable($key, [string]$saved[$key].Value, 'Process')
+        } elseif (Test-Path -LiteralPath "Env:$key") {
+            Remove-Item -LiteralPath "Env:$key"
+        }
     }
     $resolvedPrivate = (Resolve-Path -LiteralPath $private).ProviderPath
     $resolvedPrivate = Normalize-DirectoryPath $resolvedPrivate

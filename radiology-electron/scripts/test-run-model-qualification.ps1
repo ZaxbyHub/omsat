@@ -21,6 +21,12 @@ function node {
     if ($bound -ne $resolvedInterpreter -or -not (Test-Path -LiteralPath $bound -PathType Leaf)) {
         throw 'Node did not receive exactly the executing Python interpreter'
     }
+    foreach ($name in @('ELECTRON_RUN_AS_NODE','ELECTRON_RENDERER_URL','OMSAT_ABBREVIATIONS','OMSAT_SPELL_CORRECT','INFERENCE_BACKEND')) {
+        if ([Environment]::GetEnvironmentVariables('Process').Contains($name)) {
+            throw "Node received optional variable $name"
+        }
+    }
+    if ($env:OMSAT_TEST_UNBOUND_SENTINEL -cne 'preserve-me') { throw 'Node did not preserve an unbound process variable' }
     $global:LASTEXITCODE = 0
 }
 
@@ -29,6 +35,9 @@ $leaf = 'omsat-model-qualification-test-' + [Guid]::NewGuid().ToString('N')
 $fixture = Join-Path $tempBase $leaf
 $oldTmp = $env:TMP
 $oldTemp = $env:TEMP
+$environmentNames = @('ELECTRON_RUN_AS_NODE','ELECTRON_RENDERER_URL','OMSAT_ABBREVIATIONS','OMSAT_SPELL_CORRECT','INFERENCE_BACKEND','OMSAT_TEST_UNBOUND_SENTINEL','OMSAT_CLOSEOUT_RUN_ID')
+$environmentBefore = @{}
+foreach ($name in $environmentNames) { $environmentBefore[$name] = [pscustomobject]@{ Present = Test-Path -LiteralPath "Env:$name"; Value = [Environment]::GetEnvironmentVariable($name, 'Process') } }
 try {
     New-Item -ItemType Directory -Path $fixture | Out-Null
     $app = Join-Path $fixture 'app'
@@ -53,9 +62,23 @@ Path(os.environ["OMSAT_CLOSEOUT_ARTIFACT_ROOT"], "qualification-summary.json").w
     if ($LASTEXITCODE -ne 0) { throw 'Fixture could not resolve Python' }
     $env:TEMP = $scratch + [IO.Path]::DirectorySeparatorChar
     $env:TMP = $env:TEMP
+    foreach ($name in @('ELECTRON_RUN_AS_NODE','ELECTRON_RENDERER_URL','OMSAT_ABBREVIATIONS','OMSAT_SPELL_CORRECT','INFERENCE_BACKEND')) { [Environment]::SetEnvironmentVariable($name, 'fixture-value', 'Process') }
+    [Environment]::SetEnvironmentVariable('OMSAT_TEST_UNBOUND_SENTINEL', 'preserve-me', 'Process')
+    if (Test-Path -LiteralPath Env:OMSAT_CLOSEOUT_RUN_ID) { Remove-Item -LiteralPath Env:OMSAT_CLOSEOUT_RUN_ID }
+    $expectedEnvironment = @{}
+    foreach ($name in $environmentNames) {
+        $expectedEnvironment[$name] = [pscustomobject]@{
+            Present = Test-Path -LiteralPath "Env:$name"
+            Value = [Environment]::GetEnvironmentVariable($name, 'Process')
+        }
+    }
 
     $abortBuild = $false
     & $harness -ReferenceAudio $reference
+    foreach ($name in $environmentNames) {
+        if ([Environment]::GetEnvironmentVariables('Process').Contains($name) -ne $expectedEnvironment[$name].Present -or
+            [Environment]::GetEnvironmentVariable($name, 'Process') -cne $expectedEnvironment[$name].Value) { throw "Process environment was not restored for $name after success" }
+    }
     $results = Join-Path $app 'test-results/model-qualification'
     $before = @(Get-ChildItem -LiteralPath $results -Directory)
     if ($before.Count -ne 1) { throw 'Expected one completed result directory' }
@@ -71,6 +94,10 @@ Path(os.environ["OMSAT_CLOSEOUT_ARTIFACT_ROOT"], "qualification-summary.json").w
         # The injected failure has been asserted and must not escape the test wrapper.
         $global:LASTEXITCODE = 0
     }
+    foreach ($name in $environmentNames) {
+        if ([Environment]::GetEnvironmentVariables('Process').Contains($name) -ne $expectedEnvironment[$name].Present -or
+            [Environment]::GetEnvironmentVariable($name, 'Process') -cne $expectedEnvironment[$name].Value) { throw "Process environment was not restored for $name after failure" }
+    }
     $after = @(Get-ChildItem -LiteralPath $results -Directory)
     $failed = @($after | Where-Object Name -CNE $before[0].Name)
     if ($after.Count -ne 2 -or $failed.Count -ne 1 -or
@@ -82,6 +109,10 @@ Path(os.environ["OMSAT_CLOSEOUT_ARTIFACT_ROOT"], "qualification-summary.json").w
         throw 'Qualification left test-owned scratch directories'
     }
 } finally {
+    foreach ($name in $environmentNames) {
+        if ($environmentBefore[$name].Present) { [Environment]::SetEnvironmentVariable($name, [string]$environmentBefore[$name].Value, 'Process') }
+        elseif (Test-Path -LiteralPath "Env:$name") { Remove-Item -LiteralPath "Env:$name" }
+    }
     $env:TMP = $oldTmp
     $env:TEMP = $oldTemp
     if (Test-Path -LiteralPath $fixture) {
