@@ -168,3 +168,77 @@ it('keeps a diagnostic copy behind a note write even after the note panel unmoun
   expect(writeText).toHaveBeenLastCalledWith('Error: Synthetic diagnostic');
   expect(sink).toBe('Error: Synthetic diagnostic');
 });
+
+it.each(['edit', 'same-text new session'] as const)('warns that a delayed app write can replace manual text after %s', async (kind) => {
+  vi.useFakeTimers();
+  const oldWrite = deferred<void>();
+  installClipboard();
+  writeText.mockReturnValue(oldWrite.promise);
+  act(() => useAppStore.getState().setTranscript('Original text'));
+  render(<TranscriptionPanel />);
+  fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
+  expect(writeText).toHaveBeenCalledWith('Original text');
+
+  act(() => {
+    if (kind === 'same-text new session') useAppStore.getState().clearSession();
+    useAppStore.getState().setTranscript(kind === 'edit' ? 'Current text' : 'Original text');
+  });
+  await act(async () => vi.advanceTimersByTimeAsync(5000));
+  const warning = /pending.*replace.*copy manually/i;
+  expect(screen.getByText(warning)).toBeVisible();
+  const editor = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Transcript' });
+  fireEvent.click(screen.getByRole('button', { name: 'Select All' }));
+  expect(editor.selectionEnd).toBe(editor.value.length);
+  expect(fireEvent.copy(editor)).toBe(true);
+  expect(screen.getByText(warning)).toBeVisible();
+  expect(writeText).toHaveBeenCalledTimes(1);
+
+  await act(async () => { oldWrite.resolve(undefined); });
+  expect(screen.queryByText(warning)).not.toBeInTheDocument();
+  expect(screen.queryByText(/copied to clipboard/i)).not.toBeInTheDocument();
+});
+
+it('warns on ordinary native copy without blocking it while an app write is pending', async () => {
+  const pending = deferred<void>();
+  installClipboard();
+  writeText.mockReturnValue(pending.promise);
+  act(() => useAppStore.getState().setTranscript('Original text'));
+  render(<TranscriptionPanel />);
+  fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
+  const editor = screen.getByRole('textbox', { name: 'Transcript' });
+  expect(screen.queryByText(/replace.*copy manually/i)).not.toBeInTheDocument();
+  expect(fireEvent.copy(editor)).toBe(true);
+  expect(screen.getByText(/replace.*copy manually/i)).toBeVisible();
+  await act(async () => { pending.resolve(undefined); });
+  expect(screen.queryByText(/replace.*copy manually/i)).not.toBeInTheDocument();
+  expect(screen.queryByText(/copied to clipboard/i)).not.toBeInTheDocument();
+});
+
+it('invalidates a pending write when visible IME editing starts before the store revision changes', async () => {
+  const pending = deferred<void>();
+  installClipboard();
+  writeText.mockReturnValueOnce(pending.promise).mockResolvedValue(undefined);
+  act(() => useAppStore.getState().setTranscript('Original text'));
+  render(<TranscriptionPanel />);
+  fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
+  const editor = screen.getByRole('textbox', { name: 'Transcript' });
+  const originalRevision = useAppStore.getState().transcriptRevision;
+  fireEvent.compositionStart(editor);
+  fireEvent.input(editor, {
+    target: { value: 'Composed text' },
+    inputType: 'insertCompositionText',
+    isComposing: true,
+  });
+  expect(editor).toHaveValue('Composed text');
+  expect(useAppStore.getState().transcriptRevision).toBe(originalRevision);
+
+  await act(async () => { pending.resolve(undefined); });
+  expect(screen.queryByText(/copied to clipboard/i)).not.toBeInTheDocument();
+  expect(writeText).toHaveBeenCalledTimes(1);
+
+  await act(async () => { fireEvent.compositionEnd(editor, { data: 'Composed text' }); });
+  expect(useAppStore.getState().transcript).toBe('Composed text');
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Copy' })); });
+  expect(writeText).toHaveBeenLastCalledWith('Composed text');
+  expect(screen.getByText(/copied to clipboard/i)).toBeVisible();
+});

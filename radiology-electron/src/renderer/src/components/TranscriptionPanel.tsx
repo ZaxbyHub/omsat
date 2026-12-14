@@ -6,7 +6,6 @@ import { Button, Dialog } from '../ui';
 
 const copyMessages = {
   pending: 'Copying text…',
-  stalled: 'The clipboard is taking longer than expected. Select All to copy manually.',
   changed: 'Note changed. Copy again.',
   composition: 'Resolve the current edit before copying.',
   failed: 'Could not copy to clipboard.',
@@ -26,7 +25,10 @@ export function TranscriptionPanel({ onStopAndReview }: { onStopAndReview?: () =
     registerEditor(element);
   }, [registerEditor]);
 
-  const { copy, copyButton, retryButton, status: copyStatus } = useTranscriptClipboard({ sessionEpoch, transcriptRevision });
+  const {
+    copy, copyButton, retryButton, status: copyStatus,
+    invalidateCopy, noticeManualCopy, copyDelayed, manualCopyWarning,
+  } = useTranscriptClipboard({ sessionEpoch, transcriptRevision });
   const waitingForFinal = recordingStatus === 'stopping';
   const captureActive = isRecording && recordingStatus === 'recording';
   const partialCopy = captureActive || Boolean(draftText);
@@ -80,6 +82,11 @@ export function TranscriptionPanel({ onStopAndReview }: { onStopAndReview?: () =
             key={editor.textareaKey}
             {...editorInput}
             ref={bindTextarea}
+            onCompositionStart={(event) => {
+              editorInput.onCompositionStart(event);
+              invalidateCopy();
+            }}
+            onCopy={noticeManualCopy}
             id="transcript-textarea"
             aria-label="Transcript"
             className="w-full h-full bg-transparent resize-none outline-none font-mono text-base text-text-primary leading-relaxed placeholder:text-text-tertiary"
@@ -133,9 +140,12 @@ export function TranscriptionPanel({ onStopAndReview }: { onStopAndReview?: () =
             {!waitingForFinal && review?.outcome === 'empty' && <p>No audio captured.</p>}
           </div>
           <div role="status" aria-live="polite" aria-atomic="true">
-            {copyStatus && <p>{copyMessages[copyStatus]}</p>}
+            {copyStatus && !(copyStatus === 'pending' && copyDelayed) && <p>{copyMessages[copyStatus]}</p>}
+            {manualCopyWarning && (
+              <p>An app copy is still pending and may replace the text you copy manually. Check the clipboard after it finishes.</p>
+            )}
           </div>
-          {(copyStatus === 'failed' || copyStatus === 'stalled') && (
+          {(copyStatus === 'failed' || (copyDelayed && Boolean(transcript))) && (
             <div className="flex items-center gap-2 py-1">
               {copyStatus === 'failed' && (
                 <Button ref={retryButton} size="sm" onClick={copy}>Retry</Button>

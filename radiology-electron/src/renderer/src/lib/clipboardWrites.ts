@@ -6,8 +6,26 @@ type ClipboardRequest = {
   finished?: (success: boolean) => void;
 };
 
-let writing = false;
+type ClipboardActivity = 'idle' | 'pending' | 'delayed';
+const DELAYED_WRITE_MS = 5000;
+
+let activity: ClipboardActivity = 'idle';
 let nextRequest: ClipboardRequest | undefined;
+const activityListeners = new Set<() => void>();
+
+export function getClipboardActivity(): ClipboardActivity {
+  return activity;
+}
+
+export function subscribeClipboardActivity(listener: () => void): () => void {
+  activityListeners.add(listener);
+  return () => { activityListeners.delete(listener); };
+}
+
+function setClipboardActivity(state: ClipboardActivity): void {
+  activity = state;
+  for (const listener of activityListeners) listener();
+}
 
 function copyWithSelection(text: string): boolean {
   const previousFocus = document.activeElement;
@@ -47,7 +65,8 @@ async function writeClipboard(request: ClipboardRequest): Promise<boolean> {
 }
 
 async function drainClipboard(): Promise<void> {
-  writing = true;
+  setClipboardActivity('pending');
+  const delayTimer = window.setTimeout(() => setClipboardActivity('delayed'), DELAYED_WRITE_MS);
   try {
     while (nextRequest) {
       const request = nextRequest;
@@ -68,13 +87,14 @@ async function drainClipboard(): Promise<void> {
       if (request.isCurrent()) request.finished?.(success);
     }
   } finally {
-    writing = false;
+    window.clearTimeout(delayTimer);
+    setClipboardActivity('idle');
   }
 }
 
 export function queueClipboardWrite(request: ClipboardRequest): void {
   nextRequest = request;
-  if (!writing) void drainClipboard();
+  if (activity === 'idle') void drainClipboard();
 }
 
 export function discardStaleClipboardWrite(): void {

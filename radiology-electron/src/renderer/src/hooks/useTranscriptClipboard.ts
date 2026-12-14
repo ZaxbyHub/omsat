@@ -1,12 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
-import { discardStaleClipboardWrite, queueClipboardWrite } from '../lib/clipboardWrites';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { discardStaleClipboardWrite, getClipboardActivity, queueClipboardWrite, subscribeClipboardActivity } from '../lib/clipboardWrites';
 import { isTranscriptComposing, settleTranscriptCompositions } from '../lib/transcriptComposition';
 import { useAppStore } from '../stores/appStore';
 
-type CopyStatus = 'pending' | 'stalled' | 'changed' | 'composition' | 'failed' | 'success';
+type CopyStatus = 'pending' | 'changed' | 'composition' | 'failed' | 'success';
 type CopyRevision = { sessionEpoch: number; transcriptRevision: number };
 
-const COPY_WAIT_MS = 5000;
 const COPY_CONFIRMATION_MS = 2000;
 
 function sameRevision(left: CopyRevision, right: CopyRevision): boolean {
@@ -15,16 +14,20 @@ function sameRevision(left: CopyRevision, right: CopyRevision): boolean {
 
 export function useTranscriptClipboard(revision: CopyRevision) {
   const owner = useRef<object | null>(null);
-  const waitTimer = useRef<number | undefined>(undefined);
   const successTimer = useRef<number | undefined>(undefined);
   const copyButton = useRef<HTMLButtonElement>(null);
   const retryButton = useRef<HTMLButtonElement>(null);
   const [feedback, setFeedback] = useState<{ status: CopyStatus; revision: CopyRevision }>();
+  const clipboardActivity = useSyncExternalStore(subscribeClipboardActivity, getClipboardActivity);
+  const [manualCopyStarted, setManualCopyStarted] = useState(false);
+
+  useEffect(() => {
+    if (clipboardActivity === 'idle') setManualCopyStarted(false);
+  }, [clipboardActivity]);
 
   useEffect(() => () => {
     owner.current = null;
     discardStaleClipboardWrite();
-    window.clearTimeout(waitTimer.current);
     window.clearTimeout(successTimer.current);
   }, []);
 
@@ -35,14 +38,13 @@ export function useTranscriptClipboard(revision: CopyRevision) {
   const copy = () => {
     const request = {};
     owner.current = request;
-    window.clearTimeout(waitTimer.current);
     window.clearTimeout(successTimer.current);
     settleTranscriptCompositions();
     const { transcript, transcriptRevision, sessionEpoch, recordingStatus, trainingModeEnabled } = useAppStore.getState();
     const snapshot = { transcriptRevision, sessionEpoch };
     const show = (status: CopyStatus, forRevision = snapshot) => setFeedback({ status, revision: forRevision });
     const active = () => owner.current === request;
-    const isCurrent = () => active() && sameRevision(snapshot, useAppStore.getState());
+    const isCurrent = () => active() && !isTranscriptComposing() && sameRevision(snapshot, useAppStore.getState());
 
     if (isTranscriptComposing()) {
       show('composition');
@@ -55,9 +57,6 @@ export function useTranscriptClipboard(revision: CopyRevision) {
       if (target && !target.closest('[inert]')) target.focus();
     }
     show('pending');
-    waitTimer.current = window.setTimeout(() => {
-      if (isCurrent()) show('stalled');
-    }, COPY_WAIT_MS);
 
     queueClipboardWrite({
       text: transcript,
@@ -66,12 +65,10 @@ export function useTranscriptClipboard(revision: CopyRevision) {
       skipped: () => {
         const current = useAppStore.getState();
         if (active() && current.sessionEpoch === snapshot.sessionEpoch) {
-          window.clearTimeout(waitTimer.current);
           show('changed', { sessionEpoch: current.sessionEpoch, transcriptRevision: current.transcriptRevision });
         }
       },
       finished: (success) => {
-        window.clearTimeout(waitTimer.current);
         if (!success) {
           show('failed');
           return;
@@ -86,12 +83,29 @@ export function useTranscriptClipboard(revision: CopyRevision) {
 
   const currentStatus = feedback && sameRevision(feedback.revision, revision) ? feedback.status : undefined;
   const changedWhilePending = feedback?.revision.sessionEpoch === revision.sessionEpoch &&
-    (feedback?.status === 'pending' || feedback?.status === 'stalled') && !currentStatus;
+    feedback?.status === 'pending' && !currentStatus;
+
+  const invalidateCopy = () => {
+    owner.current = null;
+    window.clearTimeout(successTimer.current);
+    setFeedback(undefined);
+    discardStaleClipboardWrite();
+  };
+  const noticeManualCopy = () => {
+    if (getClipboardActivity() === 'idle') return;
+    setManualCopyStarted(true);
+    invalidateCopy();
+  };
+  const copyDelayed = clipboardActivity === 'delayed';
 
   return {
     copy,
     copyButton,
     retryButton,
+    invalidateCopy,
+    noticeManualCopy,
+    copyDelayed,
+    manualCopyWarning: copyDelayed || (clipboardActivity !== 'idle' && manualCopyStarted),
     status: changedWhilePending ? 'changed' : currentStatus,
   };
 }

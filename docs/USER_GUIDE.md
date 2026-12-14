@@ -119,7 +119,7 @@ Transcribed text appears in the main display area:
 
 Use **Stop and review** to wait for the final transcription and see any missing audio before copying. Review happens in the editor and never copies automatically. If the review is incomplete, **Copy available text** copies the committed text you can see.
 
-If copying fails, choose **Retry** or **Select All** and copy the selection manually. Clipboard confirmation applies to the revision you requested and does not verify where the note was pasted.
+If copying fails, choose **Retry** or **Select All** and copy the selection manually. If an app copy is still pending, it may replace manually copied text. Check the clipboard after it finishes. Clipboard confirmation applies to the revision you requested.
 
 **Method 2:** Select text in the transcript field and copy with `Ctrl+C` (standard text-editing key)
 
