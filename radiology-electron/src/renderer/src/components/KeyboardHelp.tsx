@@ -3,11 +3,11 @@ import { useAppStore } from '../stores/appStore';
 import { Button, Dialog, Kbd } from '../ui';
 
 const SHORTCUTS = [
-  { keys: 'Space',    action: 'Start / Stop recording' },
+  { keys: 'Space',    action: 'Start / Stop recording when no control or dialog owns focus' },
   { keys: 'Escape',   action: 'Close dialogs · Stop recording; idle Escape never discards the transcript' },
-  { keys: 'F2',       action: 'Toggle Vocabulary Correction mode' },
+  { keys: 'F2',       action: 'Toggle Training Mode; blocked by dialogs' },
   { keys: 'Ctrl + ,', action: 'Open / Close Settings' },
-  { keys: '?',        action: 'Show / Hide this help' },
+  { keys: '?',        action: 'Open / Close this help' },
 ];
 
 /**
@@ -25,6 +25,7 @@ export function KeyboardHelp() {
     <Dialog
       open={helpOpen}
       onClose={close}
+      closeShortcut="help"
       title="Keyboard Shortcuts"
       initialFocus={closeRef}
       footer={
@@ -47,7 +48,9 @@ export function KeyboardHelp() {
       </table>
 
       <p className="mt-4 text-xs text-text-tertiary text-center">
-        Shortcuts are disabled while typing in text fields
+        Shortcuts pause in form fields and while composing text. Dialogs block shortcuts behind them.
+        Settings and this help close with their listed chords when focus is outside a form field.
+        Space keeps its normal button and form behavior.
       </p>
     </Dialog>
   );

@@ -17,6 +17,7 @@ import { isTranscriptComposing, settleTranscriptCompositions } from './lib/trans
 import { fetchCurrentBackendInfo, invalidateBackendInfo } from './lib/backendInfo';
 import { ToastProvider, useToast, Dialog, Button } from './ui';
 import { ThemeProvider } from './lib/theme';
+import './compact-layout.css';
 
 const CAPTURE_START_FAILURE = 'capture-start-failure';
 
@@ -280,21 +281,21 @@ function AppContent(): JSX.Element {
       {/* Stacking (tailwind.config.js zIndex, pinned by c7n-stacking-lumen.test.tsx):
           in-page tiers content < chrome < control, all below the Lumen overlay layers
           (loading gate at contained 200, dialogs 1000, toasts 1200). */}
-      <div ref={(element) => { if (element) element.inert = closing; }} className="grid grid-rows-[auto_1fr_auto] h-screen bg-background overflow-hidden text-text-primary font-sans">
+      <div ref={(element) => { if (element) element.inert = closing; }} data-omsat-layout="shell" className="grid grid-rows-[auto_1fr_auto] h-screen bg-background overflow-hidden text-text-primary font-sans">
         {/* Header. header / main / footer and the named record-control region are the page's
             landmarks, so every piece of content sits in one (axe "region", issue #65 sweep). */}
-        <header className="p-4 z-content">
+        <header data-omsat-layout="header" className="p-4 z-content">
           <ControlBar />
         </header>
 
         {/* Main Content */}
-        <main className="relative min-h-0 p-4 overflow-hidden">
-          <div className="h-full" ref={(element) => { if (element) element.inert = trainingModeEnabled; }} aria-hidden={trainingModeEnabled ? true : undefined}><TranscriptionPanel onStopAndReview={handleStopAndReview} /></div>
+        <main data-omsat-layout="workspace" className="relative min-h-0 p-4 overflow-hidden">
+          <div data-omsat-layout="transcript-host" className="h-full" ref={(element) => { if (element) element.inert = trainingModeEnabled; }} aria-hidden={trainingModeEnabled ? true : undefined}><TranscriptionPanel onStopAndReview={handleStopAndReview} /></div>
           <TrainingMode />
         </main>
 
         {/* Footer */}
-        <footer className="z-chrome">
+        <footer data-omsat-layout="footer" className="z-chrome">
           <StatusBar captureStatus={captureStatus} onRetry={handleRecordToggle} />
         </footer>
 
@@ -302,7 +303,7 @@ function AppContent(): JSX.Element {
             bottom-24 (96px) = the record button's top edge: bottom-8 (32px) + 64px height.
             Hidden in Training Mode: its line ran across the correction form and the vocabulary
             panel (issue #65 sweep; e2e/visual/sweep.visual.ts geometry). */}
-        <div className={`absolute bottom-24 left-0 right-0 px-8 pointer-events-none z-chrome${trainingModeEnabled ? ' hidden' : ''}`}>
+        <div data-omsat-layout="visualizer" className={`absolute bottom-24 left-0 right-0 px-8 pointer-events-none z-chrome${trainingModeEnabled ? ' hidden' : ''}`}>
           <AudioVisualizer
             level={audioLevel}
             isRecording={isRecording}
@@ -314,7 +315,7 @@ function AppContent(): JSX.Element {
         {/* An active capture keeps Stop available while the speech engine reloads. */}
         <section
           aria-label="Recording"
-          className={`absolute bottom-8 left-1/2 -translate-x-1/2 z-control${
+          data-omsat-layout="recording-control" className={`absolute bottom-8 left-1/2 -translate-x-1/2 z-control${
             !isRecording && startUnavailable ? ' pointer-events-none opacity-50' : ''
           }`}
         >

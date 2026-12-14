@@ -110,6 +110,7 @@ export function SettingsPanel() {
     <Dialog
       open={settingsOpen}
       onClose={handleClose}
+      closeShortcut="settings"
       title="Settings"
       className="omsat-settings-dialog"
       initialFocus={closeRef}

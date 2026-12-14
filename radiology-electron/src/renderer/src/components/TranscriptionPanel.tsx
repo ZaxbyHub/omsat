@@ -53,11 +53,11 @@ export function TranscriptionPanel({ onStopAndReview }: { onStopAndReview?: () =
   const hasOrphanSeparator = /^[\t ]*:/m.test(transcript);
 
   return (
-    <div className="h-full flex flex-col min-h-0 p-6">
+    <div className="omsat-transcription h-full flex flex-col min-h-0 p-6">
       {/* Transcription Panel Container */}
-      <div className="flex-1 flex flex-col bg-surface rounded-card border border-border-color p-6 relative min-h-0">
+      <div className="omsat-transcription-card flex-1 flex flex-col bg-surface rounded-card border border-border-color p-6 relative min-h-0">
 
-        <div className="absolute top-4 right-4 flex items-center gap-2">
+        <div className="omsat-transcript-actions absolute top-4 right-4 flex items-center gap-2">
           {captureActive && onStopAndReview && (
             <Button size="sm" onClick={handleStopAndReview}>Stop and review</Button>
           )}
@@ -74,7 +74,7 @@ export function TranscriptionPanel({ onStopAndReview }: { onStopAndReview?: () =
         </div>
 
         {/* Editable transcript area */}
-        <div className="flex-1 overflow-auto mt-8 min-h-0">
+        <div className="omsat-transcript-editor flex-1 overflow-auto mt-8 min-h-0">
           <label htmlFor="transcript-textarea" className="sr-only">
             Transcript
           </label>
@@ -102,11 +102,11 @@ export function TranscriptionPanel({ onStopAndReview }: { onStopAndReview?: () =
             transcript, and replaced as each window commits (about every 18 s). */}
         {/* A polite live region that stays mounted, so screen readers hear
             each new draft; the "Draft" label is part of the announced text. */}
-        <div role="status" aria-live="polite" aria-atomic="true">
+        <div className="omsat-draft" role="status" aria-live="polite" aria-atomic="true">
           {draftText && (
             <p
               data-testid="draft-text"
-              className="mt-2 pl-3 border-l-2 border-border-control text-sm italic text-text-tertiary whitespace-pre-wrap font-mono"
+              className="omsat-draft-text mt-2 pl-3 border-l-2 border-border-control text-sm italic text-text-tertiary whitespace-pre-wrap font-mono"
             >
               <span className="not-italic font-semibold text-text-primary">Draft, not yet final — excluded from copy: </span>
               {draftText}
@@ -115,7 +115,7 @@ export function TranscriptionPanel({ onStopAndReview }: { onStopAndReview?: () =
         </div>
 
         {/* Footer — word count + processing indicator */}
-        <div className="flex items-center justify-between mt-4 pt-4 border-t border-border-color">
+        <div className="omsat-transcript-meta flex items-center justify-between mt-4 pt-4 border-t border-border-color">
           <div className="flex items-center gap-3">
             <span className="text-sm text-text-secondary">
               Words: {wordCount}
@@ -162,7 +162,7 @@ export function TranscriptionPanel({ onStopAndReview }: { onStopAndReview?: () =
         </section>
       </div>
 
-      <div className="flex justify-end mt-4">
+      <div className="omsat-new-session flex justify-end mt-4">
         <Button variant="secondary" onClick={() => requestDiscard()} disabled={!transcript} className="disabled:opacity-50 disabled:cursor-not-allowed">New Session</Button>
       </div>
       <Dialog open={!!discardRequest && discardRequest.closeRequestId === null} title="Start a new session?" initialFocus="first" onClose={() => discardRequest && cancelDiscard(discardRequest.token)}>

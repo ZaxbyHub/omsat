@@ -145,7 +145,7 @@ Keyboard shortcuts dialog.
 
 | shot | dark | light |
 | --- | --- | --- |
-| default | ![sweep/keyboard-help--dark--default.png](../__screenshots__/win32/sweep/keyboard-help--dark--default.png)<br>`2ed960703c6b` | ![sweep/keyboard-help--light--default.png](../__screenshots__/win32/sweep/keyboard-help--light--default.png)<br>`a029ed6e9b17` |
+| default | ![sweep/keyboard-help--dark--default.png](../__screenshots__/win32/sweep/keyboard-help--dark--default.png)<br>`0a8c11cd59fa` | ![sweep/keyboard-help--light--default.png](../__screenshots__/win32/sweep/keyboard-help--light--default.png)<br>`69ded1f437ea` |
 
 ## loading-initializing
 
@@ -181,7 +181,7 @@ The fast 7-shot smoke (smoke.visual.ts), dark theme, default viewport.
 | engine-error | ![engine-error.png](../__screenshots__/win32/engine-error.png)<br>`7c11187727b3` |
 | error-toast | ![error-toast.png](../__screenshots__/win32/error-toast.png)<br>`98a6d48a2234` |
 | idle | ![idle.png](../__screenshots__/win32/idle.png)<br>`ac8773ad95ea` |
-| keyboard-help | ![keyboard-help.png](../__screenshots__/win32/keyboard-help.png)<br>`01bd28aa9360` |
+| keyboard-help | ![keyboard-help.png](../__screenshots__/win32/keyboard-help.png)<br>`0a8c11cd59fa` |
 | recording-draft | ![recording-draft.png](../__screenshots__/win32/recording-draft.png)<br>`d5e9b5c5027d` |
 | settings-dialog | ![settings-dialog.png](../__screenshots__/win32/settings-dialog.png)<br>`c2a692e16202` |
 | training-mode | ![training-mode.png](../__screenshots__/win32/training-mode.png)<br>`fc6f79fae392` |

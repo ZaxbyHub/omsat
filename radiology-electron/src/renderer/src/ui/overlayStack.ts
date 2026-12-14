@@ -54,6 +54,9 @@ const BOOT_BACKDROP = 'ui-dialog__backdrop--boot';
  */
 const ESCAPE_OWNER = '[role="combobox"][aria-expanded="true"]';
 
+export type AppShortcut = 'recording' | 'training' | 'settings' | 'help';
+export type OverlayCloseShortcut = 'settings' | 'help';
+
 export interface OverlayEntry {
   /** The overlay's panel (role="dialog"). */
   readonly panel: HTMLElement;
@@ -62,6 +65,10 @@ export interface OverlayEntry {
   isDismissible(): boolean;
   /** Dismiss the overlay (Dialog: its onClose). */
   close(): void;
+  /** App shortcut that may close this dialog through its registered onClose path. */
+  closeShortcut?(): OverlayCloseShortcut | undefined;
+  /** The actual element that opened this dialog, for shortcut ownership during focus drift. */
+  shortcutOpener?(): HTMLElement | null;
 }
 
 /** A shown Tooltip (ui/Overlays.tsx), registered for as long as it is shown. */
@@ -138,6 +145,30 @@ function onEscapeCapture(e: KeyboardEvent): void {
     if (!e.isComposing) entry.close();
     return;
   }
+}
+
+/**
+ * Route an app shortcut through the registered modal stack before changing app state.
+ * A modal may close only for its declared shortcut, while focus is inside that topmost
+ * panel. Other app shortcuts are swallowed so they cannot operate content behind it.
+ */
+export function routeAppShortcut(shortcut: AppShortcut, e: KeyboardEvent): boolean {
+  const live = Array.from(entries).filter((entry) => entry.panel.isConnected && entry.isModal());
+  const panel = stackOrder(live.map((entry) => entry.panel))[0];
+  if (!panel) return false;
+
+  const entry = live.find((candidate) => candidate.panel === panel);
+  const target = e.target instanceof Node ? e.target : null;
+  const opener = entry?.shortcutOpener?.() ?? null;
+  const belongsToTopDialog =
+    target !== null && (panel.contains(target) || (opener !== null && opener.contains(target)));
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  if (!e.repeat && belongsToTopDialog && entry &&
+      entry.closeShortcut?.() === shortcut && entry.isDismissible()) {
+    entry.close();
+  }
+  return true;
 }
 
 /**
