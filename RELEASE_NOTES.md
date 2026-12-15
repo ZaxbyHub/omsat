@@ -1,17 +1,21 @@
-# Release Notes — OMSAT-C v1.0.24
+# OMSAT-C v1.0.25
 
-Windows x64 tester prerelease, 2026-12-13. The unsigned installer includes MedASR with sherpa-onnx, a standalone Python runtime, the required Microsoft VC++ runtime DLLs, and model notices. Installation and dictation work offline.
+Windows x64 tester prerelease. The installer bundles the MedASR ONNX model, vocabulary, standalone Python runtime, required DLLs and model notices. Test dictation offline after installation. The optional OpenVINO backend requires separately provisioned weights.
 
-## Highlights
+## Changes since v1.0.24
 
-- New Session, window close, and Quit ask before discarding a note or an active capture. The app rechecks the confirmation if the capture or note changes and removes the reload actions from the packaged menu. ([#102](https://github.com/ZaxbyHub/omsat/pull/102))
-- Choose Light, Dark, or System appearance. The updated interface improves Settings, Keyboard Help, recorder notices, and Training Mode layout.
-- Restart the transcription engine from Settings. The app detects an unresponsive worker and recovers when it can.
-- Training corrections are applied literally. The optional abbreviation and spelling stages protect common clinical terms and remain disabled by default.
-- The Windows installer ships a verified MedASR model and a self-contained runtime. OpenVINO requires separately provisioned weights.
+- Keep Stop reachable during recording and tie microphone feedback to the current attempt. [#104](https://github.com/ZaxbyHub/omsat/pull/104)
+- Preserve live edits and apply corrections to the selected occurrence. [#105](https://github.com/ZaxbyHub/omsat/pull/105)
+- Protect dictated values and clinical terms and show the state of the recognition pipeline. [#108](https://github.com/ZaxbyHub/omsat/pull/108)
+- Show the note revision being handed off and confirm the revision actually copied. [#110](https://github.com/ZaxbyHub/omsat/pull/110)
+- Keep multiline editing usable at zoom and improve keyboard and focus behavior. [#111](https://github.com/ZaxbyHub/omsat/pull/111)
+- Evaluate recognition changes against paired synthetic captures. [#113](https://github.com/ZaxbyHub/omsat/pull/113)
+- Distinguish unavailable Windows verification tools from invalid runtime files. [#114](https://github.com/ZaxbyHub/omsat/pull/114)
+- Make the installer fallback and recording-loss regression checks deterministic. [#115](https://github.com/ZaxbyHub/omsat/pull/115)
+- Stabilize the recording-loss visual check and exclude generated files from automated PR review. [#116](https://github.com/ZaxbyHub/omsat/pull/116) [#112](https://github.com/ZaxbyHub/omsat/pull/112)
 
-## Install
+## Install and test
 
-Download OMSAT-C-1.0.24-setup.exe and verify its SHA-256 with the attached manifest before running it. The verifier emits the manifest at `radiology-electron/release/INSTALLER_MANIFEST.md`. See the [Windows installation guide](https://github.com/ZaxbyHub/omsat/blob/v1.0.24/docs/INSTALLATION.md) for deployment and verification options.
+Use `OMSAT-C-1.0.25-setup.exe` and verify its SHA-256 against the attached installer manifest. This is a tester build. Please try a synthetic dictation, edit while transcription completes, review the text before copying, and repeat at increased zoom.
 
-See the [changelog](https://github.com/ZaxbyHub/omsat/blob/v1.0.24/CHANGELOG.md#1024---2026-12-13) for the complete change list.
+[Full comparison](https://github.com/ZaxbyHub/omsat/compare/v1.0.24...v1.0.25)

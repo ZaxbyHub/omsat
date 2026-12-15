@@ -4,11 +4,21 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.0.25] - 2026-12-15
+
 ### Fixed
 
 - Protect dictated measurements, recognized clinical terms, and saved corrections in the optional spelling and abbreviation stages (#89).
 - Show optional-stage availability and specific recovery guidance from the current engine (#90).
 - Apply saved numeric corrections to whole values only (#106).
+
+- Keep Stop reachable during recording and tie microphone feedback to the current attempt. ([#104](https://github.com/ZaxbyHub/omsat/pull/104))
+- Preserve live edits and apply corrections to the selected occurrence. ([#105](https://github.com/ZaxbyHub/omsat/pull/105))
+- Show the note revision being handed off and confirm the revision actually copied. ([#110](https://github.com/ZaxbyHub/omsat/pull/110))
+- Keep multiline editing usable at zoom and improve keyboard and focus behavior. ([#111](https://github.com/ZaxbyHub/omsat/pull/111))
+- Evaluate recognition changes against paired synthetic captures. ([#113](https://github.com/ZaxbyHub/omsat/pull/113))
+- Distinguish unavailable Windows verification tools from invalid runtime files. ([#114](https://github.com/ZaxbyHub/omsat/pull/114))
+- Make the installer fallback and recording-loss regression checks deterministic. ([#115](https://github.com/ZaxbyHub/omsat/pull/115))
 
 ## [1.0.24] - 2026-12-13
 
