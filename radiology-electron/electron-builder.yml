@@ -33,6 +33,8 @@
         "!*.pyo",
         "!**/__pycache__",
         "!test_*.py",
+        "!closeout_*.py",
+        "!closeout_fixtures/**",
         "!pytest_cache/**",
         "!*.log"
       ]

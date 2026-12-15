@@ -264,6 +264,25 @@ jobs:
           python -m pytest python/test_real_model_smoke.py -v
           --junitxml=test-results/real-model-junit.xml
           --basetemp=.pytest-tmp-ci
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: radiology-electron/package-lock.json
+      - name: Install locked desktop qualification dependencies
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = "Stop"
+          npm ci --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node node_modules/electron/install.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Check qualification runner binding and cleanup
+        timeout-minutes: 2
+        run: ./scripts/test-run-model-qualification.ps1
+      - name: Qualify synthetic clinical meaning and endpoint comparisons
+        timeout-minutes: 35
+        run: ./scripts/run-model-qualification.ps1 -ReferenceAudio "$env:SMOKE_DIR/audio/0.wav"
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@v4

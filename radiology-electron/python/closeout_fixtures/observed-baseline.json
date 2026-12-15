@@ -1,0 +1,192 @@
+{
+  "case_errors": {
+    "electron/e-date-a": {
+      "case_sha256": "7578342cadaf42b190bcb35a912622e9ac994ce5e2c846791c6abfc11d889f4f",
+      "errors": [
+        "dates_missing",
+        "final_word_dropped",
+        "heading_missing",
+        "leading_word_changed"
+      ]
+    },
+    "electron/e-date-b": {
+      "case_sha256": "6afc38a3578791480387355998ad738edd46cc7c2765f7868c49b560291e4fb4",
+      "errors": [
+        "dates_missing",
+        "final_word_dropped",
+        "heading_missing",
+        "leading_word_changed"
+      ]
+    },
+    "electron/e-end-a": {
+      "case_sha256": "fff2f7c8c66e0c1df29f247edcf54184834310cbd8bf9e32a68edb99c754d2eb",
+      "errors": []
+    },
+    "electron/e-end-b": {
+      "case_sha256": "a93405497776a5fba13b425e7efcaba30a306fa3728f3c4ced7284a853a07f24",
+      "errors": []
+    },
+    "electron/e-interval-a": {
+      "case_sha256": "6875df62128a0935d975e47ab22c918f4f59c73a4e91be21ac81ffc115689419",
+      "errors": [
+        "leading_word_changed"
+      ]
+    },
+    "electron/e-interval-a-noise": {
+      "case_sha256": "db84d943e72fd904d36ba8bceabad0a89e4b63dfe9629476c9a1b514ec7c9397",
+      "errors": [
+        "leading_word_changed"
+      ]
+    },
+    "electron/e-interval-b": {
+      "case_sha256": "8b7d434e24104df1a6661f78aeb571fca4e6066ca4a4da15b83d06e5f2c2a05b",
+      "errors": [
+        "leading_word_changed"
+      ]
+    },
+    "electron/e-interval-b-noise": {
+      "case_sha256": "3417a762fdf48ab1d17b3c2586ae266e62a5ef2b96c09e8e0f1f41507e243b6e",
+      "errors": [
+        "leading_word_changed"
+      ]
+    },
+    "electron/e-neg-a": {
+      "case_sha256": "9e7c09ddf0d79083cd460847c16f5c683c1be641b39e49f0b792ade59e75e95d",
+      "errors": []
+    },
+    "electron/e-neg-b": {
+      "case_sha256": "29c41b3682d41ea90e06ac28e315a33909252240e1ff68eb8170d3dacc9cc8aa",
+      "errors": []
+    },
+    "electron/e-seam": {
+      "case_sha256": "ff8c9fbbda10fb6fa5a247a246a533aeb42e47cd591074bb4f7daa76ebeeb5ed",
+      "errors": []
+    },
+    "electron/e-side-a": {
+      "case_sha256": "7fa1b08d93a06a7e9efc501e0607d775b22d9f864ca21233949cd6208ed6d4ce",
+      "errors": [
+        "final_word_dropped",
+        "labels_missing"
+      ]
+    },
+    "electron/e-side-a-noise": {
+      "case_sha256": "547868f49c8a5a0d505ed24b8cc0adba4d8a64ce7c74cdc33c9237a46cab2c21",
+      "errors": [
+        "final_word_dropped",
+        "labels_missing",
+        "leading_word_changed"
+      ]
+    },
+    "electron/e-side-b": {
+      "case_sha256": "610760a4c50db71e762e081c902bacca0cf94bfe6441b95ec70a5d112d0e9a45",
+      "errors": [
+        "final_word_dropped",
+        "labels_missing"
+      ]
+    },
+    "electron/e-side-b-noise": {
+      "case_sha256": "1c067ed85b73065fa43c59224550f2253f7d903c8296c24999e8c9ca7e839e21",
+      "errors": [
+        "final_word_dropped",
+        "labels_missing",
+        "leading_word_changed"
+      ]
+    },
+    "worker/e-date-a": {
+      "case_sha256": "7578342cadaf42b190bcb35a912622e9ac994ce5e2c846791c6abfc11d889f4f",
+      "errors": [
+        "dates_missing",
+        "final_word_dropped",
+        "heading_missing",
+        "leading_word_changed"
+      ]
+    },
+    "worker/e-date-b": {
+      "case_sha256": "6afc38a3578791480387355998ad738edd46cc7c2765f7868c49b560291e4fb4",
+      "errors": [
+        "dates_missing",
+        "final_word_dropped"
+      ]
+    },
+    "worker/e-end-a": {
+      "case_sha256": "fff2f7c8c66e0c1df29f247edcf54184834310cbd8bf9e32a68edb99c754d2eb",
+      "errors": []
+    },
+    "worker/e-end-b": {
+      "case_sha256": "a93405497776a5fba13b425e7efcaba30a306fa3728f3c4ced7284a853a07f24",
+      "errors": []
+    },
+    "worker/e-interval-a": {
+      "case_sha256": "6875df62128a0935d975e47ab22c918f4f59c73a4e91be21ac81ffc115689419",
+      "errors": [
+        "leading_word_changed"
+      ]
+    },
+    "worker/e-interval-a-noise": {
+      "case_sha256": "db84d943e72fd904d36ba8bceabad0a89e4b63dfe9629476c9a1b514ec7c9397",
+      "errors": [
+        "leading_word_changed"
+      ]
+    },
+    "worker/e-interval-b": {
+      "case_sha256": "8b7d434e24104df1a6661f78aeb571fca4e6066ca4a4da15b83d06e5f2c2a05b",
+      "errors": [
+        "leading_word_changed"
+      ]
+    },
+    "worker/e-interval-b-noise": {
+      "case_sha256": "3417a762fdf48ab1d17b3c2586ae266e62a5ef2b96c09e8e0f1f41507e243b6e",
+      "errors": [
+        "leading_word_changed"
+      ]
+    },
+    "worker/e-neg-a": {
+      "case_sha256": "9e7c09ddf0d79083cd460847c16f5c683c1be641b39e49f0b792ade59e75e95d",
+      "errors": []
+    },
+    "worker/e-neg-b": {
+      "case_sha256": "29c41b3682d41ea90e06ac28e315a33909252240e1ff68eb8170d3dacc9cc8aa",
+      "errors": []
+    },
+    "worker/e-seam": {
+      "case_sha256": "ff8c9fbbda10fb6fa5a247a246a533aeb42e47cd591074bb4f7daa76ebeeb5ed",
+      "errors": []
+    },
+    "worker/e-side-a": {
+      "case_sha256": "7fa1b08d93a06a7e9efc501e0607d775b22d9f864ca21233949cd6208ed6d4ce",
+      "errors": [
+        "final_word_dropped",
+        "labels_missing"
+      ]
+    },
+    "worker/e-side-a-noise": {
+      "case_sha256": "547868f49c8a5a0d505ed24b8cc0adba4d8a64ce7c74cdc33c9237a46cab2c21",
+      "errors": [
+        "final_word_dropped",
+        "labels_missing"
+      ]
+    },
+    "worker/e-side-b": {
+      "case_sha256": "610760a4c50db71e762e081c902bacca0cf94bfe6441b95ec70a5d112d0e9a45",
+      "errors": [
+        "final_word_dropped",
+        "labels_missing"
+      ]
+    },
+    "worker/e-side-b-noise": {
+      "case_sha256": "1c067ed85b73065fa43c59224550f2253f7d903c8296c24999e8c9ca7e839e21",
+      "errors": [
+        "final_word_dropped",
+        "labels_missing"
+      ]
+    }
+  },
+  "corpus_sha256": "41f2e1f9385fe1427f22c1d25252a36ad5551e5f5a31e628d778c37bf404a96b",
+  "schema": 1,
+  "provenance": {
+    "run_id": "qualificationBaseline01",
+    "worker_capture_sha256": "e3e10b76708bc377f37c18dad62f5f3071dae7e26ffdc996d4a712ba83adf1ef",
+    "electron_capture_sha256": "0f80ebf8d8701111d3b69f190b2e672038084c61acea064cd3bce27086c47f3f",
+    "interpretation": "Observed output of unchanged model and settings before any context candidate replay. Error rows describe this finite synthetic fixture set."
+  }
+}

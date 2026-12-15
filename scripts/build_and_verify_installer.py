@@ -20,6 +20,7 @@ Exit codes:
 import os
 import sys
 import json
+import re
 import hashlib
 import shutil
 import subprocess
@@ -61,6 +62,7 @@ INSTALLER_NAME = f"OMSAT-C-{VERSION}-setup.exe"
 # this exact path and name this script as a generator.
 OUTPUT_MANIFEST = ELECTRON_DIR / "release" / "INSTALLER_MANIFEST.md"
 OUTPUT_JSON = PROJECT_ROOT / "dist" / "installer_manifest.json"
+SIGNATURE_RECEIPT_PREFIX = "OMSAT_SIGNATURE_RECEIPT "
 
 
 def resolve_npm() -> str:
@@ -113,13 +115,32 @@ def build_installer() -> bool:
         print(f"Removed stale manifest: {OUTPUT_MANIFEST}")
 
     # Run the build command in the electron directory
-    success, stdout, stderr = run_command(
+    success, stdout, _ = run_command(
         ["npm", "run", "build:installer"], cwd=ELECTRON_DIR
     )
 
     if not success:
         print("ERROR: Build failed", file=sys.stderr)
         return False
+
+    for line in stdout.splitlines():
+        if not line.startswith(SIGNATURE_RECEIPT_PREFIX) or len(line) > 512:
+            continue
+        try:
+            receipt = json.loads(line[len(SIGNATURE_RECEIPT_PREFIX):])
+        except ValueError:
+            continue
+        if (
+            isinstance(receipt, dict)
+            and receipt.keys() == {"file", "sha256", "tool", "reason"}
+            and isinstance(receipt["file"], str)
+            and re.fullmatch(r"msvcp140(?:_[a-z0-9_]+)?\.dll", receipt["file"], re.IGNORECASE | re.ASCII)
+            and isinstance(receipt["sha256"], str)
+            and re.fullmatch(r"[0-9a-f]{64}", receipt["sha256"])
+            and receipt["tool"] == "Get-AuthenticodeSignature"
+            and receipt["reason"] == "verified"
+        ):
+            print(line)
 
     print("Build completed successfully")
     return True
