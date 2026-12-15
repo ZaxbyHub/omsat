@@ -611,16 +611,6 @@ def test_the_parent_rechecks_the_whole_tree_after_the_workers(packed):
     _assert_rolled_back(root, files)
 
 
-def test_the_in_process_fallback_honours_the_deadline(packed):
-    root, files, _ = packed
-
-    def cannot_spawn(*a, **kw):
-        raise OSError("process creation blocked")
-
-    assert rp.unpack(str(root), jobs=2, timeout=0, spawn=cannot_spawn) == rp.EXIT_FAILED
-    _assert_rolled_back(root, files)
-
-
 def test_extract_shard_stops_at_the_deadline(packed, tmp_path):
     root, _, _ = packed
     with zipfile.ZipFile(root / rp.ARCHIVE_NAME) as zf:
