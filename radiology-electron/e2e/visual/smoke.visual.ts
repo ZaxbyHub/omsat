@@ -7,6 +7,7 @@
  */
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { isLocalUrl } from './origin';
+import { expectVisualCapture, limitVisualCapture } from './capture-audio';
 import { DEFAULT_SMOKE_CONFIG, installElectronApiStub, type SmokeConfig } from './electron-api-stub';
 
 const offOrigin: string[] = [];
@@ -100,17 +101,23 @@ test('training mode with a word selected', async ({ page }) => {
 });
 
 test('error toast: a failed transcription stays until dismissed', async ({ page }) => {
+  // Eight 4096-sample blocks at 16 kHz round to 2.0 seconds.
+  const blocks = 8;
   await open(page);
+  await limitVisualCapture(page, blocks);
   await page.getByRole('button', { name: 'Start Recording' }).click();
   await expect(page.getByRole('button', { name: 'Stop Recording' })).toBeVisible();
-  await page.waitForTimeout(2_000);
+  await expectVisualCapture(page, blocks);
   await page.evaluate(() => {
     (window as unknown as { __omsatSmoke: { mode: string } }).__omsatSmoke.mode = 'error';
   });
   // Stop with Escape (the keyboard contract; the pulsing button never settles for a click).
   await page.keyboard.press('Escape');
   const message = 'Audio from take 1, window 1 was lost';
+  const duration = 'seconds 0.0–2.0';
   await expect(alertRegion(page)).toContainText(message);
+  await expect(alertRegion(page)).toContainText(duration);
+  await expect(page.getByRole('list', { name: 'Missing audio' })).toContainText(duration);
   await expect(page.getByRole('button', { name: 'Start Recording' })).toBeEnabled();
   // Past the 5 s auto-dismiss of an info toast: an error is still there.
   await page.waitForTimeout(6_000);
