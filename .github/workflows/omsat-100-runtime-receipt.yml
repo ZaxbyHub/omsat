@@ -1,0 +1,22 @@
+name: 'OMSAT #100 installed runtime identity'
+on:
+  push:
+    branches: [codex/omsat-100-runtime-f6a20b]
+    paths: ['.github/workflows/omsat-100-runtime-receipt.yml', 'scripts/omsat-runtime-receipt/**']
+permissions:
+  contents: read
+jobs:
+  runtime:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Measure installed v1.0.25 runtime and clean up
+        timeout-minutes: 10
+        shell: pwsh
+        run: ./scripts/omsat-runtime-receipt/run.ps1
