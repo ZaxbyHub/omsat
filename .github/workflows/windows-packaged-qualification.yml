@@ -1,0 +1,33 @@
+name: Windows packaged qualification
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: windows-packaged-qualification
+  cancel-in-progress: false
+jobs:
+  installed-journey:
+    runs-on: windows-2025
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install locked test dependencies
+        working-directory: radiology-electron
+        timeout-minutes: 4
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Run the pinned v1.0.25 installed journey
+        env:
+          OMSAT_RUN_PACKAGED_WINDOWS_JOURNEY: '1'
+        timeout-minutes: 14
+        run: npm --prefix radiology-electron test -- src/main/__tests__/closeout-packaged-journey.test.ts
+      - name: Verify cleanup even when the acceptance step stops
+        if: always()
+        shell: pwsh
+        timeout-minutes: 3
+        run: ./scripts/omsat-journey/run.ps1 -CleanupOnly
