@@ -64,10 +64,10 @@
             "captureInterruptAndRetry": "pass",
             "editSelectionMeasurementAndCopyScope": "pass",
             "selectedOccurrenceCorrection": "pass",
-            "deniedThenExactNativeClipboard": "pass",
-            "restartAndSecondTake": "pass",
             "wrongSinkControl": "detected",
-            "leakedTrackControl": "detected"
+            "leakedTrackControl": "detected",
+            "deniedThenExactNativeClipboard": "pass",
+            "restartAndSecondTake": "pass"
           }
         }
       },
@@ -119,7 +119,7 @@
           "id": 158641945166,
           "setup": "success",
           "outcome": "success",
-          "cleanup": "verified",
+          "cleanup": "runner-teardown",
           "phases": {
             "vitest": "pass",
             "nodeTypecheck": "pass",
@@ -133,7 +133,7 @@
           "id": 158641945247,
           "setup": "success",
           "outcome": "success",
-          "cleanup": "verified",
+          "cleanup": "runner-teardown",
           "phases": {
             "fullWorkerSuite": "pass"
           }
@@ -142,7 +142,7 @@
           "id": 158641945211,
           "setup": "success",
           "outcome": "success",
-          "cleanup": "verified",
+          "cleanup": "runner-teardown",
           "phases": {
             "workerProtocol": "pass"
           }
@@ -151,7 +151,7 @@
           "id": 158641944729,
           "setup": "success",
           "outcome": "success",
-          "cleanup": "verified",
+          "cleanup": "scratch-removal-verified",
           "phases": {
             "modelHashVerified": "pass",
             "realWorkerModelSmoke": "pass",

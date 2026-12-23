@@ -4,6 +4,13 @@
 const fs = require('node:fs');
 const { isDeepStrictEqual } = require('node:util');
 
+const suiteCleanup = {
+  node: 'runner-teardown',
+  python: 'runner-teardown',
+  protocol: 'runner-teardown',
+  model: 'scratch-removal-verified',
+};
+
 const phases = {
   lifecycle: {
     lifecycle: {
@@ -137,7 +144,7 @@ function verifyRun(kind, run, pins) {
     matches(job.id, pin.jobs[role], label + ' job ID');
     matches(job.setup, 'success', label + ' setup');
     matches(job.outcome, 'success', label + ' outcome');
-    matches(job.cleanup, 'verified', label + ' cleanup');
+    matches(job.cleanup, kind === 'suites' ? suiteCleanup[role] : 'verified', label + ' cleanup');
     matches(job.phases, phases[kind][role], label + ' phases');
   }
 }

@@ -1,0 +1,117 @@
+name: Generate Windows qualification receipt
+on:
+  push:
+    branches:
+      - docs/omsat-100-windows-qualification
+      - qualification/omsat-100-verify-*
+    paths:
+      - .github/workflows/windows-qualification-receipt.yml
+      - qualification/windows-v1.0.25-*.json
+      - scripts/collect-windows-qualification.cjs
+      - scripts/verify-windows-qualification.cjs
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: read
+concurrency:
+  group: omsat-100-windows-qualification-receipt
+  cancel-in-progress: false
+jobs:
+  generate:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check receipt verifier and cleanup regression
+        timeout-minutes: 1
+        shell: pwsh
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          node --check scripts/collect-windows-qualification.cjs
+          if ($LASTEXITCODE -ne 0) { throw 'Receipt collector syntax check failed' }
+          @'
+          const assert = require('node:assert/strict');
+          const { readJson, verifyReceipt } = require('./scripts/verify-windows-qualification.cjs');
+          const pins = readJson('qualification/windows-v1.0.25-pins.json');
+          const receipt = readJson('qualification/windows-v1.0.25-receipt.json');
+          verifyReceipt(pins, receipt);
+          for (const role of ['node', 'python', 'protocol', 'model']) {
+            const mutation = structuredClone(receipt);
+            mutation.runs.suites.jobs[role].cleanup = 'verified';
+            assert.throws(() => verifyReceipt(pins, mutation), { message: 'suites.' + role + ' cleanup does not match' });
+          }
+          console.log('Rejected the old cleanup value for all four suite jobs');
+          '@ | node --max-old-space-size=256
+          if ($LASTEXITCODE -ne 0) { throw 'Cleanup regression check failed' }
+      - name: Reject a suite checkout with no candidate parent
+        timeout-minutes: 1
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          $mutated = Join-Path $env:RUNNER_TEMP 'omsat-100-mutated-pins.json'
+          $output = Join-Path $env:RUNNER_TEMP 'omsat-100-mutated-receipt.json'
+          @'
+          const { readJson } = require('./scripts/verify-windows-qualification.cjs');
+          const { writeFileSync } = require('node:fs');
+          const pins = readJson('qualification/windows-v1.0.25-pins.json');
+          pins.candidateSource = pins.runs.suites.head;
+          writeFileSync(process.argv[2], JSON.stringify(pins, null, 2) + '\n', { flag: 'wx' });
+          '@ | node --max-old-space-size=256 - $mutated
+          if ($LASTEXITCODE -ne 0) { throw 'Could not write the mutation fixture' }
+          $ErrorActionPreference = 'Continue'
+          $result = node --max-old-space-size=256 scripts/collect-windows-qualification.cjs $mutated $output 2>&1
+          $nativeExit = $LASTEXITCODE
+          $ErrorActionPreference = 'Stop'
+          $expected = 'The hosted suite checkout must add only the pinned workflow to the candidate source'
+          if ($nativeExit -ne 1 -or ($result -join "`n") -cne $expected -or (Test-Path -LiteralPath $output)) {
+            throw "Suite checkout mutation did not produce the expected failure: $result"
+          }
+          Write-Output $expected
+          exit 0
+      - name: Generate from pinned Windows Actions evidence
+        timeout-minutes: 6
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          $output = Join-Path $env:RUNNER_TEMP 'windows-v1.0.25-receipt.json'
+          node --max-old-space-size=256 scripts/collect-windows-qualification.cjs qualification/windows-v1.0.25-pins.json $output
+          if ($LASTEXITCODE -ne 0) { throw 'Receipt collection failed' }
+      - name: Upload generated receipt
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-v1.0.25-receipt
+          path: ${{ runner.temp }}/windows-v1.0.25-receipt.json
+          if-no-files-found: error
+      - name: Compare generated receipt with the archived result
+        shell: pwsh
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          $generated = Get-Content -Raw -LiteralPath (Join-Path $env:RUNNER_TEMP 'windows-v1.0.25-receipt.json')
+          $archived = Get-Content -Raw -LiteralPath 'qualification/windows-v1.0.25-receipt.json'
+          if ($generated.Replace("`r`n", "`n") -cne $archived.Replace("`r`n", "`n")) {
+            throw 'The archived receipt differs from the generated artifact'
+          }
+      - name: Remove runner receipt scratch
+        if: always()
+        shell: pwsh
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          foreach ($name in 'windows-v1.0.25-receipt.json', 'omsat-100-mutated-pins.json', 'omsat-100-mutated-receipt.json') {
+            $output = Join-Path $env:RUNNER_TEMP $name
+            if (Test-Path -LiteralPath $output) { Remove-Item -LiteralPath $output }
+            if (Test-Path -LiteralPath $output) { throw 'Receipt scratch remains' }
+          }

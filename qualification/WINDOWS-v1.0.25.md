@@ -46,6 +46,8 @@ The Windows suite checkout `a3a1869481f6028413f23318147939263268c4fa` adds only 
 | [Vitest, type checks, build, and visual sweep](https://github.com/ZaxbyHub/omsat/actions/runs/51349725255/job/158641945166) | 1,295 Vitest tests passed, 2 skipped. Both TypeScript projects, the build, and offline startup net-log passed. The visual sweep passed 117 tests. |
 | [Dedicated real-model checks](https://github.com/ZaxbyHub/omsat/actions/runs/51349725255/job/158641944729) | The model hash matched. All 7 real-model smoke checks passed. The dedicated Electron capture and paired model gate passed. The worker path verified the reference and 15 scoped cases. |
 
+The Vitest, full worker, and protocol job logs show hosted runner teardown. The dedicated model job also verified scratch removal. These suite jobs did not independently check for remaining processes or listeners.
+
 The dedicated model job exercised the model-dependent cases skipped by the ordinary worker and Vitest jobs. Vitest also skipped one token-contrast check. The earlier journey attempt stopped on a punctuation-sensitive test selector, and the earlier runtime probe stopped at its inventory limit. Both attempts verified cleanup. [Journey diagnostic](https://github.com/ZaxbyHub/omsat/actions/runs/51350802460/job/158645633396) · [Runtime diagnostic](https://github.com/ZaxbyHub/omsat/actions/runs/51353806677/job/158655987088)
 
 The suite result artifacts are scheduled to expire on March 23, 2027 UTC. The receipt preserves the checked outcomes and exact run, attempt, workflow, checkout, and job identities. [Suite artifacts](https://github.com/ZaxbyHub/omsat/actions/runs/51349725255#artifacts)
@@ -54,7 +56,9 @@ Physical microphones and headsets, human studies, and live destinations remain m
 
 ## Verify the receipt
 
-The [pins file](windows-v1.0.25-pins.json) records the release identities and expected workflow, attempt, and job IDs. The [receipt](windows-v1.0.25-receipt.json) records phase outcomes reviewed against the linked logs. The offline verifier checks that those two records agree and that all required phases passed, with both seeded journey controls detected. The linked logs are the source for the observed results. The receipt describes the v1.0.25 release checkout. The PR base is the parent of that release-preparation commit.
+The [pins file](windows-v1.0.25-pins.json) records the release identities and expected workflow, attempt, and job IDs. The [receipt workflow](../.github/workflows/windows-qualification-receipt.yml) runs on a disposable Windows image. It uses Actions run and job metadata, successful step outcomes, and explicit log markers from the pinned qualification jobs to generate and upload the [receipt](windows-v1.0.25-receipt.json). The offline verifier checks that the receipt agrees with the pins, that all required phases passed, and that both seeded journey controls were detected.
+
+The collector verifies that the hosted suite checkout is a direct child of the release source and adds only the pinned suite workflow. The model job verifies its own model asset. The source suites do not measure the installed binary or runtime. The lifecycle and journey jobs verify the candidate installer, and the separate runtime job measures the installed payload and interpreter. The PR base is the parent of the release-preparation commit.
 
 Run from the repository root:
 

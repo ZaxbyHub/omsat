@@ -60,6 +60,15 @@ describe('Windows qualification receipt', () => {
     expect(() => verifyReceipt(pins, receipt)).toThrow('lifecycle.lifecycle setup');
   });
 
+  it.each(['node', 'python', 'protocol', 'model'] as const)(
+    'rejects an unqualified cleanup claim for the %s suite',
+    (role) => {
+      const receipt = loadReceipt();
+      receipt.runs.suites.jobs[role].cleanup = 'verified';
+      expect(() => verifyReceipt(pins, receipt)).toThrow(`suites.${role} cleanup`);
+    },
+  );
+
   it('rejects evidence from another workflow head or job', () => {
     const receipt = loadReceipt();
     receipt.runs.suites.head = receipt.runs.journey.head;
