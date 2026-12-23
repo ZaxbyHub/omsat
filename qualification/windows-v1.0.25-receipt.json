@@ -1,0 +1,166 @@
+{
+  "schema": 1,
+  "runs": {
+    "lifecycle": {
+      "run": 51344210702,
+      "head": "bad56a06482c9d50c99722c38fcb218b1a0fe72b",
+      "binding": {
+        "source": "aaec17b58f8c030f4cfbe5ef8fcdf24f8102e880",
+        "candidate": {
+          "version": "1.0.25",
+          "asset": "OMSAT-C-1.0.25-setup.exe",
+          "bytes": 526596998,
+          "sha256": "c5aa587343275f421e980d3d6fb105e94a3cb100e983ba96e4ad127ef9d3e7b6"
+        },
+        "predecessor": {
+          "version": "1.0.23",
+          "asset": "OMSAT-C-1.0.23-setup.exe",
+          "bytes": 526531927,
+          "sha256": "761eaf6808fcee9052990a00af41e92a3e3e2dfe3efbdfebf2ec307cf296a9d3"
+        }
+      },
+      "jobs": {
+        "lifecycle": {
+          "id": 158623019675,
+          "setup": "success",
+          "outcome": "success",
+          "cleanup": "verified",
+          "phases": {
+            "bothInstallerPins": "pass",
+            "cleanInstall": "pass",
+            "cleanOfflineLaunch": "pass",
+            "defaultUninstallRetainsData": "pass",
+            "predecessorInstall": "pass",
+            "inPlaceUpgradeRetainsData": "pass",
+            "upgradedOfflineLaunch": "pass",
+            "optedInUninstallRemovesData": "pass"
+          }
+        }
+      },
+      "attempt": 1,
+      "workflow": ".github/workflows/omsat-100-qualification.yml"
+    },
+    "journey": {
+      "run": 51351583021,
+      "head": "bdc7966cd887b01e23e6d7f3c7524c208152a0eb",
+      "binding": {
+        "source": "aaec17b58f8c030f4cfbe5ef8fcdf24f8102e880",
+        "candidate": {
+          "version": "1.0.25",
+          "asset": "OMSAT-C-1.0.25-setup.exe",
+          "bytes": 526596998,
+          "sha256": "c5aa587343275f421e980d3d6fb105e94a3cb100e983ba96e4ad127ef9d3e7b6"
+        },
+        "modelSha256": "2c20f03265ee6144c566fd18b0f7bbb4f0d005d11ce9440dd641920210f4c33a"
+      },
+      "jobs": {
+        "journey": {
+          "id": 158648310630,
+          "setup": "success",
+          "outcome": "success",
+          "cleanup": "verified",
+          "phases": {
+            "installedEngineReady": "pass",
+            "captureInterruptAndRetry": "pass",
+            "editSelectionMeasurementAndCopyScope": "pass",
+            "selectedOccurrenceCorrection": "pass",
+            "wrongSinkControl": "detected",
+            "leakedTrackControl": "detected",
+            "deniedThenExactNativeClipboard": "pass",
+            "restartAndSecondTake": "pass"
+          }
+        }
+      },
+      "attempt": 1,
+      "workflow": ".github/workflows/omsat-100-packaged-journey.yml"
+    },
+    "runtime": {
+      "run": 51354846451,
+      "head": "8ae3919382a0b9031bec3738155a91d082e214d4",
+      "binding": {
+        "source": "aaec17b58f8c030f4cfbe5ef8fcdf24f8102e880",
+        "candidate": {
+          "version": "1.0.25",
+          "asset": "OMSAT-C-1.0.25-setup.exe",
+          "bytes": 526596998,
+          "sha256": "c5aa587343275f421e980d3d6fb105e94a3cb100e983ba96e4ad127ef9d3e7b6"
+        },
+        "runtime": {
+          "algorithm": "sha256-installed-payload-manifest-v1",
+          "manifestBytes": 3876592,
+          "payloadFiles": 21986,
+          "sha256": "6d226c6d0cd250d6a123f8e49ec64aea18731bd883a8fee45697ec1e538a2946",
+          "interpreterSha256": "5f7b89a612c9b8af1d6456cdfcd1dbe5ca630849e79aebced9bee9a6694952ec"
+        }
+      },
+      "jobs": {
+        "runtime": {
+          "id": 158659580828,
+          "setup": "success",
+          "outcome": "success",
+          "cleanup": "verified",
+          "phases": {
+            "installedRuntimeIdentity": "pass"
+          }
+        }
+      },
+      "attempt": 1,
+      "workflow": ".github/workflows/omsat-100-runtime-receipt.yml"
+    },
+    "suites": {
+      "run": 51349725255,
+      "head": "a3a1869481f6028413f23318147939263268c4fa",
+      "binding": {
+        "source": "aaec17b58f8c030f4cfbe5ef8fcdf24f8102e880",
+        "modelSha256": "2c20f03265ee6144c566fd18b0f7bbb4f0d005d11ce9440dd641920210f4c33a"
+      },
+      "jobs": {
+        "node": {
+          "id": 158641945166,
+          "setup": "success",
+          "outcome": "success",
+          "cleanup": "runner-teardown",
+          "phases": {
+            "vitest": "pass",
+            "nodeTypecheck": "pass",
+            "webTypecheck": "pass",
+            "build": "pass",
+            "offlineStartupNetlog": "pass",
+            "visualSweep": "pass"
+          }
+        },
+        "python": {
+          "id": 158641945247,
+          "setup": "success",
+          "outcome": "success",
+          "cleanup": "runner-teardown",
+          "phases": {
+            "fullWorkerSuite": "pass"
+          }
+        },
+        "protocol": {
+          "id": 158641945211,
+          "setup": "success",
+          "outcome": "success",
+          "cleanup": "runner-teardown",
+          "phases": {
+            "workerProtocol": "pass"
+          }
+        },
+        "model": {
+          "id": 158641944729,
+          "setup": "success",
+          "outcome": "success",
+          "cleanup": "scratch-removal-verified",
+          "phases": {
+            "modelHashVerified": "pass",
+            "realWorkerModelSmoke": "pass",
+            "pairedModelQualification": "pass"
+          }
+        }
+      },
+      "attempt": 1,
+      "workflow": ".github/workflows/omsat-100-candidate-suites.yml"
+    }
+  }
+}
