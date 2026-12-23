@@ -59,11 +59,11 @@ The [pins file](windows-v1.0.25-pins.json) records the release identities and ex
 Run from the repository root:
 
 ```sh
-node scripts/verify-windows-qualification.cjs docs/qualification/windows-v1.0.25-pins.json docs/qualification/windows-v1.0.25-receipt.json
+node scripts/verify-windows-qualification.cjs qualification/windows-v1.0.25-pins.json qualification/windows-v1.0.25-receipt.json
 npm --prefix radiology-electron test -- src/main/__tests__/closeout-packaged-journey.test.ts
 npm --prefix radiology-electron test -- src/main/__tests__/closeout-qualification-receipt.test.ts
 ```
 
-The default Vitest run verifies the evidence contract and exercises the sink and track assertions used by the installed harness. The manual [Windows packaged qualification workflow](../../.github/workflows/windows-packaged-qualification.yml) sets `OMSAT_RUN_PACKAGED_WINDOWS_JOURNEY=1` to run the full pinned-installer journey on a disposable Windows image. It verifies the installer and model before exercising the app. An independent cleanup step checks the runner even if the acceptance step stops before its own cleanup.
+The default Vitest run verifies the evidence contract and exercises the sink and track assertions used by the installed harness. The manual [Windows packaged qualification workflow](../.github/workflows/windows-packaged-qualification.yml) sets `OMSAT_RUN_PACKAGED_WINDOWS_JOURNEY=1` to run the full pinned-installer journey on a disposable Windows image. It verifies the installer and model before exercising the app. An independent cleanup step checks the runner even if the acceptance step stops before its own cleanup.
 
 The evidence runs used the exact [lifecycle workflow](https://github.com/ZaxbyHub/omsat/blob/bad56a06482c9d50c99722c38fcb218b1a0fe72b/.github/workflows/omsat-100-qualification.yml), [journey workflow](https://github.com/ZaxbyHub/omsat/blob/bdc7966cd887b01e23e6d7f3c7524c208152a0eb/.github/workflows/omsat-100-packaged-journey.yml), [runtime workflow](https://github.com/ZaxbyHub/omsat/blob/8ae3919382a0b9031bec3738155a91d082e214d4/.github/workflows/omsat-100-runtime-receipt.yml), and [suite workflow](https://github.com/ZaxbyHub/omsat/blob/a3a1869481f6028413f23318147939263268c4fa/.github/workflows/omsat-100-candidate-suites.yml).

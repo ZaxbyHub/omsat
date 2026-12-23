@@ -4,8 +4,8 @@ import { describe, expect, it } from 'vitest';
 const require = createRequire(import.meta.url);
 const { readJson, verifyReceipt } = require('../../../../scripts/verify-windows-qualification.cjs');
 const root = new URL('../../../../', import.meta.url);
-const pins = readJson(new URL('docs/qualification/windows-v1.0.25-pins.json', root));
-const loadReceipt = () => readJson(new URL('docs/qualification/windows-v1.0.25-receipt.json', root));
+const pins = readJson(new URL('qualification/windows-v1.0.25-pins.json', root));
+const loadReceipt = () => readJson(new URL('qualification/windows-v1.0.25-receipt.json', root));
 
 describe('Windows qualification receipt', () => {
   it('accepts the complete recorded qualification for the pinned release', () => {

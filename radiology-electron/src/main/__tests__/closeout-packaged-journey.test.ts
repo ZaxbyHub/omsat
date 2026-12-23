@@ -7,8 +7,8 @@ const require = createRequire(import.meta.url);
 const { readJson, verifyPackagedJourney } = require('../../../../scripts/verify-windows-qualification.cjs');
 const { requireClipboard, requireClosed } = require('../../../e2e/journey-controls.cjs');
 const root = new URL('../../../../', import.meta.url);
-const pins = readJson(new URL('docs/qualification/windows-v1.0.25-pins.json', root));
-const loadReceipt = () => readJson(new URL('docs/qualification/windows-v1.0.25-receipt.json', root));
+const pins = readJson(new URL('qualification/windows-v1.0.25-pins.json', root));
+const loadReceipt = () => readJson(new URL('qualification/windows-v1.0.25-receipt.json', root));
 
 describe('packaged Windows journey evidence', () => {
   it('accepts the installed-candidate journey with both seeded controls detected', () => {
