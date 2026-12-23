@@ -98,7 +98,7 @@ try {
         Write-Host 'Verified the installed app owns the loopback-only renderer automation listener.'
         $test = Join-Path $env:GITHUB_WORKSPACE 'radiology-electron\e2e\packaged-journey.cjs'
         try {
-            Run-Owned $node ('"{0}" {1} "{2}"' -f $test, $debugPort, $receipt) 175 'packaged renderer journey'
+            Run-Owned $node ('"{0}" {1} "{2}"' -f $test, $debugPort, $receipt) 245 'packaged renderer journey'
         } finally {
             if (Test-Path -LiteralPath $receipt) {
                 if ((Get-Item -LiteralPath $receipt).Length -gt 16384) {
@@ -124,14 +124,22 @@ try {
     Write-Host "Journey failed: $_"
     throw
 } finally {
+    $cleanupErrors = [Collections.Generic.List[string]]::new()
     try {
         Set-Clipboard -Value ''
+    } catch {
+        $cleanupErrors.Add("Clipboard: $_")
+    }
+    try {
         if (Test-Path -LiteralPath $uninstaller -PathType Leaf) {
             Run-Owned $uninstaller '/S --delete-app-data' 65 'silent uninstaller'
         }
         Wait-Condition { -not (Test-Path -LiteralPath $installDir) } 15 'installed tree removal'
         if (Test-Path -LiteralPath $defaultProfile) { throw 'Default profile remains after uninstall.' }
-    } finally {
+    } catch {
+        $cleanupErrors.Add("Uninstall: $_")
+    }
+    try {
         $root = [IO.Path]::GetFullPath($env:RUNNER_TEMP)
         $resolved = (Resolve-Path -LiteralPath $stage).ProviderPath
         if ($resolved -ine [IO.Path]::GetFullPath($stage) -or
@@ -142,6 +150,11 @@ try {
         Remove-Item -LiteralPath $stage -Recurse -Force
         if (Test-Path -LiteralPath $stage) { throw 'Synthetic staging directory remains.' }
         Write-Host 'Verified synthetic fixture, profile and staging cleanup.'
+    } catch {
+        $cleanupErrors.Add("Staging: $_")
+    }
+    if ($cleanupErrors.Count -ne 0) {
+        throw ('Cleanup failed: ' + ($cleanupErrors -join ' | '))
     }
 }
 Write-Host 'PACKAGED JOURNEY PASS.'

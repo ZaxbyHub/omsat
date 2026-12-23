@@ -9,7 +9,7 @@ const [, , port, receipt] = process.argv;
 assert.match(port, /^\d{1,5}$/);
 const ps = join(process.env.WINDIR, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 const sentinel = 'OMSAT_JOURNEY_SENTINEL';
-const initial = 'Draft \u03bc review: 2.4 cm. Echo then Echo. ';
+const initial = 'Draft \u03bc review: 2.4 cm. Echo then Echo again. ';
 const measurement = '2.4 cm';
 
 function log(line) {
@@ -209,9 +209,29 @@ async function main() {
     requireClipboard(expected);
     log('PASS denied Copy preserved the native sink; Retry copied exactly the final Unicode note');
 
-    await page.getByRole('button', { name: 'New Session', exact: true }).click();
-    await page.getByRole('button', { name: 'Discard', exact: true }).click();
-    await expect(editor).toHaveValue('');
+    const clearSession = async () => {
+      await page.getByRole('button', { name: 'New Session', exact: true }).click();
+      await page.getByRole('button', { name: 'Discard', exact: true }).click();
+      await expect(editor).toHaveValue('');
+    };
+    await clearSession();
+
+    await page.getByRole('button', { name: 'Open settings' }).click();
+    await page.getByRole('button', { name: 'Restart engine', exact: true }).click();
+    await expect(page.getByText('Engine restart started.', { exact: false })).toBeVisible({ timeout: 20000 });
+    if (await dialog.isVisible()) await page.keyboard.press('Escape');
+    await expect(start).toBeEnabled({ timeout: 55000 });
+    await start.click();
+    await expect(stopReview).toBeVisible();
+    await delay(6800);
+    await stopReview.click();
+    await expect(editor).toHaveValue(/blue triangle|yellow circle/i, { timeout: 40000 });
+    await expect(review.getByText('Ready to review.', { exact: true })).toBeVisible();
+    const restartedTracks = await page.evaluate(() => window.qualificationTracks.map(track => track.readyState));
+    requireClosed(restartedTracks);
+    assert.ok(restartedTracks.length >= 3, 'The post-restart take did not open a new microphone track');
+    log('PASS engine restart restored readiness and recognized a new take in the same installed profile');
+    await clearSession();
   } finally {
     await browser.close();
   }
