@@ -1,0 +1,22 @@
+name: 'Qualify OMSAT #100 Windows installers'
+on:
+  push:
+    branches: [codex/omsat-100-qual-7ad3a1]
+    paths: ['.github/workflows/omsat-100-qualification.yml', 'scripts/omsat-qualification/**']
+permissions:
+  contents: read
+concurrency:
+  group: omsat-100-windows-qualification
+  cancel-in-progress: false
+jobs:
+  qualification:
+    runs-on: windows-2025
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Qualify staged v1.0.23 and v1.0.25 installers
+        shell: pwsh
+        timeout-minutes: 22
+        run: ./scripts/omsat-qualification/qualify.ps1
