@@ -1,0 +1,263 @@
+name: 'OMSAT #100 candidate Windows suites'
+on:
+  push:
+    branches: [codex/omsat-100-journey-57cf09]
+    paths: ['.github/workflows/omsat-100-candidate-suites.yml']
+permissions:
+  contents: read
+concurrency:
+  group: omsat-100-candidate-suites
+  cancel-in-progress: false
+jobs:
+  node:
+    name: node (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest]
+    runs-on: ${{ matrix.os }}
+    # 40: the windows leg also installs Chromium and runs the visual smoke (issue #64) and
+    # the whole-app sweep (issue #65). The sweep's envelope is 20 minutes on a runner (about
+    # 5 locally: 76 zero-tolerance shots, 36 axe passes, geometry, the functional smoke).
+    # If it outgrows that, split the sweep into its own job rather than raising this again
+    # (e2e/visual/README.md, "CI").
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: radiology-electron
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: radiology-electron/package-lock.json
+      - name: Install (reproducible)
+        run: npm ci
+      - name: Typecheck (every project, incl. preload + vite/vitest configs)
+        run: npm run typecheck
+      - name: Test (vitest)
+        # --testTimeout 15000: CI-only headroom for cold-runner first imports
+        # (slowest local test ~2s vs the 5s default on a loaded windows runner).
+        run: >-
+          npx vitest run --reporter=default --reporter=junit
+          --outputFile=test-results/vitest-junit.xml
+          --testTimeout 15000
+      - name: Build (compile smoke; packaging gates live in build:win/mac/linux)
+        run: npm run build
+      - name: Offline startup net-log (no proxy detection, no network activity)
+        # Audit D-01: launch the built app with a Chromium net-log and fail on
+        # any WPAD/PAC, DNS, socket, TLS, HTTP or URL activity, or if the app
+        # dies or never reaches its main-process code. Windows only: WPAD
+        # auto-detection is a Windows default. Whether this runner would run
+        # WPAD without the switch depends on its proxy settings; the vitest pin
+        # (offline-network.test.ts) is what catches a removed switch. The
+        # electron package downloads its binary lazily, so materialize it first.
+        if: runner.os == 'Windows'
+        run: |
+          node node_modules/electron/install.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/check-startup-netlog.py --seconds 30 --keep-dir "$env:RUNNER_TEMP/netlog"
+      - name: Upload net-log evidence on failure
+        if: failure() && runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: startup-netlog-${{ matrix.os }}
+          path: ${{ runner.temp }}/netlog/
+          if-no-files-found: ignore
+      - name: Visual smoke and whole-app sweep (win32 pixel baselines)
+        # Issue #64 AC6: the production renderer built above, served from 127.0.0.1 with
+        # the electronAPI stub seam, compared against e2e/visual/__screenshots__/win32.
+        # Issue #65: --all adds the sweep (sweep.visual.ts: both themes, three viewports,
+        # zero tolerance, axe, geometry; sweep-functional.visual.ts: keyboard, dialogs,
+        # toasts, theme). The config runs it with retries 0 and workers 1; each sweep test
+        # has a 180 s timeout. Then the baseline set is checked against manifest.json and
+        # the gallery must be fresh: the regenerated file is identical to the committed one
+        # (git diff) and nothing in gallery/ is untracked or deleted (git status).
+        # Downloading the browser is build-time tooling like npm ci; the app itself never
+        # touches the network, and every spec fails on any off-loopback request. Pixel
+        # baselines are Windows-only: ubuntu runs no pixel checks.
+        if: runner.os == 'Windows'
+        run: |
+          npx playwright install chromium
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node e2e/visual/run-smoke.mjs --all
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node e2e/visual/verify-manifest.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node e2e/visual/generate-gallery.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git diff --exit-code -- e2e/visual/gallery
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $stale = git status --porcelain -- e2e/visual/gallery
+          if ($stale) { Write-Output $stale; Write-Error 'e2e/visual/gallery is stale: run node e2e/visual/generate-gallery.mjs and commit it'; exit 1 }
+      - name: Upload visual smoke and sweep results on failure
+        if: failure() && runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: visual-smoke-results
+          path: radiology-electron/e2e/visual/.results/
+          if-no-files-found: ignore
+          include-hidden-files: true
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: node-test-results-${{ matrix.os }}
+          path: radiology-electron/test-results/
+
+  python:
+    name: python (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: radiology-electron
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: radiology-electron/python/requirements.txt
+      # The suite's import census is exactly this light set (issue #21 proved
+      # green without the heavy runtime deps; they are mocked at their seams).
+      - name: Install suite dependencies
+        run: pip install numpy scipy pytest "psutil==7.2.2" "symspellpy==6.10.2"
+      - name: Test (pytest)
+        run: python -m pytest --junitxml=test-results/pytest-junit.xml --basetemp=.pytest-tmp-ci
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: python-test-results-${{ matrix.os }}
+          path: radiology-electron/test-results/
+
+  protocol-e2e:
+    name: protocol e2e smoke (windows)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: radiology-electron
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: radiology-electron/python/requirements.txt
+      - name: Install suite dependencies
+        run: pip install numpy scipy pytest "psutil==7.2.2" "symspellpy==6.10.2"
+      - name: Worker-protocol wire e2e
+        run: >-
+          python -m pytest python/test_protocol_v2.py python/test_dispatch_stdin.py
+          --junitxml=test-results/protocol-e2e-junit.xml
+          --basetemp=.pytest-tmp-ci
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: protocol-e2e-results
+          path: radiology-electron/test-results/
+
+  real-model:
+    name: real-model smoke (windows)
+    # Issue #75 (audit D-03, E-02): the one job that runs the real engine.
+    # It installs the pinned runtime requirements (what bundle-python.js
+    # installs), downloads the public MedASR int8 model and its package's test
+    # recording at build time from the source recorded in
+    # models/MODEL_MANIFEST.md (pinned to one revision), installs the model
+    # through fetch-assets (SHA-256 verified), and transcribes the recording
+    # through the real worker in the renderer's windows, asserting the exact
+    # text. The installed app never networks; this download is CI-only and
+    # nothing downloaded is committed.
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: radiology-electron
+    env:
+      MODEL_REVISION: 780221e413159bd82fcbd728632213cdf1b2bc81
+      MODEL_SHA256: 2c20f03265ee6144c566fd18b0f7bbb4f0d005d11ce9440dd641920210f4c33a
+      SMOKE_DIR: ${{ github.workspace }}/../omsat-real-model
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          # Its own cache key (the light suite jobs key on requirements.txt
+          # alone and would otherwise claim the entry without these wheels).
+          cache-dependency-path: |
+            radiology-electron/python/requirements.txt
+            .github/workflows/ci.yml
+      - name: Install pinned runtime requirements
+        run: >-
+          python -m pip install -r python/requirements.txt pytest
+          --extra-index-url https://download.pytorch.org/whl/cpu
+      - name: Cache model and test recording (keyed on the model SHA-256)
+        id: model-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.SMOKE_DIR }}
+          key: medasr-int8-v2-${{ env.MODEL_SHA256 }}-${{ env.MODEL_REVISION }}
+      - name: Download model and test recording (build time only)
+        if: steps.model-cache.outputs.cache-hit != 'true'
+        # The model gets a directory of its own: fetch-assets --from refuses a
+        # source directory holding any file that is not a golden asset, so the
+        # recording sits beside it, not in it.
+        run: |
+          $base = "https://huggingface.co/csukuangfj/sherpa-onnx-medasr-ctc-en-int8-2025-12-25/resolve/$env:MODEL_REVISION"
+          New-Item -ItemType Directory -Force -Path "$env:SMOKE_DIR/model", "$env:SMOKE_DIR/audio" | Out-Null
+          curl.exe -fsSL --retry 3 -o "$env:SMOKE_DIR/model/model.int8.onnx" "$base/model.int8.onnx"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          curl.exe -fsSL --retry 3 -o "$env:SMOKE_DIR/audio/0.wav" "$base/test_wavs/0.wav"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Install the model (SHA-256 verified)
+        run: node scripts/fetch-assets.js --only model.int8.onnx --from "${{ env.SMOKE_DIR }}/model"
+      - name: Transcribe the recording through the real worker
+        env:
+          OMSAT_REQUIRE_REAL_MODEL: '1'
+          OMSAT_SMOKE_AUDIO: ${{ env.SMOKE_DIR }}/audio/0.wav
+        run: >-
+          python -m pytest python/test_real_model_smoke.py -v
+          --junitxml=test-results/real-model-junit.xml
+          --basetemp=.pytest-tmp-ci
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: radiology-electron/package-lock.json
+      - name: Install locked desktop qualification dependencies
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = "Stop"
+          npm ci --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node node_modules/electron/install.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Check qualification runner binding and cleanup
+        timeout-minutes: 2
+        run: ./scripts/test-run-model-qualification.ps1
+      - name: Qualify synthetic clinical meaning and endpoint comparisons
+        timeout-minutes: 35
+        run: ./scripts/run-model-qualification.ps1 -ReferenceAudio "$env:SMOKE_DIR/audio/0.wav"
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: real-model-results
+          path: radiology-electron/test-results/
